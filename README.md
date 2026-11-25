@@ -3368,7 +3368,8 @@ that does it. That one is C++ and does need a cross-compiler.
 
 ## Explore with AI: create and add an API key
 
-**Explore with AI** is optional. Choose one provider:
+**Explore with AI** is optional. Guides use GPT-6 Luna with OpenAI or Haiku 5.5
+with Claude. Choose one provider:
 
 - **OpenAI:** Sign in to [OpenAI API Keys](https://platform.openai.com/api-keys).
   Choose **Create new secret key**, select your project and name the key
@@ -3385,8 +3386,10 @@ read a saved key. **Clear saved key** removes it from Degauss; revoke it in
 the provider’s console if needed. Requests use your provider's API balance.
 
 Turn **Show on Home** on, then open **Explore with AI**. Choose **I’m Feeling
-Lucky** for a surprise tour, a built-in prompt, or **Manage custom prompts**
-to write your own. You can also edit the same prompts in `degauss-user.toml`:
+Lucky** for a surprise tour, or select a built-in topic. For your own questions,
+use **Manage custom prompts** on MiSTer or **New custom prompt** in Web Access.
+Save a name and question, then select that name to run it. Both interfaces share
+the same saved prompts. You can also edit them in `degauss-user.toml`:
 
 ```toml
 [ai_prompts]

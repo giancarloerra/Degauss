@@ -33,8 +33,8 @@ impl Provider {
     }
     fn model(self) -> &'static str {
         match self {
-            Self::OpenAi => "gpt-5.4-mini",
-            Self::Claude => "claude-haiku-4-5-20251001",
+            Self::OpenAi => "gpt-6-luna",
+            Self::Claude => "claude-haiku-5-5",
         }
     }
 }
@@ -780,6 +780,17 @@ mod tests {
             system: system.into(),
             title: title.into(),
         }
+    }
+    #[test]
+    fn existing_provider_choices_use_the_economical_guide_models() {
+        for (saved, model) in [
+            ("\"OpenAi\"", "gpt-6-luna"),
+            ("\"Claude\"", "claude-haiku-5-5"),
+        ] {
+            let provider: Provider = serde_json::from_str(saved).unwrap();
+            assert_eq!(provider.model(), model);
+        }
+        assert_eq!(Provider::default(), Provider::OpenAi);
     }
     #[test]
     fn wire_never_sends_directory_components_or_launch_keys() {
