@@ -51,6 +51,35 @@ impl AiBrowser {
     }
 }
 impl App {
+    fn ai_pick_visible(&self, system: &str, row: &browse::Row) -> bool {
+        if self.show_hidden {
+            return true;
+        }
+        if self.settings.hidden.iter().any(|id| id == system) {
+            return false;
+        }
+        let hidden = &self.settings.hidden_paths;
+        if hidden.is_empty() {
+            return true;
+        }
+        if hidden.contains(&row_key(row)) {
+            return false;
+        }
+        let path = match &row.kind {
+            browse::Kind::Play(browse::Launch::File(path)) => path,
+            browse::Kind::Play(browse::Launch::AmigaVision { install, .. }) => install,
+            _ => return false,
+        };
+        // A hidden directory or ZIP folder hides its descendants, but hiding
+        // one AmigaVision title must not hide other titles in that installation.
+        !hidden
+            .iter()
+            .filter_map(|k| {
+                k.strip_prefix("d:")
+                    .or_else(|| k.strip_prefix("a:").filter(|p| !p.contains('|')))
+            })
+            .any(|p| path.starts_with(p))
+    }
     fn ai_related_question(&self) -> Option<String> {
         if self.kiosk_locked
             || !self.settings.ai_enabled.unwrap_or(false)
@@ -95,7 +124,8 @@ impl App {
             self.ai.guide.clone().map(|g|{
             let items:Vec<_>=g.games.into_iter().filter_map(|p|{
                 let browse::Kind::Play(launch)=&p.row.kind else{return None};
-                let id=self.web_register(crate::home::Target::Game{system:p.system.clone(),launch:launch.clone()},Some(p.row.clone()));
+                if !self.ai_pick_visible(&p.system,&p.row) {return None;}
+                let id=self.web_register_as("guide-game",crate::home::Target::Game{system:p.system.clone(),launch:launch.clone()},Some(p.row.clone()));
                 let favorite=row_target(&p.row).is_some_and(|path|self.favorites.holds(&path));
                 let art=self.web_art(p.row.cover);
                 Some(json!({"id":id,"name":p.row.name,"system":p.system,"system_name":self.all_systems.iter().find(|s|s.def.id==p.system).map(|s|s.name()),"favorite":favorite,"genre":p.row.genre,"note":p.note,"art":art}))
@@ -149,25 +179,36 @@ impl App {
             self.ai_fail("No prompt result is available.".into());
             return;
         };
-        let mut view = crate::explore::Catalogue::ranked_games(guide.games.iter().map(|game| {
-            let owner = self.all_systems.iter().find(|s| s.def.id == game.system);
-            let mut row = game.row.clone();
-            row.details.desc.clone_from(&game.note);
-            (
-                game.system.clone(),
-                owner.map_or_else(|| game.system.clone(), |s| s.name().to_owned()),
-                owner
-                    .map(|s| {
-                        display_category(
-                            s,
-                            self.settings.separate_handheld_category.unwrap_or(false),
-                        )
-                        .to_owned()
-                    })
-                    .unwrap_or_default(),
-                row,
-            )
-        }));
+        let visible: Vec<_> = guide
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| self.ai_pick_visible(&g.system, &g.row))
+            .collect();
+        let at = visible
+            .iter()
+            .position(|(id, _)| *id >= at)
+            .unwrap_or_else(|| visible.len().saturating_sub(1));
+        let mut view =
+            crate::explore::Catalogue::ranked_games(visible.into_iter().map(|(_, game)| {
+                let owner = self.all_systems.iter().find(|s| s.def.id == game.system);
+                let mut row = game.row.clone();
+                row.details.desc.clone_from(&game.note);
+                (
+                    game.system.clone(),
+                    owner.map_or_else(|| game.system.clone(), |s| s.name().to_owned()),
+                    owner
+                        .map(|s| {
+                            display_category(
+                                s,
+                                self.settings.separate_handheld_category.unwrap_or(false),
+                            )
+                            .to_owned()
+                        })
+                        .unwrap_or_default(),
+                    row,
+                )
+            }));
         view.present_names_in_order(
             self.game_name_display,
             self.settings.use_mra_filenames.unwrap_or(false),
@@ -393,6 +434,10 @@ impl App {
         let Some(game) = self.ai.story_game() else {
             return;
         };
+        if !self.ai_pick_visible(&game.system, &game.row) {
+            self.ai_show_results(index);
+            return;
+        }
         let text = format!(
             "{} · {}\n\n{}\n\n{}",
             game.row.name,
@@ -411,6 +456,10 @@ impl App {
     }
     fn ai_launch(&mut self, index: usize) -> Option<Outcome> {
         let game = self.ai.guide.as_ref()?.games.get(index)?.clone();
+        if !self.ai_pick_visible(&game.system, &game.row) {
+            self.ai_show_results(index);
+            return None;
+        }
         let Some(system) = self.all_systems.iter().find(|s| s.def.id == game.system) else {
             self.ai_fail("This system is no longer installed.".into());
             return None;
@@ -664,13 +713,22 @@ impl App {
                     self.dirty = true;
                 }
                 Action::Slower | Action::Faster => {
-                    let count = self.ai.guide.as_ref()?.games.len();
-                    let next = if action == Action::Slower {
-                        (self.ai.selected + count - 1) % count
+                    let games = &self.ai.guide.as_ref()?.games;
+                    let count = games.len();
+                    let next = (1..=count)
+                        .map(|step| {
+                            if action == Action::Slower {
+                                (self.ai.selected + count - step) % count
+                            } else {
+                                (self.ai.selected + step) % count
+                            }
+                        })
+                        .find(|&i| self.ai_pick_visible(&games[i].system, &games[i].row));
+                    if let Some(next) = next {
+                        self.ai_story(next);
                     } else {
-                        (self.ai.selected + 1) % count
-                    };
-                    self.ai_story(next);
+                        self.ai_show_results(0);
+                    }
                 }
                 _ => self.handle_information(action),
             }

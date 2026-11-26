@@ -178,9 +178,14 @@ impl App {
 
     fn web_save(&mut self, settings: Settings) -> std::result::Result<(), WebError> {
         let saved = settings.save(&self.settings_path).map_err(web_error)?;
+        let guide_selection = (self.ai.previous_explore.is_some()
+            && self.screen == Screen::Browse
+            && (settings.hidden != self.settings.hidden || settings.hidden_paths != self.settings.hidden_paths))
+            .then(|| self.ai_selected_pick().unwrap_or(0));
         self.settings = settings;
         self.rebuild_system_list();
         self.rebuild_home_rows();
+        if let Some(at) = guide_selection { self.ai_show_results(at); }
         self.global_layout = self
             .settings
             .layout
@@ -503,7 +508,18 @@ impl App {
     }
 
     fn web_register(&mut self, target: crate::home::Target, row: Option<browse::Row>) -> String {
-        let id = web_id("target", &target);
+        self.web_register_as("target", target, row)
+    }
+
+    fn web_visible_target(&self, id: &str) -> Option<&WebTarget> {
+        self.web.targets.get(id).filter(|t| {
+            !id.starts_with("guide-game-") || matches!((&t.target, &t.row),
+                (crate::home::Target::Game { system, .. }, Some(row)) if self.ai_pick_visible(system, row))
+        })
+    }
+
+    fn web_register_as(&mut self, kind: &str, target: crate::home::Target, row: Option<browse::Row>) -> String {
+        let id = web_id(kind, &target);
         let row = row.or_else(|| {
             self.web
                 .targets
@@ -1100,10 +1116,7 @@ impl App {
                 target,
                 parent,
             } => {
-                let target = self
-                    .web
-                    .targets
-                    .get(&target)
+                let target = self.web_visible_target(&target)
                     .ok_or_else(|| web_error("Refresh the target's page first."))?
                     .target
                     .clone();
@@ -1189,10 +1202,7 @@ impl App {
 
     fn web_launch(&mut self, id: &str) -> std::result::Result<JsonValue, WebError> {
         self.web_storage_idle()?;
-        let target = self
-            .web
-            .targets
-            .get(id)
+        let target = self.web_visible_target(id)
             .cloned()
             .ok_or_else(|| web_error("Refresh the game page before launching."))?;
         if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {
@@ -1667,10 +1677,7 @@ impl App {
                 }
                 let trail = match folder {
                     None => vec![],
-                    Some(id) => match &self
-                        .web
-                        .targets
-                        .get(&id)
+                    Some(id) => match &self.web_visible_target(&id)
                         .ok_or_else(|| web_error("Refresh this folder's parent first."))?
                         .target
                     {
@@ -1727,10 +1734,7 @@ impl App {
                 self.web_start_read(Operation::Scripts { folder }, false)
             }
             WebCommand::Game { id } => {
-                let target = self
-                    .web
-                    .targets
-                    .get(&id)
+                let target = self.web_visible_target(&id)
                     .cloned()
                     .ok_or_else(|| web_error("Refresh the game list first."))?;
                 if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {
@@ -1951,7 +1955,7 @@ impl App {
                 let pick = Some((next_random(&mut self.seed), favorites_only));
                 if let Some(id) = folder {
                     let target =
-                        self.web.targets.get(&id).ok_or_else(|| {
+                        self.web_visible_target(&id).ok_or_else(|| {
                             web_error("Refresh this folder before picking a game.")
                         })?;
                     if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {

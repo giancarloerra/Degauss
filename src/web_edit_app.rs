@@ -32,10 +32,7 @@ impl App {
                 }
             }
             Some(id) => {
-                let target = self
-                    .web
-                    .targets
-                    .get(id)
+                let target = self.web_visible_target(id)
                     .ok_or_else(|| web_error("Refresh the target folder first."))?;
                 match &target.target {
                     crate::home::Target::Category { category } => match category.as_str() {
@@ -76,10 +73,7 @@ impl App {
         Ok(Some(place))
     }
     fn web_folder_target(&self, id: &str) -> std::result::Result<(String, String), WebError> {
-        match &self
-            .web
-            .targets
-            .get(id)
+        match &self.web_visible_target(id)
             .ok_or_else(|| web_error("Refresh the folder page first."))?
             .target
         {
@@ -307,10 +301,7 @@ impl App {
                 hidden,
             } => {
                 self.web_check_revision(&revision)?;
-                let target = self
-                    .web
-                    .targets
-                    .get(&target)
+                let target = self.web_visible_target(&target)
                     .ok_or_else(|| web_error("Refresh the item's page first."))?;
                 let mut settings = self.settings.clone();
                 let (values, key) = match &target.target {

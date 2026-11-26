@@ -383,6 +383,8 @@ test('guide setup never offers key entry over HTTP; HTTPS saves only the confirm
     consent.checked=true;
     await submit();
     assert.equal(secret.value,'');
+    assert.equal(requests.at(-1).action,'ai-key');
+    assert.equal(requests.at(-1).args.key,'local-unit-value');
     assert.equal(requests.at(-1).args.provider,'Claude');
     assert.equal(requests.at(-1).args.revision,'key-edit');
     assert.equal(requests.at(-1).args.accept_card_storage,true);
@@ -480,6 +482,9 @@ test('AI guide artwork never reserves a missing box; other lists retain their ar
   const ctx=vm.createContext({el(tag,attrs,...children){return {tag,attrs,children,addEventListener(_,fn){this.fail=fn;},remove(){this.removed=true;},replaceWith(n){this.replacement=n;}};}});
   vm.runInContext(section('function image(', '\nasync function request('),ctx);
   assert.equal(ctx.image(null,'',true),null);
+  // Removing the frame is insufficient if an artless card still stretches to its neighbour's height.
+  const css=readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+  assert.match(css,/\.guide-results\s*>\s*\.grid\s*>\s*\.tile:not\(:has\(\.web-image\)\)\s*\{[^}]*align-self:\s*start\b/);
   for(const optional of [true,false]){
     const frame=ctx.image('/api/v1/media/id','',optional);const img=frame.children[0];
     assert.equal(img.attrs.src,'/api/v1/media/id');img.fail();

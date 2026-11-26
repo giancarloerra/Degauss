@@ -453,6 +453,14 @@ pub struct Source {
     pub revision: u64,
 }
 
+impl Source {
+    fn storage_available(&self) -> bool {
+        std::iter::once(&self.config.path)
+            .chain(&self.config.extra_paths)
+            .any(|root| std::path::Path::new(root).is_dir())
+    }
+}
+
 pub struct Request {
     pub cache_dir: PathBuf,
     pub sources: Vec<Source>,
@@ -476,6 +484,10 @@ impl Request {
     }
 
     pub(crate) fn source_signature(&self, source: &Source) -> String {
+        self.signature_with_storage(source, source.storage_available())
+    }
+
+    fn signature_with_storage(&self, source: &Source, available: bool) -> String {
         let mut paths = vec![crate::cache::system_path(&self.cache_dir, &source.id)];
         if source.pack.is_some() {
             paths = vec![
@@ -507,7 +519,6 @@ impl Request {
             })
             .collect();
         hidden.sort();
-        let available = roots.iter().any(|root| std::path::Path::new(root).is_dir());
         format!(
             "{:?}",
             (
@@ -607,10 +618,7 @@ pub(crate) fn read_source(
     if let Some(error) = &source.error {
         return Err(DegaussError::unsupported("selected data source", error));
     }
-    if !std::iter::once(&source.config.path)
-        .chain(source.config.extra_paths.iter())
-        .any(|root| std::path::Path::new(root).is_dir())
-    {
+    if !source.storage_available() {
         return Err(DegaussError::unsupported(
             "indexed storage",
             "game storage is unavailable",
@@ -878,6 +886,18 @@ fn load_indexed(
                 // Leave just its stamp unpublished so the next reader retries it.
                 if matches!(error, DegaussError::Io { .. }) {
                     signatures.remove(&source.id);
+                } else if matches!(
+                    error,
+                    DegaussError::Unsupported {
+                        what: "indexed storage",
+                        ..
+                    }
+                ) {
+                    // Record the offline state actually observed by the reader.
+                    signatures.insert(
+                        source.id.clone(),
+                        request.signature_with_storage(source, false),
+                    );
                 }
                 let notice = match error {
                     DegaussError::Unsupported {
@@ -1861,6 +1881,37 @@ mod tests {
                 .unwrap()
                 .data
         ));
+        let unplugged = SharedCatalogue::default();
+        let mount = std::path::Path::new(&source.config.path);
+        let disconnected = mount.with_extension("disconnected");
+        let offline = unplugged
+            .read(request(), &cancel, |s| {
+                if s == source.name {
+                    std::fs::rename(mount, &disconnected).unwrap();
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert!(!offline.omitted.is_empty());
+        let again = unplugged
+            .read(request(), &cancel, |_| {
+                panic!("stable offline storage rescanned")
+            })
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&again.data, &offline.data));
+        std::fs::rename(&disconnected, mount).unwrap();
+        let mut read = Vec::new();
+        let online = unplugged
+            .read(request(), &cancel, |s| {
+                if let Some(name) = s.strip_suffix(": checking duplicate references") {
+                    read.push(name.to_owned());
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.as_slice(), std::slice::from_ref(&source.name));
+        assert!(online.omitted.is_empty() && online.entries.len() == first.entries.len());
     }
 
     #[test]

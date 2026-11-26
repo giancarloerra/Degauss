@@ -50,10 +50,7 @@ impl App {
     fn web_game_identity(
         &self, id: &str,
     ) -> std::result::Result<(Option<String>, browse::Launch, String), WebError> {
-        let target = self
-            .web
-            .targets
-            .get(id)
+        let target = self.web_visible_target(id)
             .ok_or_else(|| web_error("Refresh the game list first."))?;
         if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {
             return Err(WebError::new(
@@ -116,10 +113,7 @@ impl App {
         let Some(id) = target else {
             return Ok(crate::scraper::Scope::All);
         };
-        let target = self
-            .web
-            .targets
-            .get(id)
+        let target = self.web_visible_target(id)
             .ok_or_else(|| web_error("Refresh the selected page first."))?;
         match &target.target {
             crate::home::Target::Game { .. } => {

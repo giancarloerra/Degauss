@@ -188,7 +188,7 @@ fn clean_title(title: &str) -> String {
         .collect()
 }
 /// A slash can be both a game-title separator and a relative directory.
-/// Keep multi-game titles only if every component also names the launch file.
+/// Keep a multi-game title only when the basename corroborates the complete title.
 pub(crate) fn public_game_title(title: &str, kind: &crate::browse::Kind) -> String {
     if title.contains(" / ") && !title.contains('\\') {
         let leaf = match kind {
@@ -207,11 +207,16 @@ pub(crate) fn public_game_title(title: &str, kind: &crate::browse::Kind) -> Stri
                     .flat_map(char::to_lowercase)
                     .collect::<String>()
             };
-            let leaf = norm(leaf);
-            if title.split(" / ").all(|s| {
-                let n = norm(s);
-                !s.contains('/') && !n.is_empty() && leaf.contains(&n)
-            }) {
+            let combined = norm(title);
+            if title
+                .split(" / ")
+                .all(|s| !s.contains('/') && !norm(s).is_empty())
+                && (norm(leaf) == combined
+                    || norm(
+                        &crate::name_display::GameNameDisplay::RemoveParenthesesAndBrackets
+                            .apply(leaf),
+                    ) == combined)
+            {
                 return clean_title(title);
             }
         }
@@ -848,6 +853,13 @@ mod tests {
         assert_eq!(
             public_game_title("Private folder / Public game", &launch),
             "Public game"
+        );
+        let repeated = crate::browse::Kind::Play(crate::browse::Launch::File(
+            "Series/Series Anthology.nes".into(),
+        ));
+        assert_eq!(
+            public_game_title("Series / Series Anthology", &repeated),
+            "Series Anthology"
         );
         let v = serde_json::to_value(example(73, "NES", "Metroid")).unwrap();
         assert_eq!(v, json!({"id":73,"system":"NES","title":"Metroid"}));

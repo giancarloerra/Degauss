@@ -119,6 +119,7 @@ impl App {
         let index = index - usize::from(up.is_some_and(|up| up < index));
         let at = *self.explore.matches.get(index)?;
         self.explore.favorite_rows.get(&at).or_else(|| self.explore.catalogue.as_ref()?.entries.get(at))
+            .filter(|entry| self.ai.previous_explore.is_none() || self.ai_pick_visible(&entry.system,&entry.row))
     }
 
     fn explore_logo(&self, id: &str) -> Option<PathBuf> {

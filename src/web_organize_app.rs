@@ -26,10 +26,7 @@ impl App {
                     .ok_or_else(|| web_error("The logos folder is unavailable."))?,
             )
         } else {
-            let selected = self
-                .web
-                .targets
-                .get(target)
+            let selected = self.web_visible_target(target)
                 .ok_or_else(|| web_error("Refresh the selected page first."))?;
             match &selected.target {
                 crate::home::Target::Game { .. } => {
@@ -252,10 +249,7 @@ impl App {
             }
             WebCommand::FavoriteRemove { game } => {
                 self.web_storage_idle()?;
-                let target = self
-                    .web
-                    .targets
-                    .get(&game)
+                let target = self.web_visible_target(&game)
                     .ok_or_else(|| web_error("Refresh the game list first."))?;
                 let crate::home::Target::Game { system, launch } = &target.target else {
                     return Err(web_error("Choose a favourite game."));
@@ -351,10 +345,7 @@ impl App {
                     entry.image = source;
                     self.web_save(settings)?;
                 } else {
-                    let selected = &self
-                        .web
-                        .targets
-                        .get(&target)
+                    let selected = &self.web_visible_target(&target)
                         .ok_or_else(|| web_error("Refresh the target page first."))?
                         .target;
                     let target = match selected {

@@ -3406,7 +3406,8 @@ storage paths or artwork. **Let AI suggest what to search** searches locally
 and sends matching titles. **Read whole catalogue (slower)** asks for confirmation before sending
 all indexed titles in batches. Artwork and launch targets come from your
 own MiSTer. **Last Prompt**, next to **I’m Feeling Lucky**, reopens the saved results
-without another AI request. Results use the normal game browser: change the
+without another AI request. Hiding a game removes it from the displayed results;
+unhiding it brings it back without changing the saved guide. Results use the normal game browser: change the
 AI-specific layout in **Actions → Change View**, or keep your global layout. **Why this
 game?** in Actions shows the recommendation. Web Access uses its usual **View as**
 selector independently of the MiSTer layout.

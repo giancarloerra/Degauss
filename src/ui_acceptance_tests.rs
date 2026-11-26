@@ -689,6 +689,42 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     };
     std::fs::create_dir_all(&app.cache_dir).unwrap();
     std::fs::write(app.ai_guide_file(), serde_json::to_vec(&local).unwrap()).unwrap();
+    // The cached guide is durable, not a second copy of the library's visibility settings.
+    let visible = app.web_ai_guides().unwrap();
+    let handle = visible["guide"]["games"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let saved_bytes = std::fs::read(app.ai_guide_file()).unwrap();
+    let hide_key = row_key(&local.games[0].row);
+    app.settings.hidden_paths.push(hide_key.clone());
+    assert!(app.web_ai_guides().unwrap()["guide"]["games"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(app.web_visible_target(&handle).is_none() && app.web_launch(&handle).is_err());
+    app.ai_show_results(0);
+    assert!(app.explore.matches.is_empty() && app.ai_selected_pick().is_none());
+    assert!(app.ai_launch(0).is_none());
+    assert!(app.ai_leave_results());
+    app.show_hidden = true;
+    assert!(app.web_visible_target(&handle).is_some());
+    app.show_hidden = false;
+    app.settings.hidden_paths.retain(|k| k != &hide_key);
+    app.settings.hidden.push("NES".into());
+    assert!(app.web_ai_guides().unwrap()["guide"]["games"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    app.settings.hidden.retain(|s| s != "NES");
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["games"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
     app.ai_open(AiPage::Prompts);
     assert_eq!(app.menu[0], guides::LUCKY);
     assert_eq!(app.menu[1], "Last Prompt");

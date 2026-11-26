@@ -38,6 +38,7 @@ body,input,button,select,textarea{font-family:var(--interface-font,Degauss),sans
 .prompt-control>button:first-child{min-width:0;white-space:normal;overflow-wrap:anywhere;border-top-right-radius:0;border-bottom-right-radius:0}
 .prompt-control>button:last-child{flex:none;min-width:44px;border-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
 .guide-results>.grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,16rem),1fr))}
+.guide-results>.grid>.tile:not(:has(.web-image)){align-self:start;padding-top:var(--space-md)}
 .guide-results>.grid .web-image,.guide-results>.grid .web-image>img{height:13rem}
 .guide-results>.rows .web-image,.guide-results>.rows .web-image>img{width:clamp(6rem,18vw,13rem);height:clamp(5rem,14vw,10rem)}
 .guide-results .browser-gallery .selected-entry:not(:has(>.detail-art)),.guide-detail:not(:has(>.detail-art)){grid-template-columns:minmax(0,1fr)}
