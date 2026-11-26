@@ -740,12 +740,12 @@ fn mac_iici_img_roles<'a>(
             .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
     {
         let floppy = system.rule_for(game)?;
-        if floppy.index != 0 || floppy.kind != "s" || floppy.rbf.is_some() {
+        if floppy.index != 0 || !floppy.kind.eq_ignore_ascii_case("s") || floppy.rbf.is_some() {
             return None;
         }
         let scsi = system.launch.iter().find(|r| {
             r.index == 2
-                && r.kind == "s"
+                && r.kind.eq_ignore_ascii_case("s")
                 && r.rbf.is_none()
                 && r.extensions.iter().any(|e| e.eq_ignore_ascii_case("img"))
         })?;
@@ -1353,10 +1353,10 @@ pub fn plan_with_selections(
         let (core, family) = match fixed {
             Some(core) => (core, source_family.clone()),
             None => {
-                // Preserve the descriptor's slots unless the requested
-                // variant belongs to another compatible family.
+                // Preserve the descriptor's slots and FM-8 machine identity
+                // unless another family or incompatible version was requested.
                 let family = if selected_family.is_none()
-                    && source_family.launch != system.launch
+                    && (source_family.launch != system.launch || uses_fm8_profile(&source_family))
                     && match selected_version {
                         None | Some("standard") => true,
                         Some("ra") => {
@@ -1880,6 +1880,46 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), expected);
         assert_eq!(std::fs::read_to_string(&favorite).unwrap(), saved);
         assert_eq!(std::fs::read(root.join("config/FM-7_v4.CFG")).unwrap(), cfg);
+        // A user's equal slot tables do not make the FM-7 and FM-8 the
+        // same machine. A copied favourite must recreate its own profile.
+        let mut equal_slots = fm.clone();
+        equal_slots
+            .compatible_cores
+            .iter_mut()
+            .find(|p| p.id == "fm8")
+            .unwrap()
+            .launch
+            .clone_from(&fm.launch);
+        std::fs::remove_file(&dest).unwrap();
+        let retained =
+            plan_with_selections(&equal_slots, &favorite, &mgl, &root, false, None, None).unwrap();
+        assert_eq!(
+            retained
+                .boot_file
+                .as_ref()
+                .map(|(path, bytes)| (path, bytes.as_slice())),
+            Some((&dest, expected.as_slice()))
+        );
+        let active = if retained.mgl.is_empty() {
+            &saved
+        } else {
+            &retained.mgl
+        };
+        assert!(active.contains(">DegaussFM8</setname>"));
+        let explicit_primary = plan_with_selections(
+            &equal_slots,
+            &favorite,
+            &mgl,
+            &root,
+            false,
+            None,
+            Some("primary"),
+        )
+        .unwrap();
+        assert!(
+            explicit_primary.boot_file.is_none() && !explicit_primary.mgl.contains("DegaussFM8")
+        );
+        std::fs::write(&dest, expected).unwrap();
         assert!(
             plan_with_selections(&fm, &tape, &mgl, &root, false, None, Some("fm8"))
                 .unwrap()
@@ -1968,6 +2008,15 @@ mod tests {
         set(84 + 819200 + 19200, &dc);
         assert_eq!(rule_for(&sys, &file).unwrap().index, 0);
         set(819200, b"ER");
+        let mut upper = sys.clone();
+        for r in &mut upper.launch {
+            r.kind.make_ascii_uppercase();
+        }
+        assert_eq!(
+            rule_for(&upper, &file).unwrap().index,
+            2,
+            "MGL mount types are case-insensitive"
+        );
         let mut floppy_only = sys.clone();
         floppy_only.launch.retain(|r| r.index == 0);
         let mut custom = sys.clone();

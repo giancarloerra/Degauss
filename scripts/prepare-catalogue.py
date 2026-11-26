@@ -11,7 +11,7 @@ import subprocess
 @cache
 def validator():
     """Resolve Cargo's actual host executable once, even with a custom target directory."""
-    built = subprocess.run(["cargo", "build", "--locked", "--bin", "degauss",
+    built = subprocess.run(["cargo", "build", "--locked", "--target", "host-tuple", "--bin", "degauss",
                             "--message-format=json-render-diagnostics"],
                            cwd=Path(__file__).resolve().parents[1], check=True,
                            text=True, stdout=subprocess.PIPE)

@@ -832,7 +832,7 @@ impl SharedCatalogue {
 
 fn load_indexed(
     request: Request,
-    signatures: BTreeMap<String, String>,
+    mut signatures: BTreeMap<String, String>,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(String),
     held: &mut Option<Arc<Catalogue>>,
@@ -874,6 +874,11 @@ fn load_indexed(
         let (cache, provider) = match read_source(&request, source) {
             Ok(data) => data,
             Err(error) => {
+                // A failed read is not an observation of this index's contents.
+                // Leave just its stamp unpublished so the next reader retries it.
+                if matches!(error, DegaussError::Io { .. }) {
+                    signatures.remove(&source.id);
+                }
                 let notice = match error {
                     DegaussError::Unsupported {
                         what: "Gamelist index",
@@ -1811,6 +1816,51 @@ mod tests {
             refreshed.entries.len(),
             "an open reader retains its stable selection"
         );
+
+        // The index can be temporarily unreadable after stat. Restoring the
+        // exact same file need not change its length, timestamps or revision.
+        let shared = SharedCatalogue::default();
+        let source = &initial.sources[0];
+        let index = crate::cache::system_path(&initial.cache_dir, &source.id);
+        let saved = index.with_extension("unreadable-index-test");
+        let partial = shared
+            .read(request(), &cancel, |s| {
+                if s == source.name {
+                    std::fs::rename(&index, &saved).unwrap();
+                    std::fs::create_dir(&index).unwrap();
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert!(!partial.omitted.is_empty());
+        assert!(!partial
+            .entries
+            .iter()
+            .any(|entry| entry.system == source.id));
+        std::fs::remove_dir(&index).unwrap();
+        std::fs::rename(&saved, &index).unwrap();
+        let mut reread = vec![];
+        let recovered = shared
+            .read(request(), &cancel, |s| {
+                if let Some(name) = s.strip_suffix(": checking duplicate references") {
+                    reread.push(name.to_owned());
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(reread.as_slice(), std::slice::from_ref(&source.name));
+        assert!(recovered.omitted.is_empty());
+        assert_eq!(recovered.entries.len(), first.entries.len());
+        assert!(Arc::ptr_eq(
+            &recovered.data,
+            &shared
+                .read(request(), &cancel, |_| panic!(
+                    "healthy indexes were read again"
+                ))
+                .unwrap()
+                .unwrap()
+                .data
+        ));
     }
 
     #[test]

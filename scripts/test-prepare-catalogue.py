@@ -3,9 +3,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class Publication(unittest.TestCase):
@@ -28,7 +30,9 @@ class Publication(unittest.TestCase):
                         return error.code
                     return 0
             maximum = 2**64 - 1
-            self.assertEqual(run(maximum, "4294967295.0.0"), 0)
+            # Publishing is a host operation even from a cross-compiling shell.
+            with patch.dict(os.environ, {"CARGO_BUILD_TARGET": "wasm32-unknown-unknown"}):
+                self.assertEqual(run(maximum, "4294967295.0.0"), 0)
             meta = root / "catalogue/revision.json"
             original = meta.read_bytes()
             self.assertEqual(json.loads(original)["revision"], maximum)
