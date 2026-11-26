@@ -102,6 +102,7 @@ degauss - a fast game browser for MiSTer FPGA
   --systems <path>    systems table (default: systems.toml beside the binary)
   --system <id>       open this system directly, e.g. C64
   --list-systems      print the systems found on this machine and exit
+  --validate-catalogue <file>  check a catalogue for publication without loading a library
   --report            read one system, print what was found, and exit
   --audit             read every system and print a table of games and
                       artwork, so nothing has to be checked by hand
@@ -187,6 +188,7 @@ fn main() -> ExitCode {
 
 struct Args {
     version: bool,
+    validate_catalogue: Option<PathBuf>,
     config: Option<PathBuf>,
     systems: Option<PathBuf>,
     system: Option<String>,
@@ -220,6 +222,7 @@ impl Default for Args {
     fn default() -> Self {
         Args {
             version: false,
+            validate_catalogue: None,
             config: None,
             systems: None,
             system: None,
@@ -277,6 +280,10 @@ fn parse_from<I: Iterator<Item = String>>(argv: I) -> std::result::Result<Option
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--version" | "-V" => args.version = true,
+            "--validate-catalogue" => {
+                args.validate_catalogue =
+                    Some(PathBuf::from(next(&mut argv, "--validate-catalogue")?))
+            }
             "--report" => args.report = true,
             "--audit" => args.audit = true,
             "--check-install" => args.check_install = true,
@@ -632,8 +639,9 @@ fn diagnostic_launch_plan(
                 .map(|reference| browse::Launch::File(reference.owner_target.clone()))
         })
         .unwrap_or_else(|| browse::Launch::File(path.to_path_buf()));
+    let config = owner.to_config();
     launch::plan_with_selections(
-        &owner.to_config(),
+        &config,
         path,
         mgl,
         Path::new(&loaded.config.menu_root),
@@ -644,7 +652,12 @@ fn diagnostic_launch_plan(
             .core_choices
             .get(&owner.def.id)
             .map(String::as_str),
-        crate::game_launch_cores::effective(&loaded.settings, &owner.def.id, &identity),
+        crate::game_launch_cores::effective_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        ),
     )
 }
 
@@ -961,6 +974,10 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(path) = &args.validate_catalogue {
+        return catalogue_update::validate_file(path)
+            .map_err(|e| DegaussError::malformed("system catalogue", path, e));
+    }
     if args.check_install {
         // Deliberately before anything is loaded: this flag exists for
         // the installation that does NOT come up, so it must not depend
@@ -1287,8 +1304,12 @@ fn import_favorites(loaded: &Loaded, list: &Path) -> Result<()> {
                 title: title.to_string(),
             }
         };
-        let selected_family =
-            crate::game_launch_cores::effective(&loaded.settings, &owner.def.id, &identity);
+        let selected_family = crate::game_launch_cores::effective_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        );
         let selected_core = loaded
             .settings
             .core_choices

@@ -70,7 +70,12 @@ impl App {
             .ok_or_else(|| web_error("Catalogue location unavailable."))?;
         if matches!(command, WebCommand::CatalogueCancel) {
             if let Some(job) = &self.catalogue_update.job {
-                job.cancel();
+                self.catalogue_update.status = if job.cancel() {
+                    "Cancelling…"
+                } else {
+                    "Finishing installation…"
+                }
+                .into();
             } else {
                 self.catalogue_update.release = None;
                 self.catalogue_update.status = "Cancelled.".into();
@@ -211,9 +216,13 @@ impl App {
             }
             Action::Quit | Action::Menu | Action::Accept if self.catalogue_update.job.is_some() => {
                 if let Some(j) = &self.catalogue_update.job {
-                    j.cancel();
+                    self.catalogue_update.status = if j.cancel() {
+                        "Cancelling…"
+                    } else {
+                        "Finishing installation…"
+                    }
+                    .into();
                 }
-                self.catalogue_update.status = "Cancelling…".into();
             }
             Action::Accept if at == 1 && self.catalogue_update.release.is_some() => {
                 let loc = self

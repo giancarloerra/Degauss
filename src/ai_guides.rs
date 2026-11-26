@@ -171,30 +171,14 @@ fn card(id: usize, e: &crate::explore::Entry) -> Card<'_> {
     Card {
         id,
         system,
-        title: public_title(e.guide_title()),
+        title: public_game_title(e.guide_title(), &e.row.kind),
     }
 }
 pub(crate) fn public_title(title: &str) -> String {
-    // A manually authored metadata title may itself contain a path. Never use
-    // Explore's decorated display label or send directory components.
-    let mut begin = 0;
-    // Once a title has a path prefix, a spaced slash can still terminate
-    // a directory whose name contains spaces. A standalone multi-game
-    // title uses a spaced slash without any path prefix.
-    let mut path = false;
-    for (at, c) in title
-        .char_indices()
-        .filter(|(_, c)| matches!(c, '/' | '\\'))
-    {
-        let end = at + c.len_utf8();
-        let separator = title[..at].ends_with(char::is_whitespace)
-            && title[end..].starts_with(char::is_whitespace);
-        if !separator || path {
-            begin = end;
-            path = true;
-        }
-    }
-    title[begin..]
+    clean_title(title.rsplit(['/', '\\']).next().unwrap_or_default())
+}
+fn clean_title(title: &str) -> String {
+    title
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -202,6 +186,37 @@ pub(crate) fn public_title(title: &str) -> String {
         .filter(|c| !c.is_control())
         .take(300)
         .collect()
+}
+/// A slash can be both a game-title separator and a relative directory.
+/// Keep multi-game titles only if every component also names the launch file.
+pub(crate) fn public_game_title(title: &str, kind: &crate::browse::Kind) -> String {
+    if title.contains(" / ") && !title.contains('\\') {
+        let leaf = match kind {
+            crate::browse::Kind::Play(crate::browse::Launch::File(file)) => {
+                file.file_stem().and_then(|s| s.to_str())
+            }
+            crate::browse::Kind::Play(crate::browse::Launch::AmigaVision { title, .. }) => {
+                Path::new(title).file_name().and_then(|s| s.to_str())
+            }
+            _ => None,
+        };
+        if let Some(leaf) = leaf {
+            let norm = |s: &str| {
+                s.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>()
+            };
+            let leaf = norm(leaf);
+            if title.split(" / ").all(|s| {
+                let n = norm(s);
+                !s.contains('/') && !n.is_empty() && leaf.contains(&n)
+            }) {
+                return clean_title(title);
+            }
+        }
+    }
+    public_title(title)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pick {
@@ -281,7 +296,7 @@ impl Client {
                 json!({"model":model,"store":false,"instructions":EDITOR,"input":prompt,"max_output_tokens":3800,"reasoning":{"effort":"low"},"text":{"format":{"type":"json_schema","name":"guide_response","schema":schema,"strict":true}}})
             }
             Provider::Claude => {
-                json!({"model":model,"max_tokens":3800,"system":EDITOR,"messages":[{"role":"user","content":prompt}],"output_config":{"format":{"type":"json_schema","schema":schema}}})
+                json!({"model":model,"max_tokens":3800,"system":EDITOR,"messages":[{"role":"user","content":prompt}],"output_config":{"effort":"low","format":{"type":"json_schema","schema":schema}}})
             }
         };
         let res = self
@@ -325,6 +340,9 @@ impl Client {
                     .and_then(|p| p["text"].as_str())
             }
             Provider::Claude => {
+                if value["stop_reason"] == "max_tokens" {
+                    return Err("Claude reached its output limit before finishing the guide. Try a shorter question.".into());
+                }
                 if value["stop_reason"] != "end_turn" {
                     return Err("Claude did not finish the guide.".into());
                 }
@@ -817,8 +835,19 @@ mod tests {
         assert_eq!(public_title(r"C:\My Games\Arcade\1941"), "1941");
         assert_eq!(public_title("/media/fat/My folder / Pac-Man"), "Pac-Man");
         assert_eq!(
-            public_title("Super Mario Bros. / Duck Hunt"),
+            public_game_title(
+                "Super Mario Bros. / Duck Hunt",
+                &crate::browse::Kind::Play(crate::browse::Launch::File(
+                    "Super Mario Bros. + Duck Hunt (USA).nes".into()
+                ))
+            ),
             "Super Mario Bros. / Duck Hunt"
+        );
+        let launch =
+            crate::browse::Kind::Play(crate::browse::Launch::File("Public game.nes".into()));
+        assert_eq!(
+            public_game_title("Private folder / Public game", &launch),
+            "Public game"
         );
         let v = serde_json::to_value(example(73, "NES", "Metroid")).unwrap();
         assert_eq!(v, json!({"id":73,"system":"NES","title":"Metroid"}));

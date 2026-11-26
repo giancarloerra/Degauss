@@ -825,6 +825,19 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .as_str()
         .expect("whole-catalogue preview")
         .to_owned();
+    let initial_key = guides::key(app.ai_dir(), guides::Provider::Claude).unwrap();
+    assert!(app
+        .ai_save_key(guides::Provider::Claude, "changed")
+        .is_err());
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        initial_key
+    );
+    let visibility = WebHomeEdit::Visibility {
+        key: crate::home::category_key(guides::NAME),
+        visible: false,
+    };
+    assert!(app.web_edit_home(visibility).is_err());
     assert!(std::sync::Arc::ptr_eq(&native_catalogue,&app.ai.ready.as_ref().unwrap().catalogue),
         "web-origin guide preflight must reuse the same catalogue native Explore Games already assembled");
     app.ai_cancel();
@@ -835,6 +848,12 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         std::thread::yield_now();
     }
     assert_ne!(app.web_ai_guides().unwrap()["estimate_id"], estimate);
+    assert!(app
+        .web_command(WebCommand::AiCancel {
+            operation_id: estimate.clone()
+        })
+        .is_err());
+    assert!(app.ai.ready.is_some());
     assert!(app
         .web_command(WebCommand::AiConfirm {
             estimate_id: estimate
@@ -851,6 +870,21 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         "no stale, locked or disabled approval may start a paid job"
     );
     app.ai_cancel();
+    let stale = app.web_revision();
+    app.ai_save_key(guides::Provider::Claude, &initial_key)
+        .unwrap();
+    assert!(app
+        .web_command(WebCommand::AiKey {
+            revision: stale,
+            provider: guides::Provider::Claude,
+            key: String::new(),
+            accept_card_storage: true
+        })
+        .is_err());
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        initial_key
+    );
     std::fs::write(app.ai_user_file(), b"[").unwrap();
     app.ai.web_only = false;
     app.ai_menu(AiPage::Working);

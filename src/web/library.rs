@@ -272,7 +272,8 @@ impl LibraryState {
             } else {
                 (
                     crate::cache::load_system_checked(&request.cache_dir, &source.id)
-                        .map_err(error)?,
+                        .map_err(error)?
+                        .map(|c| c.without_blank_rampac(&source.config)),
                     None,
                 )
             };

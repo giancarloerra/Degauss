@@ -68,6 +68,27 @@ pub fn effective<'a>(settings: &'a Settings, system_id: &str, launch: &Launch) -
         .map(String::as_str)
 }
 
+/// The primary MSX1 core cannot load its unified family's tape or VHD media.
+/// A system-wide primary choice still applies to cartridges and other native formats.
+pub fn effective_for_media<'a>(
+    settings: &'a Settings,
+    id: &str,
+    launch: &Launch,
+    system: &crate::config::SystemConfig,
+) -> Option<&'a str> {
+    let saved = effective(settings, id, launch);
+    if matches!(saved, None | Some("primary"))
+        && matches!(launch, Launch::File(path) if crate::launch::msx1_extra_rule(system,path).is_some())
+        && !settings
+            .game_launch_cores
+            .get(id)
+            .is_some_and(|m| m.contains_key(&key(launch)))
+    {
+        return Some("unified-msx");
+    }
+    saved
+}
+
 /// Save or clear one game without leaving empty system tables behind.
 pub fn set(settings: &mut Settings, system_id: &str, launch_key: &str, profile: Option<&str>) {
     set_choice(
@@ -132,18 +153,7 @@ pub fn version_choices(
     let launch_key = key(launch);
     let saved = saved_version(settings, system_id, &launch_key);
     let version = saved.or_else(|| settings.core_choices.get(system_id).map(String::as_str));
-    let family = settings
-        .game_launch_cores
-        .get(system_id)
-        .and_then(|m| m.get(&launch_key))
-        .or_else(|| settings.launch_cores.get(system_id))
-        .map(String::as_str)
-        .or_else(|| match launch {
-            Launch::File(path) if crate::launch::msx1_extra_rule(system, path).is_some() => {
-                Some("unified-msx")
-            }
-            _ => None,
-        });
+    let family = effective_for_media(settings, system_id, launch, system);
     let ra_first = settings.core_preference.unwrap_or_default()
         == crate::settings::CorePreference::RetroAchievementsFirst;
     let mut choices = vec![Choice {

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     mpsc, Arc,
 };
 const RELEASES: &str =
@@ -75,7 +75,23 @@ fn version(s: &str) -> Result<(u32, u32, u32)> {
 }
 fn bounded(path: &Path, n: u64) -> Result<Vec<u8>> {
     use std::io::Read;
-    let f = std::fs::File::open(path).map_err(|e| format!("read catalogue: {e}"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let f = options
+        .open(path)
+        .map_err(|e| format!("read catalogue: {e}"))?;
+    if !f
+        .metadata()
+        .map_err(|e| format!("read catalogue metadata: {e}"))?
+        .is_file()
+    {
+        return Err("catalogue is not a regular file".into());
+    }
     let mut bytes = vec![];
     f.take(n + 1)
         .read_to_end(&mut bytes)
@@ -99,29 +115,36 @@ impl Revision {
         if !self.sha256.eq_ignore_ascii_case(&digest(body)) {
             return Err("catalogue SHA-256 mismatch".into());
         }
-        let txt = std::str::from_utf8(body).map_err(|_| "catalogue is not UTF-8")?;
-        let table = crate::systems::parse_table(txt, path)
-            .map_err(|_| "invalid systems table or unsupported launch declaration")?;
-        let mut ids = std::collections::HashSet::new();
-        for system in &table {
-            if system.id.is_empty()
-                || system.name.trim().is_empty()
-                || !ids.insert(system.id.to_lowercase())
-            {
-                return Err("invalid or duplicate system identifier".into());
-            }
-            for rule in system
-                .launch
-                .iter()
-                .chain(system.compatible_cores.iter().flat_map(|p| &p.launch))
-            {
-                if !matches!(rule.kind.as_str(), "s" | "f") || rule.extensions.is_empty() {
-                    return Err("unsupported media launch rule".into());
-                }
+        validate_rows(body, path)
+    }
+}
+fn validate_rows(body: &[u8], path: &Path) -> Result<Vec<SystemDef>> {
+    let txt = std::str::from_utf8(body).map_err(|_| "catalogue is not UTF-8")?;
+    let table = crate::systems::parse_table(txt, path)
+        .map_err(|e| format!("invalid systems table or unsupported launch declaration: {e}"))?;
+    let mut ids = std::collections::HashSet::new();
+    for system in &table {
+        if system.id.is_empty()
+            || system.name.trim().is_empty()
+            || !ids.insert(system.id.to_lowercase())
+        {
+            return Err("invalid or duplicate system identifier".into());
+        }
+        for rule in system
+            .launch
+            .iter()
+            .chain(system.compatible_cores.iter().flat_map(|p| &p.launch))
+        {
+            if !matches!(rule.kind.as_str(), "s" | "f") || rule.extensions.is_empty() {
+                return Err("unsupported media launch rule".into());
             }
         }
-        Ok(table)
     }
+    Ok(table)
+}
+pub fn validate_file(path: &Path) -> Result<()> {
+    let bytes = bounded(path, LIMIT)?;
+    validate_rows(&bytes, path).map(|_| ())
 }
 impl Location {
     pub fn new(shipped: &Path, config: &Path) -> Self {
@@ -147,10 +170,13 @@ impl Location {
         Ok(bytes.as_slice() == include_bytes!("../assets/systems.toml"))
     }
     fn stored(&self) -> Result<Option<Stored>> {
-        match self.installed.try_exists() {
-            Ok(false) => return Ok(None),
+        match std::fs::metadata(&self.installed) {
+            Ok(meta) if !meta.is_file() => {
+                return Err("installed catalogue record is not a regular file".into())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("checking stored catalogue: {e}")),
-            Ok(true) => {}
+            Ok(_) => {}
         }
         let bytes = bounded(&self.installed, LIMIT * 6 + 4096)?;
         let stored: Stored =
@@ -328,11 +354,21 @@ impl Location {
             None => Check::Current,
         })
     }
+    #[cfg(test)]
     fn install(
         &self,
         r: Release,
         stop: &Arc<AtomicBool>,
         get: &impl Fn(&str, u64) -> Result<Vec<u8>>,
+    ) -> Result<Vec<String>> {
+        self.install_with_commit(r, stop, get, || cancelled(stop))
+    }
+    fn install_with_commit(
+        &self,
+        r: Release,
+        stop: &Arc<AtomicBool>,
+        get: &impl Fn(&str, u64) -> Result<Vec<u8>>,
+        begin_commit: impl FnOnce() -> Result<()>,
     ) -> Result<Vec<String>> {
         if !self.stock()? || r.meta.revision <= self.installed_revision() {
             return Err("catalogue selection changed; reopen Check".into());
@@ -368,6 +404,7 @@ impl Location {
         pending.extend(changed);
         pending.sort_unstable();
         pending.dedup();
+        begin_commit()?;
         self.save_record(&Stored {
             meta: r.meta,
             body,
@@ -402,6 +439,13 @@ fn changed(old: &[SystemDef], new: &[SystemDef]) -> Result<Vec<String>> {
                 n.folders != o.folders
                     || n.extensions != o.extensions
                     || n.skip_folders != o.skip_folders
+                    || ((crate::systems::undated_core_stem(&n.rbf)
+                        .eq_ignore_ascii_case("_Computer/Svi328")
+                        != crate::systems::undated_core_stem(&o.rbf)
+                            .eq_ignore_ascii_case("_Computer/Svi328"))
+                        && n.extensions.iter().any(|ext| {
+                            ext.eq_ignore_ascii_case("dsk") || ext.eq_ignore_ascii_case("cas")
+                        }))
             })
         })
         .map(|(id, _)| id.to_owned())
@@ -421,12 +465,18 @@ pub enum Outcome {
 pub struct Job {
     pub rx: mpsc::Receiver<Result<Outcome>>,
     cancel: Arc<AtomicBool>,
+    phase: Arc<AtomicU8>,
 }
+const OPEN: u8 = 0;
+const CANCELLED: u8 = 1;
+const COMMITTING: u8 = 2;
 impl Job {
     pub fn start(loc: Location, release: Option<Release>) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
+        let phase = Arc::new(AtomicU8::new(OPEN));
+        let worker_phase = Arc::clone(&phase);
         std::thread::Builder::new()
             .name("catalogue-update".into())
             .spawn(move || {
@@ -439,16 +489,36 @@ impl Job {
                     Ok(res.body)
                 };
                 let result = match release {
-                    Some(r) => loc.install(r, &signal, &get).map(Outcome::Installed),
+                    Some(r) => loc
+                        .install_with_commit(r, &signal, &get, || {
+                            worker_phase
+                                .compare_exchange(
+                                    OPEN,
+                                    COMMITTING,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .map(|_| ())
+                                .map_err(|_| "cancelled".to_owned())
+                        })
+                        .map(Outcome::Installed),
                     None => loc.check(&signal, &get).map(Outcome::Checked),
                 };
                 let _ = tx.send(result);
             })
             .map_err(|e| format!("starting catalogue job: {e}"))?;
-        Ok(Self { rx, cancel })
+        Ok(Self { rx, cancel, phase })
     }
-    pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+    pub fn cancel(&self) -> bool {
+        if self
+            .phase
+            .compare_exchange(OPEN, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            == Err(COMMITTING)
+        {
+            return false;
+        }
+        self.cancel.store(true, Ordering::Release);
+        true
     }
     pub fn result_after_cancel(&self, result: Result<Outcome>) -> Result<Outcome> {
         if matches!(result, Ok(Outcome::Checked(_))) {
@@ -493,6 +563,29 @@ mod tests {
         std::fs::write(dir.join("degauss.toml"), "[app]\n").unwrap();
         let l = Location::new(&p, &dir.join("degauss.toml"));
         (dir, l)
+    }
+    #[test]
+    fn nonregular_installed_record_preserves_the_stock_catalogue() {
+        let (dir, mut loc) = setup("not-a-file");
+        std::fs::create_dir(&loc.installed).unwrap();
+        assert!(matches!(loc.stored(),Err(s) if s.contains("regular file")));
+        assert!(!loc.open().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn disk_filter_changes_but_not_pinned_builds_offer_a_rescan() {
+        let defs = validate_rows(STOCK, Path::new("systems.toml")).unwrap();
+        let mut new = defs.clone();
+        let item = new
+            .iter_mut()
+            .find(|s| s.extensions.iter().any(|e| e == "dsk") && !s.rbf.contains("Svi328"))
+            .unwrap();
+        let index = item.id.clone();
+        item.rbf = "_Computer/Svi328".into();
+        assert_eq!(changed(&defs, &new).unwrap(), vec![index.clone()]);
+        let pinned = new.clone();
+        new.iter_mut().find(|s| s.id == index).unwrap().rbf = "_Computer/Svi328_20261120".into();
+        assert!(changed(&pinned, &new).unwrap().is_empty());
     }
     fn data() -> (Vec<u8>, Release) {
         let mut bytes = STOCK.to_vec();
@@ -693,7 +786,11 @@ mod tests {
         let job = Job {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            phase: Arc::new(AtomicU8::new(OPEN)),
         };
+        job.phase.store(COMMITTING, Ordering::Release);
+        assert!(!job.cancel() && !job.cancel.load(Ordering::Acquire));
+        job.phase.store(OPEN, Ordering::Release);
         job.cancel();
         assert!(job
             .result_after_cancel(Ok(Outcome::Checked(Check::Update(data().1))))

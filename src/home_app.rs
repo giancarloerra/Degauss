@@ -988,7 +988,10 @@ impl App {
             let previous = self.settings.show_explore;
             let ai_previous=self.settings.ai_enabled;
             let ai_enabled=!store.hidden.contains(&crate::home::category_key(crate::ai_guides::NAME));
-            if ai_enabled!=ai_previous.unwrap_or(false){self.settings.ai_enabled=Some(ai_enabled);}
+            if ai_enabled!=ai_previous.unwrap_or(false){
+                if let Err(error)=self.ai_setup_idle(){self.message=Some(error);self.dirty=true;return;}
+                self.settings.ai_enabled=Some(ai_enabled);
+            }
             self.settings.show_explore = Some(enabled);
             if !self.save_home_store(store) {
                 self.settings.show_explore = previous;

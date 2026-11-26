@@ -6966,6 +6966,7 @@ impl App {
                 Some(cache) => {
                     for folder in cache.folders.values() {
                         let mut rows = folder.rows.clone();
+                        config.remove_cached_blank_rampac(&mut rows);
                         if let Some(provider) = provider.as_ref() {
                             provider.apply_prepared(&mut rows);
                         }
@@ -7720,6 +7721,10 @@ impl App {
             self.screen = Screen::Browse;
             self.apply_geometry();
         }
+        self.system_cache = self
+            .system_cache
+            .take()
+            .map(|cache| cache.without_blank_rampac(&config));
         self.opened_config = Some(config.clone());
         self.last_played_open = false;
         self.last_played_rows.clear();
@@ -7860,6 +7865,9 @@ impl App {
     fn listing(&mut self, place: &Place) -> Result<Vec<browse::Row>> {
         let mut rows = if let Some(folder) = self.system_cache.as_ref().and_then(|c| c.get(place)) {
             let mut rows = folder.rows.clone();
+            if let Some(config) = &self.opened_config {
+                config.remove_cached_blank_rampac(&mut rows);
+            }
             if !self.show_empty {
                 rows.retain(|row| row.below != Some(0));
             }
@@ -10362,7 +10370,12 @@ impl App {
             )
         });
         let selected_family = core_system.as_deref().and_then(|id| {
-            crate::game_launch_cores::effective(&self.settings, id, &override_launch)
+            crate::game_launch_cores::effective_for_media(
+                &self.settings,
+                id,
+                &override_launch,
+                &config,
+            )
         });
         let ra_first = self.settings.core_preference.unwrap_or_default()
             == crate::settings::CorePreference::RetroAchievementsFirst;
@@ -15970,7 +15983,7 @@ impl App {
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
         if purpose == NamePurpose::AiKey {
-            self.ai.key_provider = Some(self.ai_provider());
+            self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
         }
         self.name_keyboard_purpose = purpose;
         self.name_keyboard_page = if self.name_keyboard_purpose == NamePurpose::UnlockKiosk {
@@ -16801,7 +16814,12 @@ impl App {
                     })
             });
         let selected_family = origin_launch.as_ref().and_then(|launch| {
-            crate::game_launch_cores::effective(&self.settings, &origin_id, launch)
+            crate::game_launch_cores::effective_for_media(
+                &self.settings,
+                &origin_id,
+                launch,
+                &config,
+            )
         });
         let selected_core = origin_launch.as_ref().map_or_else(
             || {

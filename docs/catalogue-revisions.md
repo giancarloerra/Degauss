@@ -20,7 +20,8 @@ working table in place; the diagnostic is in `/tmp/degauss.log`.
    software changes are necessary, ship those in a frontend release instead.
 2. Choose a revision greater than all previously published catalogue revisions.
    Run `python3 scripts/prepare-catalogue.py --revision NUMBER --minimum X.Y.Z
-   --summary "Short description"`. Commit the exact two systems files and
+   --summary "Short description"`. This uses Cargo and the same table validator
+   as the device before writing metadata. Commit the exact two systems files and
    `catalogue/revision.json` together. Complete normal review and testing.
 3. Publish a **lightweight** tag `catalogue-v1-NUMBER` on that approved commit.
    Do not move existing tags. Degauss looks up the tag, pins both metadata

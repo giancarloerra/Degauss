@@ -126,7 +126,7 @@ impl App {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos());
-        web_id("settings", &(&self.settings, themes, scraper_stamp))
+        web_id("settings", &(&self.settings, themes, scraper_stamp, self.ai.key_revision))
     }
 
     fn web_check_revision(&self, revision: &str) -> std::result::Result<(), WebError> {
@@ -818,7 +818,7 @@ impl App {
             WebCommand::AiKey{revision,provider,key,accept_card_storage}=>{
                 self.web_check_revision(&revision)?;
                 if !key.is_empty()&&!accept_card_storage{return Err(web_error("Confirm saving the key on the MiSTer card."));}
-                guides::save_key(self.ai_dir(),provider,&key).map_err(web_error)?;
+                self.ai_save_key(provider,&key).map_err(web_error)?;
                 json!({"saved":!key.is_empty()})
             }
             WebCommand::AiPrompt{name,previous,text}=>{
@@ -836,7 +836,11 @@ impl App {
                 if self.ai.ready.is_none() || estimate_id != self.ai.generation.to_string(){return Err(web_error("This estimate has changed. Reopen the guide to see its current estimate."));}
                 self.ai_confirm().map_err(web_error)?;json!({"started":true})
             }
-            WebCommand::AiCancel=>{if !self.ai.web_only{return Err(web_error("Cancel this guide on MiSTer."));}self.ai_cancel();json!({"cancelled":true})}
+            WebCommand::AiCancel{operation_id}=>{
+                if !self.ai.web_only{return Err(web_error("Cancel this guide on MiSTer."));}
+                if (self.ai.job.is_none() && self.ai.ready.is_none()) || operation_id!=self.ai.generation.to_string(){return Err(web_error("The active guide has changed. Reopen its status."));}
+                self.ai_cancel();json!({"cancelled":true})
+            }
             WebCommand::Job { id } => {
                 let mut job = self.web.jobs.get(&id).cloned().ok_or_else(|| {
                     WebError::new(
@@ -1166,7 +1170,10 @@ impl App {
                 if key == crate::home::category_key(crate::explore::NAME) {
                     settings.show_explore = Some(visible);
                 }
-                if key==crate::home::category_key(guides::NAME){settings.ai_enabled=Some(visible);}
+                if key==crate::home::category_key(guides::NAME){
+                    if visible!=settings.ai_enabled.unwrap_or(false){self.ai_setup_idle().map_err(web_error)?;}
+                    settings.ai_enabled=Some(visible);
+                }
                 if visible {
                     settings.home.hidden.remove(&key);
                 } else {

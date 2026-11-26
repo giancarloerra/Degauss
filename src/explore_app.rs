@@ -262,6 +262,7 @@ impl App {
             ),
             names: self.game_name_display,
             mra_filenames: self.settings.use_mra_filenames.unwrap_or(false),
+            #[cfg(test)]
             previous: None,
         }
     }

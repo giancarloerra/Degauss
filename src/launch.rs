@@ -730,7 +730,10 @@ pub fn favorite_mgl(system: &SystemConfig, game: &Path) -> Result<Option<String>
 /// file no rule covers, since Main hands whatever fills the Neo Geo file
 /// slot to its ROM-set loader. In every other system a file without a
 /// rule is refused rather than guessed at.
-fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule> {
+fn mac_iici_img_roles<'a>(
+    system: &'a SystemConfig,
+    game: &Path,
+) -> Option<(&'a LaunchRule, &'a LaunchRule)> {
     if crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/MacIIci")
         && game
             .extension()
@@ -742,12 +745,18 @@ fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule>
             })
         };
         if let (Some(floppy), Some(scsi)) = (role(0), role(2)) {
-            return Ok(if mac_iici_floppy_image(game)? {
-                floppy
-            } else {
-                scsi
-            });
+            return Some((floppy, scsi));
         }
+    }
+    None
+}
+fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule> {
+    if let Some((floppy, scsi)) = mac_iici_img_roles(system, game) {
+        return Ok(if mac_iici_floppy_image(game)? {
+            floppy
+        } else {
+            scsi
+        });
     }
     system
         .rule_for(game)
@@ -984,6 +993,7 @@ fn favorite_profile_slots(
     path: &Path,
     source: &SystemConfig,
     target: &SystemConfig,
+    owner: &SystemConfig,
 ) -> Result<String> {
     if source.launch == target.launch {
         return Ok(text.to_string());
@@ -1014,7 +1024,20 @@ fn favorite_profile_slots(
                 let Some(old) = source.rule_for(Path::new(&file)) else {
                     continue;
                 };
-                let new = rule_for(target, Path::new(&file))?;
+                let input = Path::new(&file);
+                let resolved;
+                let input = if !input.is_absolute() && mac_iici_img_roles(target, input).is_some() {
+                    resolved = crate::favorites::resolve_mgl_file(
+                        &file,
+                        path,
+                        owner,
+                        &crate::favorites::mgl_game_folders(owner),
+                    )?;
+                    resolved.as_path()
+                } else {
+                    input
+                };
+                let new = rule_for(target, input)?;
                 let kind = get("type").ok_or_else(|| {
                     DegaussError::malformed("favourite MGL", path, "missing file type".to_string())
                 })?;
@@ -1356,7 +1379,7 @@ pub fn plan_with_selections(
             crate::core_variants::convert_favorite(game, &core)?
         } else {
             let text = crate::favorites::read_mgl_text(game, "favourite MGL")?;
-            let text = favorite_profile_slots(&text, game, &source_family, &family)?;
+            let text = favorite_profile_slots(&text, game, &source_family, &family, system)?;
             crate::core_variants::apply(&text, game, &core)?
         };
         let mgl = crate::favorites::relocate_mgl(&text, game, system)?;
@@ -1712,6 +1735,25 @@ mod tests {
                 std::fs::write(&path, b"media").unwrap();
                 assert!(system.accepts(&path), "{id} .{ext}");
                 if id == "MSX1" && matches!(ext, "cas" | "vhd") {
+                    let mut prefs = crate::settings::Settings::default();
+                    prefs.launch_cores.insert("MSX1".into(), "primary".into());
+                    let launch = crate::browse::Launch::File(path.clone());
+                    let family =
+                        crate::game_launch_cores::effective_for_media(&prefs, id, &launch, &system);
+                    assert_eq!(family, Some("unified-msx"));
+                    assert!(
+                        plan_with_selections(&system, &path, &mgl, &root, false, None, family)
+                            .is_ok()
+                    );
+                    assert_eq!(
+                        crate::game_launch_cores::effective_for_media(
+                            &prefs,
+                            id,
+                            &crate::browse::Launch::File(games.join("Game.rom")),
+                            &system
+                        ),
+                        Some("primary")
+                    );
                     assert!(game_core_selectable(
                         &system,
                         &crate::browse::Launch::File(path.clone())
@@ -1840,6 +1882,36 @@ mod tests {
         assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")) && pas.accepts(Path::new("Game.bin")));
         let laser = shipped_system("LASER500", vec![root.join("games/LASER500")]);
         assert!(laser.accepts(Path::new("RAMPAC_blank.bin")));
+        // An index written before the rule changed could legitimately contain both.
+        let old_folder = root.join("old-pasopia-index");
+        std::fs::create_dir_all(&old_folder).unwrap();
+        for name in ["RAMPAC_blank.bin", "Playable.bin"] {
+            std::fs::write(old_folder.join(name), [0u8]).unwrap();
+        }
+        let previous = shipped_system("LASER500", vec![old_folder]);
+        let library = crate::browse::Library::open(&previous).unwrap();
+        let cached = crate::cache::build_system(&library);
+        let listed = |c: &crate::cache::SystemCache| {
+            c.get(&library.start())
+                .unwrap()
+                .rows
+                .iter()
+                .filter_map(|r| {
+                    if let crate::browse::Kind::Play(crate::browse::Launch::File(p)) = &r.kind {
+                        p.file_name()?.to_str().map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(&cached.clone().without_blank_rampac(&previous)).len(),
+            2
+        );
+        let shown = cached.without_blank_rampac(&pas);
+        assert_eq!(listed(&shown), ["Playable.bin"]);
+        assert_eq!(shown.summary(&library.start()).games, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1877,6 +1949,15 @@ mod tests {
             rule_for(&sys, &file).unwrap().index,
             2,
             "An Apple hard disk must not be mounted as a floppy"
+        );
+        let favorite = dir.join("Favourites/Launch.mgl");
+        let xml = r#"<mistergamedescription><file type="f" index="0" path="Disk.img"/></mistergamedescription>"#;
+        let source = floppy_only.rule_for(&file).unwrap();
+        let xml = xml.replace("type=\"f\"", &format!("type=\"{}\"", source.kind));
+        let converted = favorite_profile_slots(&xml, &favorite, &floppy_only, &sys, &sys).unwrap();
+        assert!(
+            converted.contains("index=\"2\""),
+            "a relative favourite must inspect the disk in its system folder"
         );
         // An archive can contain both kinds of IMG, even with identical
         // uncompressed sizes. The selected member, not a wildcard or size,

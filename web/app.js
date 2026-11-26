@@ -977,6 +977,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
   header('Explore with AI', button('Settings', () => go('ai-guides', { setup:true })));
   if (data.busy) {
     const status = notice(data.progress || 'Reading library…'), hash = location.hash;
+    status.setAttribute('role','status');
     let timer, generation = 0;
     const current = id => id === generation && !!state.csrf && epoch === state.epoch && location.hash === hash;
     const schedule = retry => { const id=generation; timer=setTimeout(() => read(id,retry),2000); };
@@ -994,21 +995,21 @@ async function aiGuidesPage(route, epoch, statusReply) {
         return;
       }
       if (!current(id)) return;
-      if (next.busy) { status.textContent=next.progress || 'Reading library…'; schedule(true); return; }
+      if (next.busy && next.operation_id===data.operation_id) { status.textContent=next.progress || 'Reading library…'; schedule(true); return; }
       ++generation;
       page.replaceChildren();
       await aiGuidesPage(route,epoch,next);
     }
     page.append(status, button('Cancel', async () => {
       const id=++generation; clearTimeout(timer); again.hidden=true;
-      try { await action('ai-cancel'); }
+      try { await action('ai-cancel',{operation_id:data.operation_id}); }
       catch (error) { if (current(id)) schedule(true); throw error; }
     }),again);
     schedule(true);
     return;
   }
   if (data.confirm) {
-    page.append(notice(data.confirm), button('Read whole catalogue', () => action('ai-confirm',{estimate_id:data.estimate_id}), true),button('Back', () => action('ai-cancel'))); return;
+    page.append(notice(data.confirm), button('Read whole catalogue', () => action('ai-confirm',{estimate_id:data.estimate_id}), true),button('Back', () => action('ai-cancel',{operation_id:data.operation_id}))); return;
   }
   if (data.error) page.append(notice(data.error));
   if (route.results) {

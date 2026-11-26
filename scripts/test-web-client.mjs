@@ -429,7 +429,7 @@ test('guide progress polling cannot hide a pending cancellation failure', async 
   const controls=new Map(),timers=new Map();let next=0,reject,refreshes=0;
   const ctx=vm.createContext({
     state:{epoch:2,csrf:'test'},location:{hash:'#ai-guides'},$:(id)=>id==='editor'?{open:false}:{append(){}},
-    header(){},notice:s=>({textContent:s}),button:(label,run)=>(controls.set(label,run),{}),
+    header(){},notice:s=>({textContent:s,setAttribute(){}}),button:(label,run)=>(controls.set(label,run),{}),
     renderRoute:()=>{refreshes++;},setTimeout:fn=>(timers.set(++next,fn),next),clearTimeout:id=>timers.delete(id),
     command:action=>action==='ai-guides'?Promise.resolve({enabled:true,busy:true}):new Promise((_,bad)=>{reject=bad;})
   });
@@ -441,7 +441,7 @@ test('guide progress polling cannot hide a pending cancellation failure', async 
 });
 
 test('guide status failures retain Cancel, retry a read once, and never regenerate', async () => {
-  const controls=new Map(), timers=[], calls=[], line={};let seen;
+  const controls=new Map(), timers=[], calls=[], line={setAttribute(k,v){this[k]=v;}};let seen;
   const ctx=vm.createContext({
     state:{epoch:1,csrf:'test'},location:{hash:'#ai-guides'},$:(id)=>id==='editor'?{open:false}:{append(...nodes){seen=nodes;}},
     header(){},notice:s=>Object.assign(line,{textContent:s}),button:(label,run)=>{const b={label,run};controls.set(label,b);return b;},
@@ -451,6 +451,7 @@ test('guide status failures retain Cancel, retry a read once, and never regenera
   vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
   await ctx.aiGuidesPage({},1);await timers.shift()();await timers.shift()();
   assert.equal(timers.length,0);assert.match(line.textContent,/status unavailable.*Service unavailable/);
+  assert.equal(line.role,'status','Guide progress and read errors are announced without moving focus');
   assert.ok(seen.includes(controls.get('Cancel')));assert.equal(controls.get('Check status').hidden,false);
   assert.deepEqual(calls,['ai-guides','ai-guides','ai-guides']);
 });
@@ -493,12 +494,13 @@ test('the approved catalogue estimate and the single server-owned Lucky brief ar
     button:(name,fn)=>(buttons.set(name,fn),{}),el:()=>({append(){}}),renderRoute(){},go(){},
     command:async (name,args)=>calls.push([name,args])});
   vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
-  await ctx.aiGuidesPage({},3,{enabled:true,confirm:'Two paid requests',estimate_id:'17'});
+  await ctx.aiGuidesPage({},3,{enabled:true,confirm:'Two paid requests',estimate_id:'17',operation_id:'17'});
   await buttons.get('Read whole catalogue')();
   assert.equal(calls[0][0],'ai-confirm');assert.equal(calls[0][1].estimate_id,'17');
+  await buttons.get('Back')();assert.equal(calls[1][0],'ai-cancel');assert.equal(calls[1][1].operation_id,'17');
   await ctx.aiGuidesPage({},3,{enabled:true,lucky_prompt:'The server’s exact brief',builtins:[],prompts:[]});
   await buttons.get('I’m Feeling Lucky')();
-  assert.equal(calls[1][1].question,'The server’s exact brief');assert.equal(calls[1][1].whole,false);
+  assert.equal(calls[2][1].question,'The server’s exact brief');assert.equal(calls[2][1].whole,false);
   assert.equal(choices[0][1],'Let AI suggest what to search');assert.equal(choices[1][1],'Read whole catalogue (slower)');
 });
 

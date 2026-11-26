@@ -163,6 +163,44 @@ impl Index {
 }
 
 impl SystemCache {
+    pub(crate) fn without_blank_rampac(mut self, config: &crate::config::SystemConfig) -> Self {
+        if config.is_pasopia7() {
+            let mut lost = BTreeMap::new();
+            for (key, folder) in &mut self.folders {
+                let before = folder.rows.len();
+                config.remove_cached_blank_rampac(&mut folder.rows);
+                let count = before - folder.rows.len();
+                if count > 0 {
+                    folder.games = folder.games.saturating_sub(count);
+                    lost.insert(key.clone(), count);
+                }
+            }
+            // Update the affected ancestors' existing bottom-up counts, without a disk scan.
+            for _ in 0..self.folders.len() {
+                if lost.is_empty() {
+                    break;
+                }
+                let mut parents = BTreeMap::new();
+                for (key, folder) in &mut self.folders {
+                    let mut total = 0usize;
+                    for row in &mut folder.rows {
+                        if let Kind::Enter(place) = &row.kind {
+                            if let Some(n) = lost.get(&place.key()) {
+                                row.below = row.below.map(|v| v.saturating_sub(*n));
+                                total = total.saturating_add(*n);
+                            }
+                        }
+                    }
+                    if total > 0 {
+                        folder.games = folder.games.saturating_sub(total);
+                        parents.insert(key.clone(), total);
+                    }
+                }
+                lost = parents;
+            }
+        }
+        self
+    }
     pub fn get(&self, place: &Place) -> Option<&Folder> {
         self.folders.get(&place.key())
     }

@@ -181,7 +181,7 @@ current revision from their editor's read response. Commands reject unknown fiel
 | Area | Commands and additional fields |
 | --- | --- |
 | State | `state`, `systems`, `options` |
-| Explore with AI | `ai-guides` (status, prompts and last guide); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-confirm` (`estimate_id`); `ai-cancel` |
+| Explore with AI | `ai-guides` (status, prompts and last guide); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
 | System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered `catalogue_revision` as `revision`); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
@@ -209,7 +209,8 @@ current revision from their editor's read response. Commands reject unknown fiel
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
   `guide`. A whole-catalogue request stops at `confirm` before contacting the
   selected provider; after user approval, send `ai-confirm` with the `estimate_id`
-  from that exact estimate. A stale confirmation will not start a request.
+  from that exact estimate. Pass the displayed `operation_id` to cancel. An old
+  confirmation or cancellation never applies to a later request.
   If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
   `lucky_prompt` supplies the same discovery brief used by the native button;
   `unsaved` marks a result available only until this frontend closes. Game IDs and art

@@ -15,7 +15,7 @@ class Publication(unittest.TestCase):
             files = [root / "assets/systems.toml", root / "deploy/Scripts/.config/degauss/systems.toml"]
             for file in files:
                 file.parent.mkdir(parents=True)
-                file.write_text("[[systems]]\nid='NES'\n")
+                file.write_text("[[systems]]\nid='NES'\nname='Nintendo'\nfolders=['NES']\nrbf='_Console/NES'\nextensions=['nes']\n")
             def run(revision, minimum):
                 return subprocess.run([sys.executable, script, "--root", root, "--revision", str(revision),
                                        "--minimum", minimum, "--summary", "Updated media support"],
@@ -28,11 +28,13 @@ class Publication(unittest.TestCase):
             for revision, version in [(0, "1.3.0"), (maximum+1, "1.3.0"),
                                       (1, "１.3.0"), (1, "1.4294967296.0")]:
                 self.assertNotEqual(run(revision, version).returncode, 0)
-            for file in files:
-                with file.open("a") as out:
-                    out.write("[[systems]]\nid='nes'\n")
-            self.assertNotEqual(run(1, "1.3.0").returncode, 0)
-            self.assertEqual(meta.read_bytes(), original)
+            valid = files[0].read_text()
+            for invalid in ("[[systems]]\nid='NES'\n",valid + valid.replace("'NES'", "'nes'"),
+                            valid + "[[systems.launch]]\nextensions=['x']\ntype='invalid'\nindex=1\n"):
+                for file in files:
+                    file.write_text(invalid)
+                self.assertNotEqual(run(1, "1.3.0").returncode, 0)
+                self.assertEqual(meta.read_bytes(), original)
 
 
 if __name__ == "__main__":

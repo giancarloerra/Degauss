@@ -32,13 +32,14 @@ struct AiBrowser {
     guide_unsaved: bool,
     ready: Option<Box<guides::Ready>>,
     generation: u64,
+    key_revision: u64,
     job: Option<guides::Job>,
     progress: String,
     error: Option<String>,
     draft_name: String,
     old_text: Option<String>,
     pending_key: String,
-    key_provider: Option<guides::Provider>,
+    key_provider: Option<(guides::Provider, u64)>,
     from_settings: bool,
     web_only: bool,
     previous_explore: Option<Box<ExploreBrowser>>,
@@ -57,7 +58,7 @@ impl App {
             return None;
         }
         let title = if let Some(e) = self.explore_selected() {
-            e.guide_title()
+            guides::public_game_title(e.guide_title(), &e.row.kind)
         } else {
             let row = self
                 .home_selected_game()
@@ -66,11 +67,11 @@ impl App {
             if !matches!(row.kind, browse::Kind::Play(_)) {
                 return None;
             }
-            &row.name
+            guides::public_game_title(&row.name, &row.kind)
         };
         Some(format!(
             "Explore games like {} in this library, and explain the connections.",
-            guides::public_title(title)
+            title
         ))
     }
     fn web_ai_guides(&mut self) -> std::result::Result<JsonValue, WebError> {
@@ -103,7 +104,7 @@ impl App {
             None
         };
         Ok(
-            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|self.ai.generation.to_string()),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":self.web_revision()}),
+            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then(||self.ai.generation.to_string()),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|self.ai.generation.to_string()),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":self.web_revision()}),
         )
     }
     fn ai_provider(&self) -> guides::Provider {
@@ -222,6 +223,7 @@ impl App {
         let origin = self.explore.origin.take().expect("guide return position");
         prior.source_revisions = std::mem::take(&mut self.explore.source_revisions);
         self.explore = *prior;
+        self.refresh_explore_favourites();
         self.browsing = origin.browsing;
         self.game_list = origin.list;
         self.filter = origin.filter;
@@ -327,14 +329,22 @@ impl App {
             Some(AiPage::SaveKey) => (
                 format!(
                     "Save {} key?",
-                    self.ai.key_provider.unwrap_or(self.ai_provider()).label()
+                    self.ai
+                        .key_provider
+                        .map(|(p, _)| p)
+                        .unwrap_or(self.ai_provider())
+                        .label()
                 ),
                 "Anyone with card access can read it.".into(),
             ),
             Some(AiPage::ClearKey) => (
                 format!(
                     "Clear {} key?",
-                    self.ai.key_provider.unwrap_or(self.ai_provider()).label()
+                    self.ai
+                        .key_provider
+                        .map(|(p, _)| p)
+                        .unwrap_or(self.ai_provider())
+                        .label()
                 ),
                 "A Select   B Back".into(),
             ),
@@ -753,7 +763,7 @@ impl App {
                 }
                 2 => self.open_name_keyboard(NamePurpose::AiKey, String::new()),
                 _ => {
-                    self.ai.key_provider = Some(self.ai_provider());
+                    self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
                     self.ai_menu(AiPage::ClearKey);
                 }
             },
@@ -826,9 +836,11 @@ impl App {
                     if key.is_empty() {
                         return Err("Enter an API key first.".into());
                     }
-                    guides::save_key(
-                        self.ai_dir(),
-                        provider.ok_or("Choose a provider and re-enter its key.")?,
+                    self.ai_save_key(
+                        provider
+                            .filter(|(_, rev)| *rev == self.ai.key_revision)
+                            .ok_or("Key settings changed. Choose a provider and re-enter its key.")?
+                            .0,
                         &key,
                     )?;
                 }
@@ -837,9 +849,11 @@ impl App {
                 let provider = self.ai.key_provider.take();
                 self.ai_menu(AiPage::Setup);
                 if at == 1 {
-                    guides::save_key(
-                        self.ai_dir(),
-                        provider.ok_or("Choose the provider again.")?,
+                    self.ai_save_key(
+                        provider
+                            .filter(|(_, rev)| *rev == self.ai.key_revision)
+                            .ok_or("Key settings changed. Choose the provider again.")?
+                            .0,
                         "",
                     )?;
                 }
@@ -858,6 +872,21 @@ impl App {
             }
             AiPage::Story => {}
         }
+        Ok(())
+    }
+    fn ai_save_key(
+        &mut self,
+        provider: guides::Provider,
+        value: &str,
+    ) -> std::result::Result<(), String> {
+        self.ai_setup_idle()?;
+        let next = self
+            .ai
+            .key_revision
+            .checked_add(1)
+            .ok_or("Reopen Degauss before changing keys.")?;
+        guides::save_key(self.ai_dir(), provider, value)?;
+        self.ai.key_revision = next;
         Ok(())
     }
     fn ai_setup_idle(&self) -> std::result::Result<(), String> {

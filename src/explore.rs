@@ -460,6 +460,7 @@ pub struct Request {
     pub language: Option<String>,
     pub names: crate::name_display::GameNameDisplay,
     pub mra_filenames: bool,
+    #[cfg(test)]
     pub previous: Option<Catalogue>,
 }
 
@@ -617,7 +618,7 @@ pub(crate) fn read_source(
     }
     let Some(root) = &source.pack else {
         return crate::cache::load_system_checked(&request.cache_dir, &source.id)?
-            .map(|cache| (cache, None))
+            .map(|cache| (cache.without_blank_rampac(&source.config), None))
             .ok_or_else(|| {
                 DegaussError::unsupported(
                     "Gamelist index",
@@ -654,7 +655,10 @@ pub(crate) fn read_source(
     let provider = crate::artwork_pack::Provider::from_prepared_state(
         &source.id, root, language, accepted, prepared,
     );
-    Ok((data.cache, Some(provider)))
+    Ok((
+        data.cache.without_blank_rampac(&source.config),
+        Some(provider),
+    ))
 }
 
 /// Match the full indexed name and launch identity within its owning system.
@@ -753,12 +757,13 @@ fn deduplicate(
 
 #[cfg(test)]
 fn load(
-    request: Request,
+    mut request: Request,
     cancelled: &AtomicBool,
     progress: impl FnMut(String),
 ) -> Result<Option<Catalogue>> {
     let signatures = request.source_signatures(cancelled);
-    load_indexed(request, signatures, cancelled, progress)
+    let mut previous = request.previous.take().map(Arc::new);
+    load_indexed(request, signatures, cancelled, progress, &mut previous)
 }
 
 /// One immutable view of all indexed games, shared by the native browser, web
@@ -781,7 +786,7 @@ impl SharedCatalogue {
     /// blocks the native UI and remains cancellable when a browser disconnects.
     pub fn read(
         &self,
-        mut request: Request,
+        request: Request,
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
     ) -> Result<Option<Snapshot>> {
@@ -794,11 +799,10 @@ impl SharedCatalogue {
                 Err(std::sync::TryLockError::WouldBlock) => {
                     std::thread::sleep(std::time::Duration::from_millis(40))
                 }
-                Err(std::sync::TryLockError::Poisoned(_)) => {
-                    return Err(DegaussError::unsupported(
-                        "Explore Games",
-                        "catalogue worker lock failed",
-                    ))
+                Err(std::sync::TryLockError::Poisoned(poison)) => {
+                    // A failed worker reported its panic. Only successful scans publish.
+                    self.0.clear_poison();
+                    break poison.into_inner();
                 }
             }
         };
@@ -816,8 +820,7 @@ impl SharedCatalogue {
                 rebuilt: false,
             }));
         }
-        request.previous = slot.take().map(Arc::unwrap_or_clone);
-        let Some(data) = load_indexed(request, signatures, cancelled, progress)? else {
+        let Some(data) = load_indexed(request, signatures, cancelled, progress, &mut slot)? else {
             return Ok(None);
         };
         let rebuilt = data.rebuilt;
@@ -828,20 +831,20 @@ impl SharedCatalogue {
 }
 
 fn load_indexed(
-    mut request: Request,
+    request: Request,
     signatures: BTreeMap<String, String>,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(String),
+    held: &mut Option<Arc<Catalogue>>,
 ) -> Result<Option<Catalogue>> {
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    if request
-        .previous
+    if held
         .as_ref()
         .is_some_and(|previous| previous.signatures == signatures)
     {
-        let mut previous = request.previous.take().expect("unchanged projection");
+        let mut previous = Arc::unwrap_or_clone(held.take().expect("unchanged projection"));
         previous.rebuilt = false;
         if previous.names != request.names || previous.mra_filenames != request.mra_filenames {
             previous.present_names(request.names, request.mra_filenames);
@@ -852,31 +855,18 @@ fn load_indexed(
         rebuilt: true,
         ..Default::default()
     };
-    let mut previous = request.previous.take().unwrap_or_default();
-    let mut previous_entries: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
-    for entry in previous.entries.drain(..) {
-        previous_entries
-            .entry(entry.system.clone())
-            .or_default()
-            .push(entry);
-    }
+    let mut reuse = HashSet::new();
     for source in &request.sources {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
         progress(source.name.clone());
-        if previous.signatures.get(&source.id) == signatures.get(&source.id)
+        if held
+            .as_ref()
+            .is_some_and(|last| last.signatures.get(&source.id) == signatures.get(&source.id))
             && signatures.contains_key(&source.id)
         {
-            catalogue
-                .entries
-                .extend(previous_entries.remove(&source.id).unwrap_or_default());
-            if let Some(provider) = previous.providers.remove(&source.id) {
-                catalogue.providers.insert(source.id.clone(), provider);
-            }
-            if let Some(notices) = previous.notices.remove(&source.id) {
-                catalogue.notices.insert(source.id.clone(), notices);
-            }
+            reuse.insert(source.id.as_str());
             continue;
         }
         let mut notices = Vec::new();
@@ -962,10 +952,56 @@ fn load_indexed(
         }
         catalogue.notices.insert(source.id.clone(), notices);
     }
+    // No callbacks or fallible reads after this point. A cancelled or failed
+    // refresh above leaves the last snapshot intact for other readers.
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    if let Some(previous) = held.take().filter(|_| !reuse.is_empty()) {
+        match Arc::try_unwrap(previous) {
+            Ok(last) => {
+                catalogue.entries.extend(
+                    last.entries
+                        .into_iter()
+                        .filter(|e| reuse.contains(e.system.as_str())),
+                );
+                catalogue.providers.extend(
+                    last.providers
+                        .into_iter()
+                        .filter(|(id, _)| reuse.contains(id.as_str())),
+                );
+                catalogue.notices.extend(
+                    last.notices
+                        .into_iter()
+                        .filter(|(id, _)| reuse.contains(id.as_str())),
+                );
+            }
+            Err(last) => {
+                catalogue.entries.extend(
+                    last.entries
+                        .iter()
+                        .filter(|e| reuse.contains(e.system.as_str()))
+                        .cloned(),
+                );
+                catalogue.providers.extend(
+                    last.providers
+                        .iter()
+                        .filter(|(id, _)| reuse.contains(id.as_str()))
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+                catalogue.notices.extend(
+                    last.notices
+                        .iter()
+                        .filter(|(id, _)| reuse.contains(id.as_str()))
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+            }
+        }
+    }
     catalogue.signatures = signatures;
     catalogue.omitted = catalogue.notices.values().flatten().cloned().collect();
     catalogue.present_names(request.names, request.mra_filenames);
-    Ok((!cancelled.load(Ordering::Relaxed)).then_some(catalogue))
+    Ok(Some(catalogue))
 }
 
 #[cfg(test)]
@@ -1721,6 +1757,45 @@ mod tests {
         let changed_name = source.name.clone();
         source.revision += 1;
         let mut rebuilt = vec![];
+        let interrupted = || {
+            let mut req = request();
+            req.sources[0].revision += 1;
+            req
+        };
+        assert!(shared
+            .read(interrupted(), &cancel, |_| cancel
+                .store(true, Ordering::Relaxed))
+            .unwrap()
+            .is_none());
+        cancel.store(false, Ordering::Relaxed);
+        assert!(Arc::ptr_eq(
+            &first.data,
+            &shared
+                .read(request(), &cancel, |_| panic!(
+                    "cancel discarded the previous catalogue"
+                ))
+                .unwrap()
+                .unwrap()
+                .data
+        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.read(
+                interrupted(),
+                &cancel,
+                |_| panic!("failed worker")
+            )))
+            .is_err()
+        );
+        assert!(Arc::ptr_eq(
+            &first.data,
+            &shared
+                .read(request(), &cancel, |_| panic!(
+                    "worker failure discarded the previous catalogue"
+                ))
+                .unwrap()
+                .unwrap()
+                .data
+        ));
         let refreshed = shared
             .read(changed, &cancel, |s| {
                 if let Some(id) = s.strip_suffix(": checking duplicate references") {

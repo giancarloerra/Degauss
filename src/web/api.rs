@@ -38,7 +38,9 @@ pub enum Command {
     AiConfirm {
         estimate_id: String,
     },
-    AiCancel,
+    AiCancel {
+        operation_id: String,
+    },
     WebSettings,
     WebSettingsSave {
         revision: String,

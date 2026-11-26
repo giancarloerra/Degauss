@@ -185,7 +185,7 @@ impl App {
                     .find(|found| found.def.id == system)
                     .ok_or_else(|| web_error("The game's system is unavailable."))?;
                 let config = found.to_config();
-                let family = crate::game_launch_cores::effective(&self.settings, &system, &launch);
+                let family = crate::game_launch_cores::effective_for_media(&self.settings, &system, &launch,&config);
                 let version = crate::game_launch_cores::effective_version(&self.settings,&system,&launch,&config);
                 let ra = self.settings.core_preference.unwrap_or_default()
                     == crate::settings::CorePreference::RetroAchievementsFirst;

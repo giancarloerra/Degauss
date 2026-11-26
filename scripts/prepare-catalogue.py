@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import tomllib
+import subprocess
 
 
 def main():
@@ -21,9 +21,13 @@ def main():
     body = (args.root / "assets/systems.toml").read_bytes()
     if (args.root / "deploy/Scripts/.config/degauss/systems.toml").read_bytes() != body:
         parser.error("The release and Update All catalogues differ")
-    systems = tomllib.loads(body.decode())["systems"]
-    if not systems or len({s["id"].lower() for s in systems}) != len(systems) or len(body) > 4 * 1024 * 1024:
-        parser.error("Empty, duplicate or oversized catalogue")
+    if len(body) > 4 * 1024 * 1024:
+        parser.error("Oversized catalogue")
+    candidate = (args.root / "assets/systems.toml").resolve()
+    subprocess.run(["cargo", "run", "--quiet", "--locked", "--bin", "degauss", "--",
+                    "--validate-catalogue", str(candidate)], cwd=Path(__file__).resolve().parents[1], check=True)
+    if candidate.read_bytes() != body:
+        parser.error("Catalogue changed during validation")
     meta = dict(revision=args.revision, format=1, min_app=args.minimum, bytes=len(body),
                 sha256=hashlib.sha256(body).hexdigest(), summary=args.summary.strip())
     dest = args.root / "catalogue/revision.json"
