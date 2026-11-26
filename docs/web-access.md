@@ -175,8 +175,11 @@ state before changing it again.
 
 ### Command catalogue
 
-`?` means optional or null. All settings edits below that take `revision` use the
-current revision from their editor's read response. Commands reject unknown fields.
+`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](../web/openapi.json)
+allows it. For example, `ai-generate` uses `whole: false` when `whole` is omitted;
+an explicit `whole` must be `true` or `false`, not `null`.
+For settings edits, use the current `revision` from the editor's read response.
+Commands reject unknown fields.
 
 | Area | Commands and additional fields |
 | --- | --- |
