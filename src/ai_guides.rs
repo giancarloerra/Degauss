@@ -223,6 +223,15 @@ pub(crate) fn public_game_title(title: &str, kind: &crate::browse::Kind) -> Stri
     }
     public_title(title)
 }
+/// Both Game Information clients use the indexed title, not a decorated list label.
+pub(crate) fn similar_question(title: &str, kind: &crate::browse::Kind) -> Option<String> {
+    matches!(kind, crate::browse::Kind::Play(_)).then(|| {
+        format!(
+            "Explore games like {} in this library, and explain the connections.",
+            public_game_title(title, kind)
+        )
+    })
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pick {
     pub id: usize,
@@ -854,6 +863,11 @@ mod tests {
             public_game_title("Private folder / Public game", &launch),
             "Public game"
         );
+        assert_eq!(
+            similar_question("Private folder / Public game", &launch).as_deref(),
+            Some("Explore games like Public game in this library, and explain the connections.")
+        );
+        assert!(similar_question("Up a Level", &crate::browse::Kind::Up).is_none());
         let repeated = crate::browse::Kind::Play(crate::browse::Launch::File(
             "Series/Series Anthology.nes".into(),
         ));

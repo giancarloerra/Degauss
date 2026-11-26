@@ -345,6 +345,44 @@ test('Game click immediately opens real selected data, and a completed read neve
   assert.equal(context.shown.content.attrs['aria-busy'], undefined);
 });
 
+test('Explore similar uses the completed game detail, sends once on click only and opens standard guide results', async () => {
+  const question = 'Explore games like Asteroids in this library, and explain the connections.';
+  for (const mode of ['available','unavailable','already-on-guide','dismissed','error']) {
+    const ctx=navigationContext(), editor=ctx.$('editor'), body=ctx.$('editor-body');
+    const buttons=new Map(), sent=[], destinations=[];
+    let finishRead, finishAction, failAction, renders=0;
+    ctx.state.route={page:mode==='already-on-guide'?'ai-guides':'browse',results:mode==='already-on-guide'};
+    ctx.state.epoch=4; ctx.location.hash=mode==='already-on-guide'?'#ai-guides/results':'#browse';
+    ctx.image=()=>null;ctx.notices=()=>null;ctx.detailText=()=>'';
+    ctx.el=(tag,attrs={},...children)=>({tag,attrs,children,removeAttribute(name){delete this.attrs[name];}});
+    ctx.button=(label,run)=>{buttons.set(label,run);return {label};};
+    ctx.modal=(_,...children)=>{editor.open=true;body.lastElementChild=children.at(-1);};
+    body.contains=node=>body.lastElementChild===node;
+    ctx.closeModal=()=>{editor.open=false;};
+    ctx.renderRoute=async()=>{renders++;};
+    ctx.go=(page,options)=>destinations.push([page,options.results]);
+    ctx.operation=(action,{id})=>{assert.equal(action,'game');assert.equal(id,'chosen');return new Promise(r=>{finishRead=r;});};
+    ctx.command=(name,args)=>{sent.push([name,JSON.parse(JSON.stringify(args))]);return new Promise((resolve,reject)=>{finishAction=resolve;failAction=reject;});};
+    vm.runInContext(section('async function gameDetails(', '\nasync function gameActions('),ctx);
+    vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
+    const pending=ctx.gameDetails({id:'chosen',name:'Local display label',favorite:true,similar_question:'stale from a previous lookup'});
+    assert.equal(buttons.has('Explore similar'),false,'do not use the provisional display name');
+    finishRead({id:'chosen',name:'Asteroids',favorite:true,...(mode==='unavailable'?{}:{similar_question:question})});
+    await pending;
+    assert.equal(sent.length,0,'opening Game Information must not contact the provider');
+    assert.equal(buttons.has('Explore similar'),mode!=='unavailable');
+    if(mode==='unavailable')continue;
+    const clicked=buttons.get('Explore similar')();
+    assert.deepEqual(sent,[['ai-generate',{question}]],'use the backend prompt and default library search, not the whole catalogue');
+    if(mode==='dismissed')body.lastElementChild={otherDialog:true};
+    if(mode==='error'){failAction(new Error('Set the OpenAI API key'));await assert.rejects(clicked,/Set the OpenAI API key/);}
+    else {finishAction({started:true});await clicked;}
+    assert.equal(editor.open,mode==='dismissed'||mode==='error');
+    assert.deepEqual(destinations,mode==='available'?[['ai-guides',true]]:[]);
+    assert.equal(renders,Number(mode==='already-on-guide'));
+  }
+});
+
 test('Preview adjustments retain images, and favourite edits use their returned folder list', async () => {
   const themePaint = section('  const paint = () => {\n    for (const [key, control] of Object.entries(colors))', '\n  for (const control of [...Object.values(colors)');
   assert.ok(!themePaint.includes('image(') && !themePaint.includes('replaceChildren'));

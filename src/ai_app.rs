@@ -87,22 +87,15 @@ impl App {
         {
             return None;
         }
-        let title = if let Some(e) = self.explore_selected() {
-            guides::public_game_title(e.guide_title(), &e.row.kind)
+        if let Some(e) = self.explore_selected() {
+            guides::similar_question(e.guide_title(), &e.row.kind)
         } else {
             let row = self
                 .home_selected_game()
                 .map(|(_, r)| r)
                 .or_else(|| self.browse_row(self.game_list.selected()))?;
-            if !matches!(row.kind, browse::Kind::Play(_)) {
-                return None;
-            }
-            guides::public_game_title(&row.name, &row.kind)
-        };
-        Some(format!(
-            "Explore games like {} in this library, and explain the connections.",
-            title
-        ))
+            guides::similar_question(&row.name, &row.kind)
+        }
     }
     fn web_ai_guides(&mut self) -> std::result::Result<JsonValue, WebError> {
         if self.kiosk_locked {

@@ -3412,6 +3412,11 @@ AI-specific layout in **Actions → Change View**, or keep your global layout. *
 game?** in Actions shows the recommendation. Web Access uses its usual **View as**
 selector independently of the MiSTer layout.
 
+To find installed games like a particular title, highlight it on MiSTer, open
+**X Actions → Game → Game Information**, then press **A: Explore similar**. In
+Web Access, open the game's **Game information** and choose **Explore similar**.
+Opening the information alone does not make an AI request.
+
 ## Licence
 
 Degauss is under PolyForm Noncommercial 1.0.0. See [`LICENSE`](LICENSE).

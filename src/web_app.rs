@@ -1593,6 +1593,13 @@ impl App {
                 })
                 .collect::<Vec<_>>());
         }
+        let single_game = value["single_game"] == true;
+        let similar_question = if single_game && !self.kiosk_locked && self.settings.ai_enabled.unwrap_or(false) {
+            page.entries.first().and_then(|entry| entry.row.as_ref())
+                .and_then(|row| guides::similar_question(&row.name, &row.kind))
+        } else {
+            None
+        };
         let rows:Vec<_> = page.entries.into_iter().map(|entry| {
             let folder_artwork = match &entry.target {
                 Some(crate::home::Target::LibraryFolder { system, trail }) => trail.last().and_then(|place| {
@@ -1608,10 +1615,13 @@ impl App {
         }).collect();
         value["items"] = json!(rows);
         value["revision"] = json!(self.web_revision());
-        if value["single_game"] == true {
+        if single_game {
             let mut game = value["items"][0].take();
             game["revision"] = value["revision"].take();
             game["notices"] = value["notices"].take();
+            if let Some(question) = similar_question {
+                game["similar_question"] = json!(question);
+            }
             return Ok(game);
         }
         Ok(value)

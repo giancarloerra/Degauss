@@ -508,14 +508,16 @@ async function collectionsPage(epoch) {
 async function gameDetails(item) {
   const optionalArt=Boolean(item.guideNote), detailClass=optionalArt?'detail guide-detail':'detail';
   const artwork = image(item.image, 'detail-art',optionalArt);
-  const actions = data => el('div', { class: 'actions' }, button('Launch', () => launch(item.id), true), typeof data.favorite === 'boolean' ? button('Actions', () => gameActions({ ...item, ...data })) : null);
+  const actions = (data, question) => el('div', { class: 'actions' }, button('Launch', () => launch(item.id), true),
+    question ? button('Explore similar', () => aiGuideAction(state.route, state.epoch, 'ai-generate', { question })) : null,
+    typeof data.favorite === 'boolean' ? button('Actions', () => gameActions({ ...item, ...data })) : null);
   const note=()=>item.guideNote?[el('p',{class:'guide-note'},item.guideNote)]:[];
   const content = el('div', { class: detailClass, 'aria-busy': 'true' }, artwork, el('div', { class: 'stack' }, ...note(),el('p', { role: 'status' }, 'Reading full game information…'), el('pre', {}, detailText(item.details)), actions(item)));
   modal(item.name, content);
   try {
     const data = await operation('game', { id: item.id }); state.revision = data.revision;
     if (!$('editor').open || !$('editor-body').contains(content)) return;
-    modal(data.name, notices(data), el('div', { class: detailClass }, data.image === item.image ? (optionalArt && !artwork?.isConnected ? null : artwork) : image(data.image, 'detail-art',optionalArt), el('div', { class: 'stack' }, ...note(),el('pre', {}, detailText(data.details)), actions(data))));
+    modal(data.name, notices(data), el('div', { class: detailClass }, data.image === item.image ? (optionalArt && !artwork?.isConnected ? null : artwork) : image(data.image, 'detail-art',optionalArt), el('div', { class: 'stack' }, ...note(),el('pre', {}, detailText(data.details)), actions(data, data.similar_question))));
   } finally { content.removeAttribute('aria-busy'); }
 }
 async function gameActions(item) {
@@ -937,19 +939,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
   if (epoch !== state.epoch) return;
   state.revision = data.revision;
   const page = $('page');
-  const action = async (name, args = {}) => {
-    const editor = $('editor'), open = !!editor.open, hash = location.hash;
-    const owner = open ? $('editor-body').lastElementChild : null;
-    const current = () => state.epoch === epoch && location.hash === hash &&
-      !!editor.open === open && (!open || $('editor-body').lastElementChild === owner);
-    try { await command(name, args); if (name === 'ai-setup') applyState({ai_enabled:args.enabled}); }
-    catch (error) { if (current()) throw error; return; }
-    if (!current()) return;
-    if (open) closeModal();
-    if ((name==='ai-generate' || name==='ai-confirm') && !route.results) return go('ai-guides',{results:true});
-    if (name==='ai-cancel' && route.results) return go('ai-guides');
-    await renderRoute();
-  };
+  const action = (name, args) => aiGuideAction(route, epoch, name, args);
   if (route.setup || !data.enabled) {
     const provider = select([['OpenAi','OpenAI'],['Claude','Claude']], data.provider);
     const enabled = select([['off','Off'],['on','On']], data.enabled ? 'on' : 'off');
@@ -1045,6 +1035,19 @@ async function aiGuidesPage(route, epoch, statusReply) {
   }
   if (!data.prompts_error) prompts.append(button('New custom prompt', () => editor()));
   page.append(el('h2',{class:'prompt-heading'},'Your prompts'),prompts);
+}
+async function aiGuideAction(route, epoch, name, args = {}) {
+  const editor = $('editor'), open = !!editor.open, hash = location.hash;
+  const owner = open ? $('editor-body').lastElementChild : null;
+  const current = () => state.epoch === epoch && location.hash === hash &&
+    !!editor.open === open && (!open || $('editor-body').lastElementChild === owner);
+  try { await command(name, args); if (name === 'ai-setup') applyState({ai_enabled:args.enabled}); }
+  catch (error) { if (current()) throw error; return; }
+  if (!current()) return;
+  if (open) closeModal();
+  if ((name==='ai-generate' || name==='ai-confirm') && !route.results) return go('ai-guides',{results:true});
+  if (name==='ai-cancel' && route.results) return go('ai-guides');
+  await renderRoute();
 }
 async function checkCatalogue() {
   const body = el('div');

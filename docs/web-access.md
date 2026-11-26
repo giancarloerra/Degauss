@@ -213,7 +213,11 @@ current revision from their editor's read response. Commands reject unknown fiel
   confirmation or cancellation never applies to a later request, including after a game launch and return.
   If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
   `lucky_prompt` supplies the same discovery brief used by the native button;
-  `unsaved` marks a result available only until this frontend closes. Game IDs and art
+  a completed `game` response for a playable title also includes `similar_question`
+  when AI is enabled and kiosk mode is unlocked. To request recommendations like
+  that game, send the supplied text as `question` in `ai-generate` after selection.
+  Reading `game` does not start generation.
+  In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
   URLs belong to this frontend session. `ai-prompt` with null `previous` creates
   a prompt; send its existing text to edit it, or null `text` to delete it.
   For `ai-key`, pass the `key_revision` returned by the displayed `ai-guides`
