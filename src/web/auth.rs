@@ -19,7 +19,7 @@ pub(super) fn now() -> u64 {
         .as_secs()
 }
 
-pub(super) fn random_token() -> Result<String, String> {
+pub(crate) fn random_token() -> Result<String, String> {
     let mut bytes = [0; 32];
     SystemRandom::new()
         .fill(&mut bytes)

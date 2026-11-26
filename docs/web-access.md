@@ -210,13 +210,15 @@ current revision from their editor's read response. Commands reject unknown fiel
   `guide`. A whole-catalogue request stops at `confirm` before contacting the
   selected provider; after user approval, send `ai-confirm` with the `estimate_id`
   from that exact estimate. Pass the displayed `operation_id` to cancel. An old
-  confirmation or cancellation never applies to a later request.
+  confirmation or cancellation never applies to a later request, including after a game launch and return.
   If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
   `lucky_prompt` supplies the same discovery brief used by the native button;
   `unsaved` marks a result available only until this frontend closes. Game IDs and art
   URLs belong to this frontend session. `ai-prompt` with null `previous` creates
   a prompt; send its existing text to edit it, or null `text` to delete it.
-  Use `ai-key` with an empty key to clear a saved credential. Kiosk locking
+  For `ai-key`, pass the `key_revision` returned by the displayed `ai-guides`
+  response as `revision`; an empty key clears the credential. A key edit does not
+  invalidate other open settings editors. Kiosk locking
   prevents generating paid guides and changing the configuration.
 
 - **Per-game core choices:** On opening a game's Actions, request

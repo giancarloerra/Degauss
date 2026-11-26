@@ -367,7 +367,7 @@ test('guide setup never offers key entry over HTTP; HTTPS saves only the confirm
       select:(_,initial)=>({value:initial}), field:(label,node)=>(fields.set(label,node),node), input:(_,type)=>({type}),
       button:(label,fn)=>(controls.set(label,fn),{}),
       formModal:(_,__,fn)=>{ submit=fn; },
-      command:async(action,args)=>{requests.push({action,args});return {enabled:true,provider:'OpenAi',configured:false,revision:'r'};},
+      command:async(action,args)=>{requests.push({action,args});return {enabled:true,provider:'OpenAi',configured:false,revision:'r',key_revision:'key-edit'};},
     });
     vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('), ctx);
     await ctx.aiGuidesPage({setup:true},1);
@@ -384,6 +384,7 @@ test('guide setup never offers key entry over HTTP; HTTPS saves only the confirm
     await submit();
     assert.equal(secret.value,'');
     assert.equal(requests.at(-1).args.provider,'Claude');
+    assert.equal(requests.at(-1).args.revision,'key-edit');
     assert.equal(requests.at(-1).args.accept_card_storage,true);
   }
 });

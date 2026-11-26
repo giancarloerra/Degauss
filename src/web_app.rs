@@ -126,7 +126,7 @@ impl App {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos());
-        web_id("settings", &(&self.settings, themes, scraper_stamp, self.ai.key_revision))
+        web_id("settings", &(&self.settings, themes, scraper_stamp))
     }
 
     fn web_check_revision(&self, revision: &str) -> std::result::Result<(), WebError> {
@@ -816,7 +816,9 @@ impl App {
                 self.web_save(next)?;self.rebuild_system_list();json!({"revision":self.web_revision()})
             }
             WebCommand::AiKey{revision,provider,key,accept_card_storage}=>{
-                self.web_check_revision(&revision)?;
+                let settings=self.web_revision();
+                self.web_check_revision(&settings)?;
+                if revision!=self.ai_web_key_revision(&settings).map_err(web_error)?{return Err(WebError::new("conflict","Key settings changed. Reopen the key editor before saving."));}
                 if !key.is_empty()&&!accept_card_storage{return Err(web_error("Confirm saving the key on the MiSTer card."));}
                 self.ai_save_key(provider,&key).map_err(web_error)?;
                 json!({"saved":!key.is_empty()})
@@ -833,12 +835,12 @@ impl App {
             }
             WebCommand::AiConfirm{estimate_id}=>{
                 if !self.ai.web_only{return Err(web_error("Confirm this guide on MiSTer."));}
-                if self.ai.ready.is_none() || estimate_id != self.ai.generation.to_string(){return Err(web_error("This estimate has changed. Reopen the guide to see its current estimate."));}
+                if self.ai.ready.is_none() || estimate_id != self.ai.generation{return Err(web_error("This estimate has changed. Reopen the guide to see its current estimate."));}
                 self.ai_confirm().map_err(web_error)?;json!({"started":true})
             }
             WebCommand::AiCancel{operation_id}=>{
                 if !self.ai.web_only{return Err(web_error("Cancel this guide on MiSTer."));}
-                if (self.ai.job.is_none() && self.ai.ready.is_none()) || operation_id!=self.ai.generation.to_string(){return Err(web_error("The active guide has changed. Reopen its status."));}
+                if (self.ai.job.is_none() && self.ai.ready.is_none()) || operation_id!=self.ai.generation{return Err(web_error("The active guide has changed. Reopen its status."));}
                 self.ai_cancel();json!({"cancelled":true})
             }
             WebCommand::Job { id } => {

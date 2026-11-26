@@ -875,9 +875,18 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         "no stale, locked or disabled approval may start a paid job"
     );
     app.ai_cancel();
-    let stale = app.web_revision();
+    let general = app.web_revision();
+    let stale = app.web_ai_guides().unwrap()["key_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     app.ai_save_key(guides::Provider::Claude, &initial_key)
         .unwrap();
+    assert_eq!(
+        general,
+        app.web_revision(),
+        "a key edit must not invalidate unrelated settings"
+    );
     assert!(app
         .web_command(WebCommand::AiKey {
             revision: stale,
@@ -890,6 +899,18 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
         initial_key
     );
+    let live = app.web_ai_guides().unwrap()["key_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(app
+        .web_command(WebCommand::AiKey {
+            revision: live,
+            provider: guides::Provider::Claude,
+            key: initial_key.clone(),
+            accept_card_storage: true
+        })
+        .is_ok());
     std::fs::write(app.ai_user_file(), b"[").unwrap();
     app.ai.web_only = false;
     app.ai_menu(AiPage::Working);

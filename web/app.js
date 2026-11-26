@@ -964,11 +964,11 @@ async function aiGuidesPage(route, epoch, statusReply) {
         const chosenProvider = provider.value;
         formModal('Set '+(chosenProvider === 'OpenAi' ? 'OpenAI' : 'Claude')+' API key', [field('Provider API key', secret),field('Save on the MiSTer card. Anyone who can read the card can read the key.', consent)], async () => {
           const key = secret.value; secret.value = '';
-          await action('ai-key', { revision: data.revision, provider: chosenProvider, key, accept_card_storage: consent.checked });
+          await action('ai-key', { revision: data.key_revision, provider: chosenProvider, key, accept_card_storage: consent.checked });
         });
       }), button('Clear saved key', () => {
         const selected = provider.value;
-        return modal('Clear the '+(selected === 'OpenAi' ? 'OpenAI' : 'Claude')+' key?', button('Clear key', () => action('ai-key', {revision:data.revision,provider:selected,key:'',accept_card_storage:false})));
+        return modal('Clear the '+(selected === 'OpenAi' ? 'OpenAI' : 'Claude')+' key?', button('Clear key', () => action('ai-key', {revision:data.key_revision,provider:selected,key:'',accept_card_storage:false})));
       }));
     } else page.append(notice('Open Web Access over HTTPS, or enter the key on MiSTer.'));
     if (data.enabled) page.append(button('Open guides', () => go('ai-guides')));

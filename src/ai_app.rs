@@ -31,8 +31,9 @@ struct AiBrowser {
     guide: Option<guides::LocalGuide>,
     guide_unsaved: bool,
     ready: Option<Box<guides::Ready>>,
-    generation: u64,
+    generation: String,
     key_revision: u64,
+    web_key_token: Option<String>,
     job: Option<guides::Job>,
     progress: String,
     error: Option<String>,
@@ -103,8 +104,10 @@ impl App {
         } else {
             None
         };
+        let revision = self.web_revision();
+        let key_revision = self.ai_web_key_revision(&revision).map_err(web_error)?;
         Ok(
-            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then(||self.ai.generation.to_string()),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|self.ai.generation.to_string()),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":self.web_revision()}),
+            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then_some(&self.ai.generation),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|&self.ai.generation),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":revision,"key_revision":key_revision}),
         )
     }
     fn ai_provider(&self) -> guides::Provider {
@@ -459,11 +462,8 @@ impl App {
             seed: next_random(&mut self.seed),
             whole: self.ai.full,
         };
-        let generation = self
-            .ai
-            .generation
-            .checked_add(1)
-            .ok_or("Guide identifiers exhausted. Reopen Degauss.")?;
+        // A remembered web client can outlive the frontend when a game launches.
+        let generation = crate::web::random_token()?;
         self.ai.job = Some(guides::Job::start(
             self.indexed_library_request(false),
             self.explore.shared.clone(),
@@ -874,6 +874,18 @@ impl App {
         }
         Ok(())
     }
+    fn ai_web_key_revision(
+        &mut self,
+        settings_revision: &str,
+    ) -> std::result::Result<String, String> {
+        if self.ai.web_key_token.is_none() {
+            self.ai.web_key_token = Some(crate::web::random_token()?);
+        }
+        Ok(web_id(
+            "guide-keys",
+            &(settings_revision, &self.ai.web_key_token),
+        ))
+    }
     fn ai_save_key(
         &mut self,
         provider: guides::Provider,
@@ -887,6 +899,7 @@ impl App {
             .ok_or("Reopen Degauss before changing keys.")?;
         guides::save_key(self.ai_dir(), provider, value)?;
         self.ai.key_revision = next;
+        self.ai.web_key_token = None;
         Ok(())
     }
     fn ai_setup_idle(&self) -> std::result::Result<(), String> {
