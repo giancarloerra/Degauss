@@ -23758,6 +23758,11 @@ impl App {
         };
         self.ui.set_status(SharedString::from(displayed_status));
         let controls_are_mapped = matches!(self.screen.ui_index(), 1 | 4);
+        let information_explore_similar = self.screen == Screen::Information
+            && self.ai.page != Some(AiPage::Story)
+            && self.ai_related_question().is_some();
+        self.ui
+            .set_information_explore_similar(information_explore_similar);
         let bottom_controls = match self.screen.ui_index() {
             0 if self.kiosk_locked => "A Select  B Back  Y Menu".into(),
             0 if self.explore.job.is_some() => String::new(),
@@ -23782,7 +23787,7 @@ impl App {
             4 => self.ui.get_grid_help().to_string(),
             5 => status.clone(),
             6 if self.ai.page == Some(AiPage::Story) => "A Play   ←→ Next   B Back".to_string(),
-            6 if self.ai_related_question().is_some() => {
+            6 if information_explore_similar => {
                 "A Explore similar   ↑↓ Scroll   B Back".to_string()
             }
             6 => "↑↓ Scroll   B Back".to_string(),

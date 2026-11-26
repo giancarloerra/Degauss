@@ -7265,6 +7265,48 @@ fn run_information_manual_scroll_flow(root: &Path, window: Rc<MinimalSoftwareWin
     app.refresh();
     assert_eq!(app.ui.get_information_offset(), 0.0);
     capture_live_if_requested(&mut app, "information-reopened-top");
+    // The reader uses screen 6. Setting the error string alone did not draw the
+    // message panel there: exercise the real button and compare the rendered reader.
+    let old_ai = app.settings.ai_enabled.replace(true);
+    app.window
+        .set_size(slint::PhysicalSize::new(app.width, app.height));
+    app.ui.show().unwrap();
+    assert!(guides::key(app.ai_dir(), app.ai_provider())
+        .unwrap()
+        .is_empty());
+    let reader_pixels = |app: &mut App| {
+        app.refresh();
+        let mut surface = crate::surface::MemorySurface::new(
+            app.width,
+            app.height,
+            crate::surface::PixelFormat::Rgb565,
+        );
+        let mut presenter =
+            Presenter::with_rotation(surface.geometry(), PresentMode::Direct, app.screen_rotation);
+        presenter.force_repaint(&app.window);
+        presenter
+            .draw(&app.window, &mut surface)
+            .unwrap()
+            .expect("paint the reader");
+        let row = surface.geometry().line_length;
+        surface.bytes()[(app.height as usize / 3) * row..(app.height as usize * 2 / 3) * row]
+            .to_vec()
+    };
+    let before = reader_pixels(&mut app);
+    assert!(app.ui.get_bottom_controls().contains("Explore similar"));
+    app.handle(Action::Accept);
+    assert!(app.message.as_deref().unwrap().contains("API key"));
+    assert!(
+        app.ai.job.is_none() && before != reader_pixels(&mut app),
+        "missing-key feedback must actually be visible on Game Information"
+    );
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Information);
+    assert!(
+        app.message.is_none() && before == reader_pixels(&mut app),
+        "dismissing the error must restore the same reader"
+    );
+    app.settings.ai_enabled = old_ai;
     let at = Instant::now() + INFORMATION_SCROLL_WAIT;
     app.information_scroll_next_at.set(at);
     app.maintain_information_scroll(at - Duration::from_millis(1));

@@ -572,6 +572,7 @@ export component DegaussWindow inherits Window {
     /// Reserved by the application only on pages with selected-row help.
     in property <float> plain-help-height: 0;
     in property <string> information-text;
+    in property <bool> information-explore-similar;
     in property <float> information-offset: 0;
     out property <float> information-max-scroll: information-view.max-scroll;
     in property <length> bar-height: 16px;
@@ -2430,7 +2431,8 @@ export component DegaussWindow inherits Window {
         }
 
         message-panel := Rectangle {
-            visible: root.overlay != "" && (root.screen < 2 || root.screen == 4 || root.screen == 5);
+            visible: root.overlay != "" && (root.screen < 2 || root.screen == 4 || root.screen == 5
+                || (root.screen == 6 && root.information-explore-similar));
             property <bool> index-report: root.operation-kind == 1 && root.operation-details;
             property <bool> has-hint: root.overlay-dismissible && !root.index-active;
             property <float> max-scroll: max(0, (message-text.preferred-height - message-viewport.height) / 1px);
