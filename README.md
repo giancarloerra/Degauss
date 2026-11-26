@@ -2676,6 +2676,7 @@ system resolved on your own card, which is the answer for that card.
 | EDSAC | `/media/fat/games/EDSAC` |
 | Electron | `/media/fat/games/AcornElectron` |
 | Famicom Disk System | `/media/fat/games/NES`<br>`/media/fat/games/FDS` |
+| Fujitsu FM-7 (including FM-8 tapes) | `/media/fat/games/FM-7` |
 | Galaksija | `/media/fat/games/Galaksija` |
 | Gamate | `/media/fat/games/Gamate` |
 | Game & Watch | `/media/fat/games/GameNWatch`<br>`/media/fat/games/Game and Watch` |
@@ -2694,9 +2695,9 @@ system resolved on your own card, which is the answer for that card.
 | Jaguar | `/media/fat/games/Jaguar` |
 | Jaguar CD | `/media/fat/games/Jaguar` |
 | Jupiter Ace | `/media/fat/games/Jupiter` |
-| Laser 350/500/700 | `/media/fat/games/Laser` |
 | Lynx 48/96K | `/media/fat/games/Lynx48` |
 | M5 | `/media/fat/games/Sord M5` |
+| Macintosh IIci | `/media/fat/games/MACIICI` |
 | Macintosh Plus | `/media/fat/games/MACPLUS` |
 | Magnavox Odyssey2 | `/media/fat/games/ODYSSEY2` |
 | Master System | `/media/fat/games/SMS` |
@@ -2705,6 +2706,7 @@ system resolved on your own card, which is the answer for that card.
 | MSX | `/media/fat/games/MSX` |
 | MSX1 | `/media/fat/games/MSX1` |
 | MultiComp | `/media/fat/games/MultiComp` |
+| NEC PC-8001 | `/media/fat/games/PC8001` |
 | Neo Geo | `/media/fat/games/NEOGEO` |
 | Neo Geo CD | `/media/fat/games/NeoGeo-CD`<br>`/media/fat/games/NEOGEO` |
 | Neo Geo MVS | `/media/fat/games/NEOGEO` |
@@ -2719,6 +2721,7 @@ system resolved on your own card, which is the answer for that card.
 | PC (DOS) | `/media/fat/games/AO486`<br>`/media/fat/_DOS Games`<br>`/media/fat/_Win 3.1 Games`<br>`/media/fat/_Win 95 Games`<br>`/media/fat/_W95 Games` |
 | PC/XT | `/media/fat/games/PCXT` |
 | PDP-1 | `/media/fat/games/PDP1` |
+| Philips VG5000µ | `/media/fat/games/VG5000` |
 | PICO-8 | `/media/fat/games/PICO-8` |
 | Playstation | `/media/fat/games/PSX` |
 | PMD 85-2A | `/media/fat/games/PMD85` |
@@ -2733,6 +2736,7 @@ system resolved on your own card, which is the answer for that card.
 | SNES | `/media/fat/games/SNES` |
 | SNES Music | `/media/fat/games/SNES` |
 | Specialist/MX | `/media/fat/games/SPMX` |
+| Sun SPARCstation 20 | `/media/fat/games/SunSparcStation` |
 | Super Gameboy | `/media/fat/games/SGB` |
 | SuperGrafx | `/media/fat/games/TGFX16` |
 | SuperVision | `/media/fat/games/SuperVision` |
@@ -2740,6 +2744,7 @@ system resolved on your own card, which is the answer for that card.
 | Tandy MC-10 | `/media/fat/games/AliceMC10` |
 | Tatung Einstein | `/media/fat/games/TatungEinstein` |
 | TI-99/4A | `/media/fat/games/TI-99_4A` |
+| Toshiba Pasopia 7 | `/media/fat/games/Pasopia7` |
 | TRS-80 | `/media/fat/games/TRS-80` |
 | TRS-80 CoCo 2 | `/media/fat/games/CoCo2` |
 | TS-1500 | `/media/fat/games/ZX81` |
@@ -2753,6 +2758,8 @@ system resolved on your own card, which is the answer for that card.
 | Vectrex | `/media/fat/games/VECTREX` |
 | Virtual Boy | `/media/fat/games/VirtualBoy` |
 | VTech CreatiVision | `/media/fat/games/CreatiVision` |
+| VTech Laser 310 | `/media/fat/games/Laser` |
+| VTech Laser 350/500/700 | `/media/fat/games/LASER500` |
 | WonderSwan | `/media/fat/games/WonderSwan` |
 | WonderSwan Color | `/media/fat/games/WonderSwan`<br>`/media/fat/games/WonderSwanColor` |
 | X68000 | `/media/fat/games/X68000` |
