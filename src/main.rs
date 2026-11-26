@@ -730,8 +730,8 @@ fn check_install(config_path: &Path, selected_systems: Option<&Path>) -> Result<
     let systems_path = selected_systems
         .map(Path::to_path_buf)
         .unwrap_or_else(|| dir.join("systems.toml"));
-    match std::fs::read_to_string(&systems_path) {
-        Ok(text) => match systems::parse_table(&text, &systems_path) {
+    match std::fs::metadata(&systems_path) {
+        Ok(_) => match catalogue_update::Location::new(&systems_path, config_path).open() {
             Ok(table) => {
                 println!("systems.toml present, parses, {} systems", table.len());
                 if let Some((config, origin)) = &checked_config {
@@ -2645,6 +2645,23 @@ mod tests {
         assert!(check_install(&config_path, None).is_ok());
         std::fs::write(&config_path, base).unwrap();
         let user_path = root.join("degauss-user.toml");
+        let update=format!("{}\n[[systems]]\nname='Added system'\nid='AddedSystem'\nfolders=['AddedSystem']\nrbf='_Computer/AddedSystem'\nextensions=['mgl']\n",include_str!("../assets/systems.toml"));
+        let installed = root.join("catalogue-installed.json");
+        std::fs::write(&installed,serde_json::to_vec(&serde_json::json!({
+            "meta":{"revision":catalogue_update::BUNDLED+1,"format":1,"min_app":"1.3.0","bytes":update.len(),"sha256":catalogue_update::digest(update.as_bytes()),"summary":"New system"},
+            "body":update,"rescan":[]
+        })).unwrap()).unwrap();
+        std::fs::write(
+            &user_path,
+            "[core_overrides.AddedSystem]\nrbf='_Computer/Alternate'\n",
+        )
+        .unwrap();
+        assert!(
+            check_install(&config_path, None).is_ok(),
+            "an override of an active catalogued system is valid"
+        );
+        std::fs::remove_file(installed).unwrap();
+        std::fs::remove_file(&user_path).unwrap();
         for invalid in [
             "[app\n",
             "unknown_key = true\n",

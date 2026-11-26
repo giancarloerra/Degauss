@@ -739,14 +739,17 @@ fn mac_iici_img_roles<'a>(
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
     {
-        let role = |slot| {
-            system.launch.iter().find(|r| {
-                r.index == slot && r.extensions.iter().any(|e| e.eq_ignore_ascii_case("img"))
-            })
-        };
-        if let (Some(floppy), Some(scsi)) = (role(0), role(2)) {
-            return Some((floppy, scsi));
+        let floppy = system.rule_for(game)?;
+        if floppy.index != 0 || floppy.kind != "s" || floppy.rbf.is_some() {
+            return None;
         }
+        let scsi = system.launch.iter().find(|r| {
+            r.index == 2
+                && r.kind == "s"
+                && r.rbf.is_none()
+                && r.extensions.iter().any(|e| e.eq_ignore_ascii_case("img"))
+        })?;
+        return Some((floppy, scsi));
     }
     None
 }
@@ -903,9 +906,29 @@ fn fm8_profile_file(root: &Path) -> Result<Option<(PathBuf, Vec<u8>)>> {
         }
         _ => {}
     }
-    let mut bytes = match std::fs::read(&dest) {
+    let read_status = |path: &Path| -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.custom_flags(libc::O_NONBLOCK | if path == dest { libc::O_NOFOLLOW } else { 0 });
+        }
+        let f = open.open(path)?;
+        if !f.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a regular 16-byte machine profile",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(17);
+        f.take(17).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let mut bytes = match read_status(&dest) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::read(&original) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match read_status(&original) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![0; 16],
             Err(e) => return Err(DegaussError::io("reading base FM-7 profile", &original, e)),
@@ -1877,6 +1900,13 @@ mod tests {
                 .is_none()
         );
         let mut pas = shipped_system("Pasopia7", vec![root.join("games/Pasopia7")]);
+        let malformed = root.join("bad-base-profile");
+        let base_profile = malformed.join("config/FM-7_v4.CFG");
+        std::fs::create_dir_all(&base_profile).unwrap();
+        assert!(fm8_profile_file(&malformed).is_err());
+        std::fs::remove_dir(&base_profile).unwrap();
+        std::fs::write(&base_profile, [0; 17]).unwrap();
+        assert!(fm8_profile_file(&malformed).is_err());
         assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")));
         pas.rbf = "_Unofficial/Pasopia7_20260401".into();
         assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")) && pas.accepts(Path::new("Game.bin")));
@@ -1940,6 +1970,15 @@ mod tests {
         set(819200, b"ER");
         let mut floppy_only = sys.clone();
         floppy_only.launch.retain(|r| r.index == 0);
+        let mut custom = sys.clone();
+        let mut priority = floppy_only.launch[0].clone();
+        priority.index = 4;
+        custom.launch.insert(0, priority);
+        assert_eq!(
+            rule_for(&custom, &file).unwrap().index,
+            4,
+            "an explicit first custom IMG rule wins"
+        );
         assert_eq!(
             rule_for(&floppy_only, &file).unwrap().index,
             0,

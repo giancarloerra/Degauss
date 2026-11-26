@@ -847,7 +847,12 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         app.ai_poll();
         std::thread::yield_now();
     }
-    assert_ne!(app.web_ai_guides().unwrap()["estimate_id"], estimate);
+    let replacement = app.web_ai_guides().unwrap();
+    let new_id = replacement["estimate_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .expect("replacement preflight must publish a confirmable estimate");
+    assert_ne!(new_id, estimate);
     assert!(app
         .web_command(WebCommand::AiCancel {
             operation_id: estimate.clone()

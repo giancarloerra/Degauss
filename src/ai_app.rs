@@ -890,6 +890,9 @@ impl App {
         Ok(())
     }
     fn ai_setup_idle(&self) -> std::result::Result<(), String> {
+        if self.web.upload_job.is_some() {
+            return Err("Wait for the artwork import to finish.".into());
+        }
         if self.ai.job.is_some() || self.ai.ready.is_some() {
             return Err("A guide is in progress.".into());
         }

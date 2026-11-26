@@ -152,7 +152,23 @@ impl App {
         self.catalogue_update.status = if e.contains("cancelled") {
             "Cancelled. Catalogue unchanged.".into()
         } else {
-            "Couldn’t update; current catalogue unchanged.".into()
+            match self
+                .catalogue_update
+                .location
+                .as_ref()
+                .map(|l| l.restart_pending())
+            {
+                Some(Ok(true)) => {
+                    "Couldn’t update. Restart Degauss to use the already installed catalogue."
+                        .into()
+                }
+                other => {
+                    if let Some(Err(problem)) = other {
+                        crate::note(&format!("catalogue: checking pending restart: {problem}"));
+                    }
+                    "Couldn’t update; current catalogue unchanged.".into()
+                }
+            }
         };
     }
     fn catalogue_poll(&mut self) {

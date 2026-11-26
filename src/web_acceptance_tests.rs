@@ -742,6 +742,14 @@ fn native_web_compatibility(app: &mut App, root: &Path) {
     )
     .unwrap();
     app.web.upload_job = Some((u64::MAX, "".into(), "".into(), upload));
+    let before = app.web_revision();
+    if app
+        .ai_save_key(crate::ai_guides::Provider::Claude, "temporary-test-value")
+        .is_ok()
+        || app.web_revision() != before
+    {
+        failures.push("A key edit during artwork import invalidated its settings revision");
+    }
     for action in [Action::Quit, Action::Accept] {
         app.message = Some(question.into());
         app.handle(action);

@@ -342,11 +342,17 @@ impl SystemConfig {
     }
 
     pub(crate) fn is_svi328(&self) -> bool {
+        Self::svi328_core(&self.rbf)
+    }
+    pub(crate) fn svi328_core(rbf: &str) -> bool {
         // A pinned build in the SV-328 family uses the same hardware geometry.
-        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Computer/Svi328")
+        crate::systems::undated_core_stem(rbf).eq_ignore_ascii_case("_Computer/Svi328")
     }
     pub(crate) fn is_pasopia7(&self) -> bool {
-        Path::new(crate::systems::undated_core_stem(&self.rbf))
+        Self::pasopia7_core(&self.rbf)
+    }
+    pub(crate) fn pasopia7_core(rbf: &str) -> bool {
+        Path::new(crate::systems::undated_core_stem(rbf))
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("Pasopia7"))
     }

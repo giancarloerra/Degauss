@@ -243,6 +243,12 @@ impl Location {
             }
         }
     }
+    pub(crate) fn restart_pending(&self) -> Result<bool> {
+        if self.installed_revision() <= self.opened_revision {
+            return Ok(false);
+        }
+        self.stock()
+    }
     #[cfg(test)]
     fn changed(&self) -> Result<Vec<String>> {
         let Some(s) = self.stored()? else {
@@ -439,13 +445,16 @@ fn changed(old: &[SystemDef], new: &[SystemDef]) -> Result<Vec<String>> {
                 n.folders != o.folders
                     || n.extensions != o.extensions
                     || n.skip_folders != o.skip_folders
-                    || ((crate::systems::undated_core_stem(&n.rbf)
-                        .eq_ignore_ascii_case("_Computer/Svi328")
-                        != crate::systems::undated_core_stem(&o.rbf)
-                            .eq_ignore_ascii_case("_Computer/Svi328"))
+                    || ((crate::config::SystemConfig::svi328_core(&n.rbf)
+                        != crate::config::SystemConfig::svi328_core(&o.rbf))
                         && n.extensions.iter().any(|ext| {
                             ext.eq_ignore_ascii_case("dsk") || ext.eq_ignore_ascii_case("cas")
                         }))
+                    || ((crate::config::SystemConfig::pasopia7_core(&n.rbf)
+                        != crate::config::SystemConfig::pasopia7_core(&o.rbf))
+                        && n.extensions
+                            .iter()
+                            .any(|ext| ext.eq_ignore_ascii_case("bin")))
             })
         })
         .map(|(id, _)| id.to_owned())
@@ -586,6 +595,12 @@ mod tests {
         let pinned = new.clone();
         new.iter_mut().find(|s| s.id == index).unwrap().rbf = "_Computer/Svi328_20261120".into();
         assert!(changed(&pinned, &new).unwrap().is_empty());
+        let mut other = defs.clone();
+        let pas = other.iter_mut().find(|s| s.id == "Pasopia7").unwrap();
+        pas.rbf = "_Local/Pasopia7_20261121".into();
+        assert!(changed(&defs, &other).unwrap().is_empty());
+        other.iter_mut().find(|s| s.id == "Pasopia7").unwrap().rbf = "_Computer/Other".into();
+        assert_eq!(changed(&defs, &other).unwrap(), ["Pasopia7"]);
     }
     fn data() -> (Vec<u8>, Release) {
         let mut bytes = STOCK.to_vec();
@@ -758,6 +773,11 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         loc.install(r.clone(), &stop, &|_, _| Ok(next.clone()))
             .unwrap();
+        assert!(loc.check(&stop, &|_, _| Err("offline".into())).is_err());
+        assert!(
+            loc.restart_pending().unwrap(),
+            "a failed remote check must not lose the independently verified restart reminder"
+        );
         let mut future = r.meta.clone();
         future.revision += 1;
         future.min_app = "99.0.0".into();
@@ -773,6 +793,7 @@ mod tests {
             Ok(Check::AwaitingRestart)
         ));
         loc.open().unwrap();
+        assert!(!loc.restart_pending().unwrap());
         assert!(matches!(
             loc.check(&stop, &query),
             Ok(Check::Incompatible(_))
