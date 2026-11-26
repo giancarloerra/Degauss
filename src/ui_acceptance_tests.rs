@@ -674,21 +674,54 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .unwrap()
         .starts_with("# keep this comment\nwait_for_mounts = []\n"));
 
+    let mut picked = information_row();
+    let cover = root.join("guide-cover.png");
+    picked.cover = Some(cover.clone());
     let local = guides::LocalGuide {
         heading: "Saved story".into(),
         intro: "Introduction.".into(),
         games: vec![guides::LocalGame {
             system: "NES".into(),
             note: "The recommendation.".into(),
-            row: information_row(),
+            row: picked,
         }],
         recent: vec![],
     };
     std::fs::create_dir_all(&app.cache_dir).unwrap();
     std::fs::write(app.ai_guide_file(), serde_json::to_vec(&local).unwrap()).unwrap();
     app.ai_open(AiPage::Prompts);
+    assert_eq!(app.menu[0], guides::LUCKY);
+    assert_eq!(app.menu[1], "Last Prompt");
+    assert_eq!(
+        guides::PROMPTS.iter().map(|p| p.0).collect::<Vec<_>>(),
+        ["Hidden gems", "Quick sessions"]
+    );
+    assert!(app.menu.iter().all(|s| s == guides::LUCKY
+        || s == "Last Prompt"
+        || guides::PROMPTS.iter().any(|p| p.0 == s)
+        || s == "My guide"));
+    assert!(app.ai_chrome().1.contains("X Options"));
+    app.handle(Action::Context);
+    assert!(app.ai.page == Some(AiPage::Options));
+    assert_eq!(app.menu[0], "Let AI suggest what to search");
+    app.handle(Action::Quit);
     app.menu_list.select(1);
     app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.current_view_place(), Some(ai_view_place()));
+    assert_eq!(app.current_art().0.as_ref(), Some(&cover));
+    let before = app.global_layout;
+    assert_eq!(app.layout, before);
+    app.step_view_choice(1, false);
+    assert_ne!(app.layout, before);
+    assert_eq!(
+        app.global_layout, before,
+        "AI view choice must not affect other folders"
+    );
+    app.handle(Action::Context);
+    assert!(app.menu.iter().any(|s| s == CHANGE_VIEW));
+    let why = app.menu.iter().position(|s| s == AI_PICK_INFO).unwrap();
+    app.menu_list.select(why);
     app.handle(Action::Accept);
     app.refresh();
     assert_eq!(app.screen, Screen::Information);
@@ -698,7 +731,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .contains("The recommendation."));
     assert!(
         app.ai.job.is_none(),
-        "Last guide must not start a provider request"
+        "Last Prompt must not start a provider request"
     );
     assert!(app
         .ai_start("Other".into(), true)
@@ -707,13 +740,23 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     let mut saved = app.position();
     saved.category_system.insert("Console".into(), "NES".into());
     app.category_system.clear();
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Browse);
+    app.handle(Action::Quit);
+    assert!(app.ai.previous_explore.is_none() && app.ai.page == Some(AiPage::Prompts));
     app.restore_position(&saved);
     assert_eq!(
         app.category_system.get("Console").map(String::as_str),
         Some("NES")
     );
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.ai_selected_pick(), Some(0));
+    assert_ne!(
+        app.layout, before,
+        "return to the saved guide respects its assigned layout"
+    );
     app.handle(Action::Quit);
-    assert!(app.ai.page == Some(AiPage::Guide));
+    assert!(app.ai.page == Some(AiPage::Prompts));
     std::fs::write(app.ai_guide_file(), b"{").unwrap();
     app.ai_open(AiPage::Prompts);
     assert!(app.ai.page == Some(AiPage::Prompts));
@@ -730,6 +773,118 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.ai_poll();
     assert!(app.ai.page == Some(AiPage::Prompts) && app.ai.job.is_none() && app.ai.ready.is_none());
     assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), b"{");
+    // The on-device confirmation names the provider selected when typing began,
+    // even if the web settings changed in the meantime. No network call is involved.
+    app.ai_open(AiPage::Setup);
+    app.open_name_keyboard(NamePurpose::AiKey, "local-claude-only".into());
+    app.web_command(WebCommand::AiSetup {
+        revision: app.web_revision(),
+        enabled: true,
+        provider: guides::Provider::OpenAi,
+    })
+    .unwrap();
+    app.finish_name_keyboard();
+    assert!(app.ai_chrome().0.contains("Claude"));
+    app.ai_choose(AiPage::SaveKey, 1).unwrap();
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        "local-claude-only"
+    );
+    assert!(guides::key(app.ai_dir(), guides::Provider::OpenAi)
+        .unwrap()
+        .is_empty());
+    app.ai_choose(AiPage::Setup, 3).unwrap();
+    app.web_command(WebCommand::AiSetup {
+        revision: app.web_revision(),
+        enabled: true,
+        provider: guides::Provider::Claude,
+    })
+    .unwrap();
+    assert!(app.ai_chrome().0.contains("OpenAI"));
+    app.ai_choose(AiPage::ClearKey, 1).unwrap();
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        "local-claude-only"
+    );
+
+    app.ai.page = None;
+    app.open_explore(None);
+    app.finish_background_work_for_headless();
+    let native_catalogue = std::sync::Arc::clone(&app.explore.catalogue.as_ref().unwrap().data);
+    app.leave_explore();
+    app.ai_open(AiPage::Setup);
+    app.ai_start("Compare my games".into(), true).unwrap();
+    assert!(app.ai_choose(AiPage::Setup, 0).is_err());
+    assert!(app.ai_choose(AiPage::Setup, 1).is_err());
+    let until = Instant::now() + Duration::from_secs(10);
+    while app.ai.job.is_some() && Instant::now() < until {
+        app.ai_poll();
+        std::thread::yield_now();
+    }
+    let estimate = app.web_ai_guides().unwrap()["estimate_id"]
+        .as_str()
+        .expect("whole-catalogue preview")
+        .to_owned();
+    assert!(std::sync::Arc::ptr_eq(&native_catalogue,&app.ai.ready.as_ref().unwrap().catalogue),
+        "web-origin guide preflight must reuse the same catalogue native Explore Games already assembled");
+    app.ai_cancel();
+    app.ai_start("A different question".into(), true).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while app.ai.job.is_some() && Instant::now() < until {
+        app.ai_poll();
+        std::thread::yield_now();
+    }
+    assert_ne!(app.web_ai_guides().unwrap()["estimate_id"], estimate);
+    assert!(app
+        .web_command(WebCommand::AiConfirm {
+            estimate_id: estimate
+        })
+        .is_err());
+    app.kiosk_locked = true;
+    assert!(app.ai_confirm().is_err());
+    app.kiosk_locked = false;
+    app.settings.ai_enabled = Some(false);
+    assert!(app.ai_confirm().is_err());
+    app.settings.ai_enabled = Some(true);
+    assert!(
+        app.ai.ready.is_some() && app.ai.job.is_none(),
+        "no stale, locked or disabled approval may start a paid job"
+    );
+    app.ai_cancel();
+    std::fs::write(app.ai_user_file(), b"[").unwrap();
+    app.ai.web_only = false;
+    app.ai_menu(AiPage::Working);
+    app.ai_cancel();
+    assert!(app.ai.page == Some(AiPage::Prompts) && app.ai.custom.is_empty());
+    assert!(app.message.take().unwrap().contains("valid TOML"));
+    let state = app.web_ai_guides().unwrap();
+    assert!(
+        state["prompts"].is_null()
+            && state["prompts_error"]
+                .as_str()
+                .unwrap()
+                .contains("valid TOML")
+    );
+    assert!(state["builtins"].as_array().unwrap().len() > 1);
+    assert_eq!(state["lucky_prompt"], guides::LUCKY_PROMPT);
+    app.ai_input(Action::Quit);
+    assert_eq!(app.screen, Screen::Browse);
+    // Simulate a real destination that rejects replacement. The paid result is
+    // still readable, but a launch cannot resume the older on-disk guide.
+    std::fs::remove_file(app.ai_guide_file()).unwrap();
+    std::fs::create_dir(app.ai_guide_file()).unwrap();
+    app.ai_received(local);
+    assert!(
+        app.ai.guide_unsaved && app.ai.previous_explore.is_some() && app.screen == Screen::Browse
+    );
+    assert!(app.message.take().unwrap().contains("not saved"));
+    app.ai_read_last().unwrap();
+    app.ai_story(0);
+    assert_ne!(app.position().system, AI_RESUME);
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["title"],
+        "Saved story"
+    );
     app.ui.hide().unwrap();
 }
 

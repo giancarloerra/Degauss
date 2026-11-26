@@ -14,6 +14,7 @@ use super::api::Error;
 
 pub struct Snapshot {
     pub library: explore::Request,
+    pub shared_catalogue: explore::SharedCatalogue,
     pub settings: settings::Settings,
     pub menu_root: PathBuf,
     pub history_path: PathBuf,
@@ -171,13 +172,13 @@ struct SourceCache {
 
 #[derive(Default)]
 struct LibraryState {
-    catalogue: Option<explore::Catalogue>,
     source: Option<(String, SourceCache)>,
     descriptions: crate::information_job::DescriptionCache,
     projection: Option<Projection>,
 }
 
 struct Projection {
+    catalogue: std::sync::Weak<explore::Catalogue>,
     query: explore::Query,
     matches: Vec<usize>,
     facets: Value,
@@ -290,7 +291,7 @@ impl LibraryState {
 
     fn read(
         &mut self,
-        mut snapshot: Snapshot,
+        snapshot: Snapshot,
         operation: Operation,
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
@@ -652,28 +653,27 @@ impl LibraryState {
                 let limit = page_limit(limit)?;
                 let names = snapshot.library.names;
                 let mra_filenames = snapshot.library.mra_filenames;
-                snapshot.library.previous = self.catalogue.take();
-                self.catalogue =
-                    explore::load(snapshot.library, cancelled, progress).map_err(error)?;
-                let catalogue = self
-                    .catalogue
-                    .as_ref()
+                let catalogue = snapshot
+                    .shared_catalogue
+                    .read(snapshot.library, cancelled, progress)
+                    .map_err(error)?
                     .ok_or_else(|| Error::new("cancelled", "Operation cancelled."))?;
-                if catalogue.rebuilt
-                    || self.projection.as_ref().is_none_or(|projection| {
-                        projection.query != query
-                            || projection.names != names
-                            || projection.mra_filenames != mra_filenames
-                    })
-                {
-                    let matches = query.matching(catalogue);
-                    let facets: BTreeMap<_,_> = explore::Facet::ALL.into_iter().map(|facet| (facet.label(),query.choices(catalogue,facet).into_iter().map(|choice| json!({"label":choice.label(),"count":choice.count,"criterion":choice.criterion})).collect::<Vec<_>>())).collect();
+                let source = Arc::downgrade(&catalogue.data);
+                if self.projection.as_ref().is_none_or(|projection| {
+                    !source.ptr_eq(&projection.catalogue)
+                        || projection.query != query
+                        || projection.names != names
+                        || projection.mra_filenames != mra_filenames
+                }) {
+                    let matches = query.matching(&catalogue);
+                    let facets: BTreeMap<_,_> = explore::Facet::ALL.into_iter().map(|facet| (facet.label(),query.choices(&catalogue,facet).into_iter().map(|choice| json!({"label":choice.label(),"count":choice.count,"criterion":choice.criterion})).collect::<Vec<_>>())).collect();
                     let letters = letter_offsets(
                         matches
                             .iter()
                             .map(|at| catalogue.entries[*at].row.name.as_str()),
                     );
                     self.projection = Some(Projection {
+                        catalogue: source,
                         query: query.clone(),
                         matches,
                         facets: json!(facets),

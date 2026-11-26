@@ -155,7 +155,7 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Catalogue {
     pub entries: Vec<Entry>,
     /// Indexed source, folder and missing-game notices shown in the coverage report.
@@ -170,10 +170,40 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
+    /// A ranked list assembled by a guide uses real game rows and their owning
+    /// systems. Keep the provider's order rather than sorting it alphabetically.
+    pub fn ranked_games(rows: impl Iterator<Item = (String, String, String, Row)>) -> Self {
+        let entries = rows
+            .map(|(system, system_name, category, row)| Entry {
+                system,
+                system_name,
+                category,
+                original_name: row.name.clone(),
+                search_title: row.name.to_lowercase().replace(' ', ""),
+                decade: Field::Year
+                    .value(&row)
+                    .and_then(|year| year.parse::<u32>().ok())
+                    .map(|y| format!("{}s", y / 10 * 10)),
+                row,
+            })
+            .collect();
+        Self {
+            entries,
+            ..Self::default()
+        }
+    }
     pub fn present_names(
         &mut self,
         names: crate::name_display::GameNameDisplay,
         mra_filenames: bool,
+    ) {
+        self.present_names_in_order(names, mra_filenames, true);
+    }
+    pub fn present_names_in_order(
+        &mut self,
+        names: crate::name_display::GameNameDisplay,
+        mra_filenames: bool,
+        alphabetical: bool,
     ) {
         self.names = names;
         self.mra_filenames = mra_filenames;
@@ -222,13 +252,15 @@ impl Catalogue {
                 entry.row.name.push_str(&label);
             }
         }
-        self.entries.sort_by_cached_key(|entry| {
-            (
-                normalise(&entry.row.name),
-                entry.system.clone(),
-                entry.key(),
-            )
-        });
+        if alphabetical {
+            self.entries.sort_by_cached_key(|entry| {
+                (
+                    normalise(&entry.row.name),
+                    entry.system.clone(),
+                    entry.key(),
+                )
+            });
+        }
     }
 }
 
@@ -418,6 +450,7 @@ pub struct Source {
     pub config: crate::config::SystemConfig,
     pub pack: Option<PathBuf>,
     pub error: Option<String>,
+    pub revision: u64,
 }
 
 pub struct Request {
@@ -481,6 +514,7 @@ impl Request {
                 &source.category,
                 &source.pack,
                 &source.error,
+                source.revision,
                 &self.language,
                 roots,
                 hidden,
@@ -493,7 +527,7 @@ impl Request {
 
 pub enum Event {
     Progress(String),
-    Ready(Catalogue),
+    Ready(Snapshot),
     Cancelled,
     Failed(String),
 }
@@ -504,7 +538,7 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn start(request: Request) -> Result<Self> {
+    pub fn start(request: Request, shared: SharedCatalogue) -> Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
@@ -512,7 +546,7 @@ impl Job {
             .name("degauss-explore".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load(request, &flag, |name| {
+                    shared.read(request, &flag, |name| {
                         let _ = sender.send(Event::Progress(name));
                     })
                 }));
@@ -717,15 +751,88 @@ fn deduplicate(
     Ok(Some(games))
 }
 
-pub(crate) fn load(
+#[cfg(test)]
+fn load(
+    request: Request,
+    cancelled: &AtomicBool,
+    progress: impl FnMut(String),
+) -> Result<Option<Catalogue>> {
+    let signatures = request.source_signatures(cancelled);
+    load_indexed(request, signatures, cancelled, progress)
+}
+
+/// One immutable view of all indexed games, shared by the native browser, web
+/// and guides. A reader may keep its current selection while a new view is built.
+#[derive(Clone, Default)]
+pub struct SharedCatalogue(Arc<std::sync::Mutex<Option<Arc<Catalogue>>>>);
+
+pub struct Snapshot {
+    pub data: Arc<Catalogue>,
+    pub rebuilt: bool,
+}
+impl std::ops::Deref for Snapshot {
+    type Target = Catalogue;
+    fn deref(&self) -> &Catalogue {
+        &self.data
+    }
+}
+impl SharedCatalogue {
+    /// Called on workers only. Concurrent first reads coalesce; waiting never
+    /// blocks the native UI and remains cancellable when a browser disconnects.
+    pub fn read(
+        &self,
+        mut request: Request,
+        cancelled: &AtomicBool,
+        progress: impl FnMut(String),
+    ) -> Result<Option<Snapshot>> {
+        let mut slot = loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            match self.0.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(40))
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(DegaussError::unsupported(
+                        "Explore Games",
+                        "catalogue worker lock failed",
+                    ))
+                }
+            }
+        };
+        let signatures = request.source_signatures(cancelled);
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if let Some(previous) = slot.as_ref().filter(|c| {
+            c.signatures == signatures
+                && c.names == request.names
+                && c.mra_filenames == request.mra_filenames
+        }) {
+            return Ok(Some(Snapshot {
+                data: Arc::clone(previous),
+                rebuilt: false,
+            }));
+        }
+        request.previous = slot.take().map(Arc::unwrap_or_clone);
+        let Some(data) = load_indexed(request, signatures, cancelled, progress)? else {
+            return Ok(None);
+        };
+        let rebuilt = data.rebuilt;
+        let data = Arc::new(data);
+        *slot = Some(Arc::clone(&data));
+        Ok(Some(Snapshot { data, rebuilt }))
+    }
+}
+
+fn load_indexed(
     mut request: Request,
+    signatures: BTreeMap<String, String>,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(String),
 ) -> Result<Option<Catalogue>> {
-    if cancelled.load(Ordering::Relaxed) {
-        return Ok(None);
-    }
-    let signatures = request.source_signatures(cancelled);
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -1448,7 +1555,12 @@ mod tests {
             receiver,
             cancelled: Arc::new(AtomicBool::new(false)),
         };
-        sender.send(Event::Ready(Catalogue::default())).unwrap();
+        sender
+            .send(Event::Ready(Snapshot {
+                data: Arc::new(Catalogue::default()),
+                rebuilt: true,
+            }))
+            .unwrap();
         job.cancel();
         assert!(matches!(job.try_recv(), Some(Event::Cancelled)));
     }
@@ -1562,6 +1674,7 @@ mod tests {
                 config,
                 pack: None,
                 error: None,
+                revision: 0,
             });
         }
         let request = Request {
@@ -1574,6 +1687,55 @@ mod tests {
             previous: None,
         };
         (root, request)
+    }
+
+    #[test]
+    fn shared_explorer_reuses_the_same_rows_without_rereading_indexes_and_updates_only_changed_sources(
+    ) {
+        let (_root, initial) = fixture();
+        let cancel = AtomicBool::new(false);
+        let request = || Request {
+            sources: initial.sources.clone(),
+            cache_dir: initial.cache_dir.clone(),
+            hidden: initial.hidden.clone(),
+            language: initial.language.clone(),
+            names: initial.names,
+            mra_filenames: initial.mra_filenames,
+            previous: None,
+        };
+        let shared = SharedCatalogue::default();
+        let first = shared.read(request(), &cancel, |_| {}).unwrap().unwrap();
+        assert!(first.rebuilt);
+        for _ in 0..3 {
+            let next = shared
+                .clone()
+                .read(request(), &cancel, |_| {
+                    panic!("a warm reader must not visit any indexes")
+                })
+                .unwrap()
+                .unwrap();
+            assert!(!next.rebuilt && Arc::ptr_eq(&first.data, &next.data));
+        }
+        let mut changed = request();
+        let source = &mut changed.sources[0];
+        let changed_name = source.name.clone();
+        source.revision += 1;
+        let mut rebuilt = vec![];
+        let refreshed = shared
+            .read(changed, &cancel, |s| {
+                if let Some(id) = s.strip_suffix(": checking duplicate references") {
+                    rebuilt.push(id.to_owned())
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuilt, [changed_name]);
+        assert!(refreshed.rebuilt && !Arc::ptr_eq(&refreshed.data, &first.data));
+        assert_eq!(
+            first.entries.len(),
+            refreshed.entries.len(),
+            "an open reader retains its stable selection"
+        );
     }
 
     #[test]

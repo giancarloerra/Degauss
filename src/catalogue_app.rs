@@ -160,6 +160,7 @@ impl App {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("catalogue worker disconnected".into()),
         };
+        let result = job.result_after_cancel(result);
         self.catalogue_update.job = None;
         match result {
             Err(e) => self.catalogue_error(&e),
@@ -226,12 +227,12 @@ impl App {
                 self.catalogue_rows();
             }
             Action::Accept if at > 0 => {
-                let offset = 1 + usize::from(self.catalogue_update.release.is_some());
-                if let Some(id) = self
-                    .catalogue_rebuilds()
-                    .get(at - offset)
-                    .map(|id| (*id).clone())
-                {
+                let id = self
+                    .menu
+                    .get(at)
+                    .and_then(|label| label.strip_prefix("Rebuild "))
+                    .map(str::to_owned);
+                if let Some(id) = id.filter(|id| self.catalogue_rebuilds().contains(&id)) {
                     self.catalogue_update.open = false;
                     self.open_options_page(OptionsPage::Library);
                     if self.pack_selected(&id) {
@@ -243,6 +244,8 @@ impl App {
                     } else {
                         self.rebuild_ordinary_system(&id);
                     }
+                } else {
+                    self.catalogue_rows();
                 }
             }
             Action::Quit | Action::Accept | Action::Menu => {

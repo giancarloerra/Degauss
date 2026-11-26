@@ -628,7 +628,7 @@ impl App {
             WebCommand::State => {
                 let palette = self.effective_palette();
                 let color = |c: ConfigColor| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
-                json!({"version":env!("CARGO_PKG_VERSION"),"revision":self.web_revision(),"locked":self.kiosk_locked,"font":self.font.label(),"text_size":self.text_size.label(),"crt_images":self.settings.web_crt_images.unwrap_or(false),"native":{"screen":format!("{:?}",self.screen),"system":self.open_system,"selected":self.browse_row(self.game_list.selected()).map(|r|&r.name)},"theme":{"background":color(palette.background),"panel":color(palette.panel),"surface":color(palette.surface),"bar":color(palette.bar),"text":color(palette.text),"text_dim":color(palette.text_dim),"accent":color(palette.accent),"accent_text":color(palette.accent_text),"state":color(palette.state),"favorite":color(palette.favorite)}})
+                json!({"version":env!("CARGO_PKG_VERSION"),"revision":self.web_revision(),"locked":self.kiosk_locked,"ai_enabled":self.settings.ai_enabled.unwrap_or(false),"font":self.font.label(),"text_size":self.text_size.label(),"crt_images":self.settings.web_crt_images.unwrap_or(false),"native":{"screen":format!("{:?}",self.screen),"system":self.open_system,"selected":self.browse_row(self.game_list.selected()).map(|r|&r.name)},"theme":{"background":color(palette.background),"panel":color(palette.panel),"surface":color(palette.surface),"bar":color(palette.bar),"text":color(palette.text),"text_dim":color(palette.text_dim),"accent":color(palette.accent),"accent_text":color(palette.accent_text),"state":color(palette.state),"favorite":color(palette.favorite)}})
             }
             WebCommand::Systems => {
                 let systems: Vec<_> = self
@@ -810,7 +810,7 @@ impl App {
             WebCommand::CatalogueCheck|WebCommand::CatalogueInstall{..}|WebCommand::CatalogueCancel=>self.catalogue_web_command(command)?,
             WebCommand::AiSetup{revision,enabled,provider}=>{
                 self.web_check_revision(&revision)?;
-                if self.ai.job.is_some()||self.ai.ready.is_some(){return Err(web_error("A guide is in progress."));}
+                self.ai_setup_idle().map_err(web_error)?;
                 let mut next=self.settings.clone();next.ai_provider=Some(provider);next.ai_enabled=Some(enabled);
                 let key=crate::home::category_key(guides::NAME);if enabled{next.home.hidden.remove(&key);}else{next.home.hidden.insert(key);}
                 self.web_save(next)?;self.rebuild_system_list();json!({"revision":self.web_revision()})
@@ -831,7 +831,11 @@ impl App {
                 let previous=self.ai.full;self.ai.full=whole;let result=self.ai_start(question,true);self.ai.full=previous;
                 result.map_err(web_error)?;json!({"started":true})
             }
-            WebCommand::AiConfirm=>{if !self.ai.web_only{return Err(web_error("Confirm this guide on MiSTer."));}self.ai_confirm().map_err(web_error)?;json!({"started":true})}
+            WebCommand::AiConfirm{estimate_id}=>{
+                if !self.ai.web_only{return Err(web_error("Confirm this guide on MiSTer."));}
+                if self.ai.ready.is_none() || estimate_id != self.ai.generation.to_string(){return Err(web_error("This estimate has changed. Reopen the guide to see its current estimate."));}
+                self.ai_confirm().map_err(web_error)?;json!({"started":true})
+            }
             WebCommand::AiCancel=>{if !self.ai.web_only{return Err(web_error("Cancel this guide on MiSTer."));}self.ai_cancel();json!({"cancelled":true})}
             WebCommand::Job { id } => {
                 let mut job = self.web.jobs.get(&id).cloned().ok_or_else(|| {
@@ -1313,6 +1317,7 @@ impl App {
         }
         let snapshot = crate::web::library::Snapshot {
             library: self.indexed_library_request(!explore),
+            shared_catalogue: self.explore.shared.clone(),
             settings: self.settings.clone(),
             menu_root: PathBuf::from(&self.config.menu_root),
             history_path: crate::history::path_beside(&self.settings_path),

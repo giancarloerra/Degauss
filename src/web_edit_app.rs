@@ -10,6 +10,7 @@ impl App {
                 system: crate::explore::STATE_ID.into(),
                 place: "explore".into(),
             },
+            Some("ai-guides") => ai_view_place(),
             Some("history") => ViewPlace::Games {
                 system: LAST_PLAYED_SYSTEM.into(),
                 place: LAST_PLAYED_PLACE.into(),
@@ -38,6 +39,7 @@ impl App {
                     .ok_or_else(|| web_error("Refresh the target folder first."))?;
                 match &target.target {
                     crate::home::Target::Category { category } => match category.as_str() {
+                        guides::NAME => ai_view_place(),
                         crate::explore::NAME => ViewPlace::Games {
                             system: crate::explore::STATE_ID.into(),
                             place: "explore".into(),
@@ -185,9 +187,9 @@ impl App {
             .into_iter()
             .map(|choice| json!({"id":choice.id,"label":choice.label,"available":choice.available}))
             .collect();
-        let (versions, notice): (Vec<_>, _) = if let Some(key) = key {
+        let (versions, notice): (Vec<_>, _) = if let Some(launch) = game_launch {
             let (versions, notice) =
-                crate::game_launch_cores::version_choices(&self.settings, system, &key, &config, root);
+                crate::game_launch_cores::version_choices(&self.settings, system, launch, &config, root);
             (versions.into_iter().filter(|c| !c.id.is_empty())
                 .map(|c| json!({"id": c.id, "label": c.label, "available": c.available}))
                 .collect(), notice)

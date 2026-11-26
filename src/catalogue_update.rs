@@ -155,8 +155,15 @@ impl Location {
         let bytes = bounded(&self.installed, LIMIT * 6 + 4096)?;
         let stored: Stored =
             serde_json::from_slice(&bytes).map_err(|_| "invalid installed catalogue record")?;
-        if stored.meta.revision <= BUNDLED || !stored.meta.compatible()? {
+        if stored.meta.revision < BUNDLED || !stored.meta.compatible()? {
             return Ok(None);
+        }
+        if stored.meta.revision == BUNDLED
+            && stored.body.as_bytes() != include_bytes!("../assets/systems.toml")
+        {
+            return Err(
+                "installed catalogue differs from the bundled copy of the same revision".into(),
+            );
         }
         Ok(Some(stored))
     }
@@ -313,9 +320,11 @@ impl Location {
                 unsupported = Some(meta.min_app);
             }
         }
+        if current > self.opened_revision {
+            return Ok(Check::AwaitingRestart);
+        }
         Ok(match unsupported {
             Some(version) => Check::Incompatible(version),
-            None if current > self.opened_revision => Check::AwaitingRestart,
             None => Check::Current,
         })
     }
@@ -330,7 +339,7 @@ impl Location {
         }
         let bytes = get(&format!("{RAW}{}/assets/systems.toml", r.sha), r.meta.bytes)?;
         let table = r.meta.verify(&bytes, &self.installed)?;
-        let (current, current_revision, mut pending) = self
+        let (current, current_revision, _) = self
             .read_active()
             .map_err(|e| format!("reading current catalogue: {e}"))?;
         let user = crate::config::Config::load_for_systems(&self.config, &current)
@@ -346,21 +355,25 @@ impl Location {
         if !self.stock()? || self.installed_revision() != current_revision {
             return Err("local catalogue changed; not installing".into());
         }
-        if current_revision > BUNDLED {
-            pending = self
-                .stored()?
+        let mut pending = if current_revision > BUNDLED {
+            self.stored()?
                 .ok_or("previous catalogue disappeared")?
-                .rescan;
-        }
-        pending.extend(changed.iter().cloned());
+                .rescan
+        } else {
+            // At the bundled revision only an identical, verified copy may carry reminders.
+            self.read_active()
+                .map_err(|e| format!("reading catalogue reminders: {e}"))?
+                .2
+        };
+        pending.extend(changed);
         pending.sort_unstable();
         pending.dedup();
         self.save_record(&Stored {
             meta: r.meta,
             body,
-            rescan: pending,
+            rescan: pending.clone(),
         })?;
-        Ok(changed)
+        Ok(pending)
     }
 }
 fn changed(old: &[SystemDef], new: &[SystemDef]) -> Result<Vec<String>> {
@@ -437,6 +450,12 @@ impl Job {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+    pub fn result_after_cancel(&self, result: Result<Outcome>) -> Result<Outcome> {
+        if matches!(result, Ok(Outcome::Checked(_))) {
+            cancelled(&self.cancel)?;
+        }
+        result
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -451,7 +470,8 @@ mod tests {
     #[test]
     fn publication_metadata_describes_the_exact_shipped_catalogue() {
         let r: Revision = serde_json::from_str(include_str!("../catalogue/revision.json")).unwrap();
-        assert_eq!(r.revision, BUNDLED);
+        // Catalogue-only tags intentionally advance without a frontend release.
+        assert!(r.revision >= BUNDLED);
         r.verify(STOCK, Path::new("systems.toml")).unwrap();
         assert_eq!(
             STOCK,
@@ -587,13 +607,12 @@ mod tests {
                 .to_vec()))
             .is_err());
         assert_eq!(std::fs::read(&loc.installed).unwrap(), before);
-        assert!(
+        assert_eq!(
             loc.install(make(release, &amended), &stop, &|_, _| Ok(amended
                 .as_bytes()
                 .to_vec()))
-                .unwrap()
-                .is_empty(),
-            "a label change does not need a library rebuild"
+                .unwrap(), ["NewSystem"],
+            "a label-only edit adds no rescan but must still inform the user about the outstanding one"
         );
         assert_eq!(
             loc.changed().unwrap(),
@@ -615,6 +634,74 @@ mod tests {
             "[library_folders]\nNES=['My NES']\n"
         );
         std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn bundled_release_retains_only_matching_reminders_and_an_installed_revision_still_needs_its_restart(
+    ) {
+        let (dir, mut loc) = setup("bundled-reminders");
+        let (next, r) = data();
+        let mut meta = r.meta.clone();
+        meta.revision = BUNDLED;
+        meta.bytes = STOCK.len() as u64;
+        meta.sha256 = digest(STOCK);
+        let mut record = Stored {
+            meta,
+            body: String::from_utf8(STOCK.to_vec()).unwrap(),
+            rescan: vec!["NES".into()],
+        };
+        loc.save_record(&record).unwrap();
+        loc.open().unwrap();
+        assert_eq!(loc.pending, ["NES"]);
+        loc.rebuilt("NES").unwrap();
+        assert!(loc.changed().unwrap().is_empty());
+        record
+            .body
+            .push_str("\n# Different content at this revision\n");
+        record.meta.sha256 = digest(record.body.as_bytes());
+        record.meta.bytes = record.body.len() as u64;
+        loc.save_record(&record).unwrap();
+        loc.open().unwrap();
+        assert!(loc.pending.is_empty());
+        let stop = Arc::new(AtomicBool::new(false));
+        loc.install(r.clone(), &stop, &|_, _| Ok(next.clone()))
+            .unwrap();
+        let mut future = r.meta.clone();
+        future.revision += 1;
+        future.min_app = "99.0.0".into();
+        let query = |url: &str, _: u64| {
+            if url == RELEASES {
+                Ok(serde_json::to_vec(&serde_json::json!([{"ref":format!("{PREFIX}{}",future.revision),"object":{"type":"commit","sha":r.sha}}])).unwrap())
+            } else {
+                Ok(serde_json::to_vec(&future).unwrap())
+            }
+        };
+        assert!(matches!(
+            loc.check(&stop, &query),
+            Ok(Check::AwaitingRestart)
+        ));
+        loc.open().unwrap();
+        assert!(matches!(
+            loc.check(&stop, &query),
+            Ok(Check::Incompatible(_))
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn cancelling_after_a_check_completes_cannot_offer_install_but_a_committed_install_remains_visible(
+    ) {
+        let (_, rx) = mpsc::channel();
+        let job = Job {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        job.cancel();
+        assert!(job
+            .result_after_cancel(Ok(Outcome::Checked(Check::Update(data().1))))
+            .is_err());
+        assert!(matches!(
+            job.result_after_cancel(Ok(Outcome::Installed(vec!["NES".into()]))),
+            Ok(Outcome::Installed(_))
+        ));
     }
     #[test]
     fn corrupt_partial_incompatible_or_cancelled_transfers_do_not_replace_working_data() {

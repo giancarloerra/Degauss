@@ -31,6 +31,17 @@ body,input,button,select,textarea{font-family:var(--interface-font,Degauss),sans
 .web-image>img{display:block;width:100%;height:100%;max-height:inherit;object-fit:contain}
 .tile .web-image{width:100%;height:10rem;background:var(--bar)}
 .row .web-image{flex:none;width:64px;height:54px}
+.guide-note{display:block;margin-top:.5rem;line-height:1.4;overflow-wrap:anywhere}
+.prompt-primary{margin-block:.65rem 1rem}
+.prompt-heading{font-size:1.125rem;margin:.9rem 0 .35rem}
+.prompt-control{display:inline-flex;max-width:100%;align-items:stretch}
+.prompt-control>button:first-child{min-width:0;white-space:normal;overflow-wrap:anywhere;border-top-right-radius:0;border-bottom-right-radius:0}
+.prompt-control>button:last-child{flex:none;min-width:44px;border-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.guide-results>.grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,16rem),1fr))}
+.guide-results>.grid .web-image,.guide-results>.grid .web-image>img{height:13rem}
+.guide-results>.rows .web-image,.guide-results>.rows .web-image>img{width:clamp(6rem,18vw,13rem);height:clamp(5rem,14vw,10rem)}
+.guide-results .browser-gallery .selected-entry:not(:has(>.detail-art)),.guide-detail:not(:has(>.detail-art)){grid-template-columns:minmax(0,1fr)}
+.guide-results .browser-gallery .selected-entry:not(:has(>.detail-art))>*{grid-column:1}
 .preview-panel .web-image{width:100%;height:100%}
 .theme-preview-body .web-image{width:100%;height:10rem}
 .home-link{display:inline-block;position:relative}

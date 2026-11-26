@@ -308,8 +308,9 @@ impl SystemConfig {
         };
         let ext = ext.to_ascii_lowercase();
         if ext == "bin"
-            && crate::systems::undated_core_stem(&self.rbf)
-                .eq_ignore_ascii_case("_Computer/Pasopia7")
+            && Path::new(crate::systems::undated_core_stem(&self.rbf))
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Pasopia7"))
             && path
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case("RAMPAC_blank.bin"))

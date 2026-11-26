@@ -454,3 +454,68 @@ test('guide status failures retain Cancel, retry a read once, and never regenera
   assert.ok(seen.includes(controls.get('Cancel')));assert.equal(controls.get('Check status').hidden,false);
   assert.deepEqual(calls,['ai-guides','ai-guides','ai-guides']);
 });
+
+test('Home suppresses sidebar destinations, never same-named games or folders or an intentionally filed link', () => {
+  const html=readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
+  const nav=[...html.matchAll(/<a[^>]*href="(#[^"]+)"[^>]*data-home-category="([^"]+)"[^>]*>/g)]
+    .map(([,hash,homeCategory])=>({hash,dataset:{homeCategory}}));
+  const ctx=vm.createContext({$:()=>({querySelectorAll:()=>nav})});
+  vm.runInContext(section('function homeNavLink(', '\nasync function openHomeItem('),ctx);
+  const category=name=>({destination:{page:'category',category:name}});
+  assert.deepEqual(nav.map(l=>l.dataset.homeCategory),['Explore Games','Explore with AI','Last Played','Core Updates','Cores','Scripts']);
+  for(const link of nav){
+    assert.equal(ctx.webHomeVisible(category(link.dataset.homeCategory),null),false);
+    assert.equal(ctx.webHomeVisible(category(link.dataset.homeCategory),'personal-folder'),true);
+    assert.equal(ctx.webHomeVisible({name:link.dataset.homeCategory,destination:{page:'game'}},null),true);
+  }
+  for(const name of ['Arcade','Console','Computer','Favorites','Attract Mode'])assert.equal(ctx.webHomeVisible(category(name),null),true);
+  assert.equal(ctx.webHomeVisible({destination:{page:'explore',collection:'fighting'}},null),true);
+  assert.equal(ctx.webHomeVisible({...category('Arcade'),hidden:true},null),false);
+  assert.ok(section('async function homePage(', '\nasync function ').includes('if (!editMode)'));
+});
+
+test('AI guide artwork never reserves a missing box; other lists retain their artwork diagnostics', () => {
+  const ctx=vm.createContext({el(tag,attrs,...children){return {tag,attrs,children,addEventListener(_,fn){this.fail=fn;},remove(){this.removed=true;},replaceWith(n){this.replacement=n;}};}});
+  vm.runInContext(section('function image(', '\nasync function request('),ctx);
+  assert.equal(ctx.image(null,'',true),null);
+  for(const optional of [true,false]){
+    const frame=ctx.image('/api/v1/media/id','',optional);const img=frame.children[0];
+    assert.equal(img.attrs.src,'/api/v1/media/id');img.fail();
+    if(optional) assert.equal(frame.removed,true);
+    else assert.equal(frame.replacement.children[0],'Artwork could not be loaded');
+  }
+});
+
+test('the approved catalogue estimate and the single server-owned Lucky brief are passed to the correct commands', async () => {
+  const buttons=new Map(), calls=[], choices=[];
+  const ctx=vm.createContext({state:{epoch:3},location:{hash:'#ai-guides'},$:id=>id==='editor'?{open:false}:{append(){}},
+    header(){},notice(){},field(){},select:opts=>{choices.push(...opts);return {value:'search'};},
+    button:(name,fn)=>(buttons.set(name,fn),{}),el:()=>({append(){}}),renderRoute(){},go(){},
+    command:async (name,args)=>calls.push([name,args])});
+  vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
+  await ctx.aiGuidesPage({},3,{enabled:true,confirm:'Two paid requests',estimate_id:'17'});
+  await buttons.get('Read whole catalogue')();
+  assert.equal(calls[0][0],'ai-confirm');assert.equal(calls[0][1].estimate_id,'17');
+  await ctx.aiGuidesPage({},3,{enabled:true,lucky_prompt:'The server’s exact brief',builtins:[],prompts:[]});
+  await buttons.get('I’m Feeling Lucky')();
+  assert.equal(calls[1][1].question,'The server’s exact brief');assert.equal(calls[1][1].whole,false);
+  assert.equal(choices[0][1],'Let AI suggest what to search');assert.equal(choices[1][1],'Read whole catalogue (slower)');
+});
+
+test('custom prompt edits live in their own attached menu; Last Prompt sits beside Lucky and reopens without a provider request', async () => {
+  const buttons=[], page={children:[],append(...part){this.children.push(...part);}}, nav=[], dialogs=[], calls=[];
+  const el=(tag,attrs,...children)=>({tag,attrs,children:children.flat(),append(...xs){this.children.push(...xs);},setAttribute(k,v){this.attrs[k]=v;}});
+  const ctx=vm.createContext({state:{epoch:1},location:{hash:'#ai-guides'},$:()=>page,header(){},notice(){},field(){},select:()=>({value:'search'}),el,
+    button:(label,run)=>{const node=el('button',{},label);node.label=label;node.run=run;buttons.push(node);return node;},
+    modal:(title,...content)=>dialogs.push({title,content}),go:(...v)=>nav.push(v),command:async n=>calls.push(n)});
+  vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
+  const model={enabled:true,guide:{title:'Picks'},builtins:[['Hidden gems','q1'],['Quick sessions','q2']],prompts:[['My request','custom question']]};
+  await ctx.aiGuidesPage({},1,model);
+  const primary=page.children.find(e=>e?.attrs?.class==='actions prompt-primary');
+  assert.deepEqual(primary.children.map(x=>x.label),['I’m Feeling Lucky','Last Prompt']);
+  primary.children[1].run();assert.equal(nav[0][0],'ai-guides');assert.equal(nav[0][1].results,true);assert.equal(calls.length,0);
+  assert.ok(!buttons.some(b=>['Edit prompt','Delete prompt'].includes(b.label)));
+  const menu=buttons.find(b=>b.attrs['aria-label']==='Options for My request');
+  assert.ok(menu);menu.run();assert.equal(dialogs[0].title,'My request');
+  assert.deepEqual(dialogs[0].content[0].children.map(c=>c.label),['Edit prompt','Delete prompt']);
+});

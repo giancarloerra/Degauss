@@ -8133,6 +8133,9 @@ impl App {
     /// a scraper may or may not have filled in.
     /// Identify the exact browse place under any menu currently covering it.
     fn current_view_place(&self) -> Option<ViewPlace> {
+        if self.ai.previous_explore.is_some() {
+            return Some(ai_view_place());
+        }
         if self.browsing == Browsing::Categories {
             if let Some(id) = &self.home.folder {
                 return Some(ViewPlace::Games {
@@ -8583,10 +8586,14 @@ impl App {
     }
 
     fn invalidate_artwork_provider_group(&mut self, group: &str) {
-        if let Some(catalogue) = &mut self.explore.catalogue {
-            catalogue
-                .signatures
-                .retain(|id, _| crate::artwork_pack::source_group(id) != Some(group));
+        for system in &self.all_systems {
+            if crate::artwork_pack::source_group(&system.def.id) == Some(group) {
+                *self
+                    .explore
+                    .source_revisions
+                    .entry(system.def.id.clone())
+                    .or_default() += 1;
+            }
         }
         self.invalidate_decoded_pack_group(group);
         if self.artwork_provider.as_ref().is_some_and(|provider| {
@@ -9675,11 +9682,13 @@ impl App {
         if self.explore.active {
             let selected = self.explore_selected().map(crate::explore::Entry::key);
             if let Some(catalogue) = &mut self.explore.catalogue {
-                catalogue.present_names(
+                std::sync::Arc::make_mut(&mut catalogue.data).present_names_in_order(
                     self.game_name_display,
                     self.settings.use_mra_filenames.unwrap_or(false),
+                    self.ai.previous_explore.is_none(),
                 );
             }
+            self.refresh_explore_favourites();
             self.filter_explore(false);
             if let Some(at) = self.explore.matches.iter().position(|at| {
                 self.explore
@@ -9894,6 +9903,14 @@ impl App {
 
     /// Where browsing currently is, for the title bar.
     fn here_label(&self) -> String {
+        if self.ai.previous_explore.is_some() {
+            return self
+                .ai
+                .guide
+                .as_ref()
+                .map(|g| g.heading.clone())
+                .unwrap_or_else(|| guides::NAME.into());
+        }
         if self.explore.active {
             return self
                 .explore_collection_edit()
@@ -11635,9 +11652,11 @@ impl App {
                         if rebuilt && warnings.is_empty() {
                             self.catalogue_update.record_rebuild(&system.def.id);
                         }
-                        if let Some(catalogue) = &mut self.explore.catalogue {
-                            catalogue.signatures.remove(&system.def.id);
-                        }
+                        *self
+                            .explore
+                            .source_revisions
+                            .entry(system.def.id.clone())
+                            .or_default() += 1;
                         crate::note(&format!(
                             "index {}: {:.3}s, {} games",
                             system.def.id,
@@ -15599,7 +15618,7 @@ impl App {
         Some(crate::game_launch_cores::version_choices(
             &self.settings,
             &target.system_id,
-            &target.key,
+            &target.launch,
             &system.to_config(),
             Path::new(&self.config.menu_root),
         ))
@@ -15950,6 +15969,9 @@ impl App {
     }
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
+        if purpose == NamePurpose::AiKey {
+            self.ai.key_provider = Some(self.ai_provider());
+        }
         self.name_keyboard_purpose = purpose;
         self.name_keyboard_page = if self.name_keyboard_purpose == NamePurpose::UnlockKiosk {
             NamePage::Pin
@@ -18218,9 +18240,11 @@ impl App {
                             warnings.extend(match_warnings);
                             self.settings = *settings;
                             let provider = *provider;
-                            if let Some(catalogue) = &mut self.explore.catalogue {
-                                catalogue.signatures.remove(&provider.system_id);
-                            }
+                            *self
+                                .explore
+                                .source_revisions
+                                .entry(provider.system_id.clone())
+                                .or_default() += 1;
                             if self.open_system.as_deref() == Some(&provider.system_id) {
                                 self.artwork_provider = Some(provider.clone());
                             }
@@ -24452,12 +24476,17 @@ impl App {
     /// Where the user is standing, in a form that can be written down.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn position(&self) -> crate::state::State {
-        if self.ai.page == Some(AiPage::Story) {
+        if self.ai.previous_explore.is_some() {
+            if self.ai.guide_unsaved {
+                if let Some(origin) = &self.explore.origin {
+                    return origin.position.clone();
+                }
+            }
             return crate::state::State::record(
                 AI_RESUME,
                 crate::ai_guides::NAME,
                 &[],
-                self.ai.selected,
+                self.ai_selected_pick().unwrap_or(self.ai.selected),
                 &self.left_at,
                 &self.category_system,
             );

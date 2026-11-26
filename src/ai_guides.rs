@@ -11,12 +11,10 @@ use serde_json::{json, Value};
 
 pub const NAME: &str = "Explore with AI";
 pub const LUCKY: &str = "I’m Feeling Lucky";
+pub const LUCKY_PROMPT: &str = "Pick games from my library worth trying. Say what you actually do in each game and one specific reason to play it. Vary the picks; don’t invent a story or force a connection.";
 pub const PROMPTS: &[(&str, &str)] = &[
-    ("Arcade fighting games", "Pick up to ten of the strongest arcade fighting games in this library and explain what makes each worth playing."),
-    ("The Street Fighter II family", "Tell the story of the Street Fighter II editions and conversions available here, explaining what changed between them."),
-    ("Amiga best sellers", "Which Amiga games on this machine sold best? Rank your picks using your knowledge and explain their appeal."),
-    ("Cult games beyond the obvious", "Introduce less obvious cult favourites from this library and explain what makes each distinctive."),
-    ("From arcade to home", "Trace arcade originals and home conversions in this library. Explain what changed on the way home."),
+    ("Hidden gems", "Recommend less well-known games from my library. For each, explain what I do in the game and one thing that makes it stand out."),
+    ("Quick sessions", "Which games in my library work well for a short play session? Tell me what I can do in a few minutes and what makes each one easy to pick up."),
 ];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Provider {
@@ -54,9 +52,9 @@ struct Keys {
 }
 fn keys(dir: &Path) -> Result<Keys> {
     match std::fs::read_to_string(dir.join(KEY_FILE)) {
-        Ok(s) => {
-            toml::from_str(&s).map_err(|_| "Invalid AI key file; check its TOML format.".into())
-        }
+        Ok(s) => toml::from_str(&s).map_err(|_| {
+            "Invalid ai-keys.toml. Rename it to a backup, then re-enter your keys.".into()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Keys::default()),
         Err(e) => Err(format!("Cannot read AI keys: {e}")),
     }
@@ -81,17 +79,22 @@ pub fn save_key(dir: &Path, provider: Provider, value: &str) -> Result<()> {
     crate::scraper::atomic_write(&dir.join(KEY_FILE), data.as_bytes(), "AI key settings")
         .map_err(|e| e.detail)
 }
-fn prompt_doc(path: &Path) -> Result<toml_edit::DocumentMut> {
+fn prompt_doc(path: &Path) -> Result<(Option<String>, toml_edit::DocumentMut)> {
     match std::fs::read_to_string(path) {
-        Ok(s) => s
-            .parse()
-            .map_err(|_| "Cannot edit prompts: degauss-user.toml is not valid TOML.".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml_edit::DocumentMut::new()),
+        Ok(s) => {
+            let doc = s
+                .parse()
+                .map_err(|_| "Cannot edit prompts: degauss-user.toml is not valid TOML.")?;
+            Ok((Some(s), doc))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((None, toml_edit::DocumentMut::new()))
+        }
         Err(e) => Err(format!("Cannot read degauss-user.toml: {e}")),
     }
 }
 pub fn prompts(path: &Path) -> Result<Vec<(String, String)>> {
-    let doc = prompt_doc(path)?;
+    let (_, doc) = prompt_doc(path)?;
     let Some(item) = doc.get("ai_prompts") else {
         return Ok(vec![]);
     };
@@ -123,7 +126,7 @@ pub fn edit_prompt(
     previous: Option<&str>,
     new: Option<&str>,
 ) -> Result<()> {
-    let mut doc = prompt_doc(path)?;
+    let (original, mut doc) = prompt_doc(path)?;
     if let Some(value) = new {
         validate_prompt(name, value)?;
     }
@@ -143,8 +146,13 @@ pub fn edit_prompt(
     } else {
         table.remove(name);
     }
-    crate::scraper::atomic_write(path, doc.to_string().as_bytes(), "custom prompts")
-        .map_err(|e| e.detail)
+    crate::scraper::atomic_write_matching(
+        path,
+        doc.to_string().as_bytes(),
+        "custom prompts",
+        original.as_deref().map(str::as_bytes),
+    )
+    .map_err(|e| e.detail)
 }
 
 /// Only these fields cross the network. IDs are valid for this catalogue snapshot.
@@ -534,9 +542,14 @@ pub fn generate(
     }
     check()?;
     let seed = varied(&cards, brief.seed, 48);
-    progress("Finding a story".into());
+    progress("Finding games".into());
     let sample: Vec<_> = seed.iter().map(|&i| &cards[i]).collect();
-    let theme:Theme=client.ask(json!({"task":"Invent a fresh angle answering the brief, or a surprising theme if no topic was requested. Search the full local index. Use up to eight searches. Terms are title fragments or aliases, systems are IDs, genres are optional. Include likely game titles even if local genre metadata is missing.","brief":brief.question,"avoid_themes":brief.recent,"systems":systems(&cards),"inspiration":sample}),search_schema())?;
+    let aim = if brief.question == LUCKY_PROMPT {
+        "Choose a varied range of games for their gameplay. Use a short plain heading; a shared theme is not required."
+    } else {
+        "Plan searches that answer the user's question directly. Connect games when the question asks for a connection."
+    };
+    let theme:Theme=client.ask(json!({"task":format!("{aim} Search the full local index. Use up to eight searches. Terms are title fragments or aliases, systems are IDs, genres are optional. Include likely game titles even if local genre metadata is missing."),"brief":brief.question,"avoid_themes":brief.recent,"systems":systems(&cards),"inspiration":sample}),search_schema())?;
     if theme.theme.trim().is_empty() || theme.searches.len() > 8 {
         return Err("The provider returned an invalid discovery plan.".into());
     }
@@ -616,7 +629,7 @@ pub fn last_guide(path: &Path) -> Result<Option<LocalGuide>> {
     }
 }
 pub struct Ready {
-    pub catalogue: crate::explore::Catalogue,
+    pub catalogue: Arc<crate::explore::Catalogue>,
     pub brief: Brief,
     pub parts: usize,
     pub bytes: usize,
@@ -652,16 +665,19 @@ impl Job {
     }
     pub fn start(
         source: crate::explore::Request,
+        shared: crate::explore::SharedCatalogue,
         brief: Brief,
         provider: Provider,
         key: String,
     ) -> Result<Self> {
         Self::worker(move |tx, stop| {
-            let catalogue = crate::explore::load(source, &stop, |s| {
-                let _ = tx.send(Event::Progress(format!("Reading {s}")));
-            })
-            .map_err(|e| e.to_string())?
-            .ok_or("Guide cancelled.")?;
+            let catalogue = shared
+                .read(source, &stop, |s| {
+                    let _ = tx.send(Event::Progress(format!("Reading {s}")));
+                })
+                .map_err(|e| e.to_string())?
+                .ok_or("Guide cancelled.")?
+                .data;
             if catalogue.entries.is_empty() {
                 return Err(
                     "No visible indexed games. Check Indexed Coverage in Explore Games.".into(),
@@ -717,7 +733,7 @@ impl Job {
         Ok(Self { rx, stop })
     }
     fn run(
-        cat: crate::explore::Catalogue,
+        cat: Arc<crate::explore::Catalogue>,
         brief: Brief,
         provider: Provider,
         key: String,
@@ -891,6 +907,20 @@ mod tests {
         assert!(save_key(&d, Provider::OpenAi, "bad\r\nheader").is_err());
         save_key(&d, Provider::OpenAi, "").unwrap();
         assert_eq!(key(&d, Provider::Claude).unwrap(), "example-claude");
+        let path = d.join(KEY_FILE);
+        let before = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"[").unwrap();
+        let error = save_key(&d, Provider::Claude, "").unwrap_err();
+        assert!(error.contains("Rename") && error.contains(KEY_FILE));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"[",
+            "do not overwrite either provider on a parse error"
+        );
+        std::fs::rename(&path, d.join("ai-keys-backup.toml")).unwrap();
+        save_key(&d, Provider::OpenAi, "replacement").unwrap();
+        assert_eq!(key(&d, Provider::OpenAi).unwrap(), "replacement");
+        assert!(key(&d, Provider::Claude).unwrap().is_empty() && !before.is_empty());
         assert!(!d.join("settings.toml").exists() && !d.join("degauss-user.toml").exists());
         std::fs::remove_dir_all(d).unwrap();
     }

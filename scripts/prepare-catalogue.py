@@ -14,14 +14,15 @@ def main():
     parser.add_argument("--summary", required=True)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
-    if (args.revision < 1 or not re.fullmatch(r"\d+\.\d+\.\d+", args.minimum)
+    if (not 0 < args.revision < 2**64 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.minimum)
+            or any(int(part) >= 2**32 for part in args.minimum.split("."))
             or not 0 < len(args.summary.strip()) <= 160 or not args.summary.isprintable()):
         parser.error("Expected a positive revision, x.y.z minimum and a short summary")
     body = (args.root / "assets/systems.toml").read_bytes()
     if (args.root / "deploy/Scripts/.config/degauss/systems.toml").read_bytes() != body:
         parser.error("The release and Update All catalogues differ")
     systems = tomllib.loads(body.decode())["systems"]
-    if not systems or len({s["id"] for s in systems}) != len(systems) or len(body) > 4 * 1024 * 1024:
+    if not systems or len({s["id"].lower() for s in systems}) != len(systems) or len(body) > 4 * 1024 * 1024:
         parser.error("Empty, duplicate or oversized catalogue")
     meta = dict(revision=args.revision, format=1, min_app=args.minimum, bytes=len(body),
                 sha256=hashlib.sha256(body).hexdigest(), summary=args.summary.strip())

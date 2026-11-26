@@ -764,6 +764,26 @@ fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule>
         })
 }
 
+pub(crate) fn msx1_extra_rule<'a>(
+    system: &'a SystemConfig,
+    game: &Path,
+) -> Option<&'a crate::config::LaunchRule> {
+    let ext = game.extension()?.to_str()?;
+    if !crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/MSX1")
+        || !(ext.eq_ignore_ascii_case("cas") || ext.eq_ignore_ascii_case("vhd"))
+        || system.rule_for(game).is_some()
+    {
+        return None;
+    }
+    system
+        .compatible_cores
+        .iter()
+        .find(|p| p.id == "unified-msx")?
+        .launch
+        .iter()
+        .find(|r| r.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
+
 fn msx1_extra_family(
     system: &SystemConfig,
     game: &Path,
@@ -772,16 +792,7 @@ fn msx1_extra_family(
     version: Option<&str>,
     ra: bool,
 ) -> Result<Option<SystemConfig>> {
-    if !crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/MSX1")
-        || !game
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("cas") || e.eq_ignore_ascii_case("vhd"))
-        || system.rule_for(game).is_some()
-        || !system
-            .compatible_cores
-            .iter()
-            .any(|p| p.id == "unified-msx")
-    {
+    if msx1_extra_rule(system, game).is_none() {
         return Ok(None);
     }
     if choice.is_some_and(|c| c != "unified-msx") {
@@ -1161,9 +1172,10 @@ pub fn needs_system_core(game: &Path) -> bool {
 pub fn game_core_selectable(system: &SystemConfig, launch: &crate::browse::Launch) -> bool {
     match launch {
         crate::browse::Launch::AmigaVision { .. } => true,
-        crate::browse::Launch::File(game) if needs_system_core(game) => {
-            rule_for(system, game).is_ok_and(|rule| rule.rbf.is_none())
-        }
+        crate::browse::Launch::File(game) if needs_system_core(game) => rule_for(system, game)
+            .ok()
+            .or_else(|| msx1_extra_rule(system, game))
+            .is_some_and(|rule| rule.rbf.is_none()),
         crate::browse::Launch::File(_) => false,
     }
 }
@@ -1699,6 +1711,48 @@ mod tests {
                 let path = games.join(format!("Disk.{ext}"));
                 std::fs::write(&path, b"media").unwrap();
                 assert!(system.accepts(&path), "{id} .{ext}");
+                if id == "MSX1" && matches!(ext, "cas" | "vhd") {
+                    assert!(game_core_selectable(
+                        &system,
+                        &crate::browse::Launch::File(path.clone())
+                    ));
+                    assert!(plan_with_selections(
+                        &system,
+                        &path,
+                        &mgl,
+                        &root,
+                        false,
+                        None,
+                        Some("primary")
+                    )
+                    .is_err());
+                    assert!(plan_with_selections(
+                        &system,
+                        &path,
+                        &mgl,
+                        &root,
+                        false,
+                        None,
+                        Some("unified-msx")
+                    )
+                    .is_ok());
+                    let mut fixed = system.clone();
+                    let profile = fixed
+                        .compatible_cores
+                        .iter_mut()
+                        .find(|p| p.id == "unified-msx")
+                        .unwrap();
+                    profile
+                        .launch
+                        .iter_mut()
+                        .find(|r| r.extensions.iter().any(|e| e == ext))
+                        .unwrap()
+                        .rbf = Some("_Computer/Fixed".into());
+                    assert!(!game_core_selectable(
+                        &fixed,
+                        &crate::browse::Launch::File(path.clone())
+                    ));
+                }
                 let plan =
                     plan_with_selections(&system, &path, &mgl, &root, false, None, None).unwrap();
                 let doc = roxmltree::Document::parse(&plan.mgl).unwrap();
@@ -1780,8 +1834,10 @@ mod tests {
                 .boot_file
                 .is_none()
         );
-        let pas = shipped_system("Pasopia7", vec![root.join("games/Pasopia7")]);
+        let mut pas = shipped_system("Pasopia7", vec![root.join("games/Pasopia7")]);
         assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")));
+        pas.rbf = "_Unofficial/Pasopia7_20260401".into();
+        assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")) && pas.accepts(Path::new("Game.bin")));
         let laser = shipped_system("LASER500", vec![root.join("games/LASER500")]);
         assert!(laser.accepts(Path::new("RAMPAC_blank.bin")));
         std::fs::remove_dir_all(root).unwrap();

@@ -35,7 +35,9 @@ pub enum Command {
         #[serde(default)]
         whole: bool,
     },
-    AiConfirm,
+    AiConfirm {
+        estimate_id: String,
+    },
     AiCancel,
     WebSettings,
     WebSettingsSave {

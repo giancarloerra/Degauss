@@ -1,10 +1,18 @@
 use crate::ai_guides as guides;
 const AI_RESUME: &str = "__degauss_ai_guide__";
+const AI_PICK_INFO: &str = "Why this game?";
+fn ai_view_place() -> ViewPlace {
+    ViewPlace::Games {
+        system: AI_RESUME.into(),
+        place: "guides".into(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AiPage {
     Setup,
     Prompts,
+    Options,
     Manage,
     Edit,
     Delete,
@@ -12,7 +20,6 @@ enum AiPage {
     ClearKey,
     Working,
     Confirm,
-    Guide,
     Story,
 }
 #[derive(Default)]
@@ -22,15 +29,19 @@ struct AiBrowser {
     selected: usize,
     full: bool,
     guide: Option<guides::LocalGuide>,
+    guide_unsaved: bool,
     ready: Option<Box<guides::Ready>>,
+    generation: u64,
     job: Option<guides::Job>,
     progress: String,
     error: Option<String>,
     draft_name: String,
     old_text: Option<String>,
     pending_key: String,
+    key_provider: Option<guides::Provider>,
     from_settings: bool,
     web_only: bool,
+    previous_explore: Option<Box<ExploreBrowser>>,
 }
 impl AiBrowser {
     fn story_game(&self) -> Option<&guides::LocalGame> {
@@ -76,21 +87,23 @@ impl App {
         } else {
             None
         };
-        let saved = guides::prompts(&self.ai_user_file()).map_err(web_error)?;
+        let saved = guides::prompts(&self.ai_user_file());
         // While polling a job the browser only displays progress or confirmation.
         let guide = if enabled && self.ai.job.is_none() && self.ai.ready.is_none() {
             self.ai.guide.clone().map(|g|{
             let items:Vec<_>=g.games.into_iter().filter_map(|p|{
                 let browse::Kind::Play(launch)=&p.row.kind else{return None};
                 let id=self.web_register(crate::home::Target::Game{system:p.system.clone(),launch:launch.clone()},Some(p.row.clone()));
-                Some(json!({"id":id,"name":p.row.name,"system":p.system,"note":p.note,"art":self.web_art(p.row.cover)}))
+                let favorite=row_target(&p.row).is_some_and(|path|self.favorites.holds(&path));
+                let art=self.web_art(p.row.cover);
+                Some(json!({"id":id,"name":p.row.name,"system":p.system,"system_name":self.all_systems.iter().find(|s|s.def.id==p.system).map(|s|s.name()),"favorite":favorite,"genre":p.row.genre,"note":p.note,"art":art}))
             }).collect();json!({"title":g.heading,"intro":g.intro,"games":items})
         })
         } else {
             None
         };
         Ok(
-            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"prompts":saved,"busy":self.ai.job.is_some(),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"guide":guide,"revision":self.web_revision()}),
+            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|self.ai.generation.to_string()),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":self.web_revision()}),
         )
     }
     fn ai_provider(&self) -> guides::Provider {
@@ -106,6 +119,9 @@ impl App {
         self.cache_dir.join("last-ai-guide.json")
     }
     fn ai_read_last(&mut self) -> std::result::Result<(), String> {
+        if self.ai.guide_unsaved {
+            return Ok(());
+        }
         self.ai.guide = None;
         self.ai.guide = guides::last_guide(&self.ai_guide_file())?;
         Ok(())
@@ -114,11 +130,114 @@ impl App {
         self.message = Some(err);
         self.dirty = true;
     }
+    fn ai_selected_pick(&self) -> Option<usize> {
+        self.ai.previous_explore.as_ref()?;
+        let entry = self.explore_selected()?;
+        self.ai
+            .guide
+            .as_ref()?
+            .games
+            .iter()
+            .position(|g| g.system == entry.system && g.row.kind == entry.row.kind)
+    }
+    fn ai_show_results(&mut self, at: usize) {
+        let Some(guide) = self.ai.guide.as_ref() else {
+            self.ai_fail("No prompt result is available.".into());
+            return;
+        };
+        let mut view = crate::explore::Catalogue::ranked_games(guide.games.iter().map(|game| {
+            let owner = self.all_systems.iter().find(|s| s.def.id == game.system);
+            let mut row = game.row.clone();
+            row.details.desc.clone_from(&game.note);
+            (
+                game.system.clone(),
+                owner.map_or_else(|| game.system.clone(), |s| s.name().to_owned()),
+                owner
+                    .map(|s| {
+                        display_category(
+                            s,
+                            self.settings.separate_handheld_category.unwrap_or(false),
+                        )
+                        .to_owned()
+                    })
+                    .unwrap_or_default(),
+                row,
+            )
+        }));
+        view.present_names_in_order(
+            self.game_name_display,
+            self.settings.use_mra_filenames.unwrap_or(false),
+            false,
+        );
+        if self.ai.previous_explore.is_none() {
+            let origin = ExploreOrigin {
+                browsing: self.browsing,
+                list: self.game_list.clone(),
+                filter: self.filter.clone(),
+                filters: self.game_filters.clone(),
+                last_played: self.last_played_open,
+                layout: self.layout,
+                position: self.position(),
+            };
+            let mut prior = std::mem::take(&mut self.explore);
+            self.explore.shared = prior.shared.clone();
+            self.explore.source_revisions = std::mem::take(&mut prior.source_revisions);
+            self.ai.previous_explore = Some(Box::new(prior));
+            self.explore.origin = Some(origin);
+        }
+        self.explore.logos = view
+            .entries
+            .iter()
+            .map(|e| (e.system.clone(), self.load_explore_logo(&e.system)))
+            .collect();
+        self.explore.catalogue = Some(crate::explore::Snapshot {
+            data: std::sync::Arc::new(view),
+            rebuilt: false,
+        });
+        self.explore.active = true;
+        self.explore.query = Default::default();
+        self.filter.clear();
+        self.last_played_open = false;
+        self.browsing = Browsing::Games;
+        self.ai.page = None;
+        self.screen = Screen::Browse;
+        self.resolve_view();
+        self.refresh_explore_favourites();
+        self.filter_explore(false);
+        self.game_list.select(
+            at + usize::from(
+                self.explore
+                    .up_level
+                    .as_ref()
+                    .is_some_and(|(i, _)| *i <= at),
+            ),
+        );
+        self.touch_selection();
+        self.dirty = true;
+    }
+    fn ai_leave_results(&mut self) -> bool {
+        let Some(mut prior) = self.ai.previous_explore.take() else {
+            return false;
+        };
+        let origin = self.explore.origin.take().expect("guide return position");
+        prior.source_revisions = std::mem::take(&mut self.explore.source_revisions);
+        self.explore = *prior;
+        self.browsing = origin.browsing;
+        self.game_list = origin.list;
+        self.filter = origin.filter;
+        self.game_filters = origin.filters;
+        self.last_played_open = origin.last_played;
+        self.layout = origin.layout;
+        self.resolve_view();
+        self.ai_menu(AiPage::Prompts);
+        self.touch_selection();
+        true
+    }
     fn ai_restore_story(&mut self, at: usize) {
         match guides::last_guide(&self.ai_guide_file()) {
             Ok(Some(guide)) if at < guide.games.len() => {
                 self.ai.guide = Some(guide);
-                self.ai_story(at);
+                self.ai_show_results(at);
             }
             Ok(_) => self.ai_fail("This guide is no longer available.".into()),
             Err(e) => self.ai_fail(e),
@@ -150,8 +269,8 @@ impl App {
             match guides::prompts(&self.ai_user_file()) {
                 Ok(p) => self.ai.custom = p,
                 Err(e) => {
+                    self.ai.custom.clear();
                     self.ai_fail(e);
-                    return;
                 }
             }
         }
@@ -168,23 +287,20 @@ impl App {
                 "Set API key".into(),
                 "Clear saved key".into(),
             ],
-            AiPage::Prompts => [
-                guides::LUCKY.to_string(),
-                "Last guide".into(),
-                format!(
-                    "Scope: {}",
-                    if self.ai.full {
-                        "Read whole catalogue"
-                    } else {
-                        "Search library"
-                    }
-                ),
-            ]
-            .into_iter()
-            .chain(guides::PROMPTS.iter().map(|p| s(p.0)))
-            .chain(self.ai.custom.iter().map(|p| p.0.clone()))
-            .chain([s("Manage custom prompts"), s("AI settings")])
-            .collect(),
+            AiPage::Prompts => [guides::LUCKY.to_string(), s("Last Prompt")]
+                .into_iter()
+                .chain(guides::PROMPTS.iter().map(|p| s(p.0)))
+                .chain(self.ai.custom.iter().map(|p| p.0.clone()))
+                .collect(),
+            AiPage::Options => vec![
+                s(if self.ai.full {
+                    "Read whole catalogue (slower)"
+                } else {
+                    "Let AI suggest what to search"
+                }),
+                s("Manage custom prompts"),
+                s("AI settings"),
+            ],
             AiPage::Manage => std::iter::once(s("New prompt"))
                 .chain(self.ai.custom.iter().map(|p| p.0.clone()))
                 .collect(),
@@ -194,12 +310,6 @@ impl App {
             AiPage::ClearKey => vec![s("Keep key"), s("Clear key")],
             AiPage::Working => vec![self.ai.progress.clone(), s("Cancel")],
             AiPage::Confirm => vec![s("Back"), s("Read the whole catalogue")],
-            AiPage::Guide => self
-                .ai
-                .guide
-                .as_ref()
-                .map(|g| g.games.iter().map(|p| p.row.name.clone()).collect())
-                .unwrap_or_default(),
             AiPage::Story => vec![],
         };
         self.menu_list = ListState::new(self.menu.len(), self.geometry.visible);
@@ -208,28 +318,35 @@ impl App {
     }
     fn ai_chrome(&self) -> (String, String) {
         match self.ai.page {
+            Some(AiPage::Prompts) => (guides::NAME.into(), "A Select   X Options   B Back".into()),
+            Some(AiPage::Options) => (
+                "Explore with AI / Options".into(),
+                "A Select   B Back".into(),
+            ),
             Some(AiPage::Setup) => ("Explore with AI / Setup".into(), "A Change   B Back".into()),
             Some(AiPage::SaveKey) => (
-                "Save API key?".into(),
+                format!(
+                    "Save {} key?",
+                    self.ai.key_provider.unwrap_or(self.ai_provider()).label()
+                ),
                 "Anyone with card access can read it.".into(),
             ),
             Some(AiPage::ClearKey) => (
-                "Clear this provider’s key?".into(),
+                format!(
+                    "Clear {} key?",
+                    self.ai.key_provider.unwrap_or(self.ai_provider()).label()
+                ),
                 "A Select   B Back".into(),
             ),
             Some(AiPage::Confirm) => ("Whole catalogue?".into(), self.ai_estimate()),
             Some(AiPage::Working) => (self.ai_provider().label().into(), "B Cancel".into()),
-            Some(AiPage::Guide | AiPage::Story) => (
+            Some(AiPage::Story) => (
                 self.ai
                     .guide
                     .as_ref()
                     .map(|g| g.heading.clone())
                     .unwrap_or_default(),
-                if self.ai.page == Some(AiPage::Story) {
-                    "A Play   ←→ Next   B Back".into()
-                } else {
-                    "A Read   B Guides".into()
-                },
+                "A Play   ←→ Next   B Back".into(),
             ),
             Some(AiPage::Manage | AiPage::Edit | AiPage::Delete) => {
                 ("Custom prompts".into(), "A Select   B Back".into())
@@ -305,7 +422,7 @@ impl App {
         if self.ai.job.is_some() || self.ai.ready.is_some() {
             return Err("A guide is already in progress.".into());
         }
-        if web && matches!(self.ai.page, Some(AiPage::Guide | AiPage::Story)) {
+        if web && (self.ai.previous_explore.is_some() || self.ai.page == Some(AiPage::Story)) {
             return Err("Close the guide being read on MiSTer before starting another.".into());
         }
         let provider = self.ai_provider();
@@ -332,12 +449,19 @@ impl App {
             seed: next_random(&mut self.seed),
             whole: self.ai.full,
         };
+        let generation = self
+            .ai
+            .generation
+            .checked_add(1)
+            .ok_or("Guide identifiers exhausted. Reopen Degauss.")?;
         self.ai.job = Some(guides::Job::start(
             self.indexed_library_request(false),
+            self.explore.shared.clone(),
             brief,
             provider,
             key,
         )?);
+        self.ai.generation = generation;
         self.ai.web_only = web;
         self.ai.error = history_error;
         if let Some(e) = &self.ai.error {
@@ -350,6 +474,9 @@ impl App {
         Ok(())
     }
     fn ai_confirm(&mut self) -> std::result::Result<(), String> {
+        if self.kiosk_locked || !self.settings.ai_enabled.unwrap_or(false) {
+            return Err("Explore with AI is off or locked.".into());
+        }
         let provider = self.ai_provider();
         let key = guides::key(self.ai_dir(), provider)?;
         if key.is_empty() {
@@ -417,26 +544,32 @@ impl App {
                 }
                 guides::Event::Done(g) => {
                     self.ai.job = None;
-                    let result = serde_json::to_vec(&g)
-                        .map_err(|_| "Could not encode the guide.".to_string())
-                        .and_then(|b| {
-                            crate::scraper::atomic_write(&self.ai_guide_file(), &b, "last guide")
-                                .map_err(|e| e.detail)
-                        });
-                    if let Err(e) = result {
-                        self.ai.error = Some(e.clone());
-                        if !self.ai.web_only {
-                            self.ai_menu(AiPage::Prompts);
-                            self.ai_fail(e);
-                        }
-                        return;
-                    }
-                    self.ai.guide = Some(g);
-                    if !self.ai.web_only {
-                        self.ai_menu(AiPage::Guide);
-                    }
+                    self.ai_received(g);
                     return;
                 }
+            }
+        }
+    }
+    fn ai_received(&mut self, guide: guides::LocalGuide) {
+        let result = serde_json::to_vec(&guide)
+            .map_err(|_| "Could not encode the guide.".to_owned())
+            .and_then(|body| {
+                crate::scraper::atomic_write(&self.ai_guide_file(), &body, "last guide")
+                    .map_err(|e| e.detail)
+            });
+        self.ai.guide_unsaved = result.is_err();
+        self.ai.guide = Some(guide);
+        if result.is_ok() {
+            self.ai.error = None;
+        }
+        if !self.ai.web_only {
+            self.ai_show_results(0);
+        }
+        if let Err(e) = result {
+            let error = format!("Guide available until Degauss closes, but not saved: {e}");
+            self.ai.error = Some(error.clone());
+            if !self.ai.web_only {
+                self.ai_fail(error);
             }
         }
     }
@@ -452,6 +585,9 @@ impl App {
             .copied();
         if action == Action::Quit || (action == Action::Accept && k == Some(NameKey::Cancel)) {
             self.name_keyboard_draft.clear();
+            if self.name_keyboard_purpose == NamePurpose::AiKey {
+                self.ai.key_provider = None;
+            }
             self.ai_menu(if self.name_keyboard_purpose == NamePurpose::AiKey {
                 AiPage::Setup
             } else {
@@ -511,8 +647,11 @@ impl App {
             match action {
                 Action::Accept => return Some(self.ai_launch(self.ai.selected)),
                 Action::Quit | Action::Context | Action::Menu => {
-                    self.ai_menu(AiPage::Guide);
-                    self.menu_list.select(self.ai.selected);
+                    self.ai.page = None;
+                    self.screen = Screen::Browse;
+                    self.apply_geometry();
+                    self.touch_selection();
+                    self.dirty = true;
                 }
                 Action::Slower | Action::Faster => {
                     let count = self.ai.guide.as_ref()?.games.len();
@@ -534,10 +673,12 @@ impl App {
                     self.ai.page = None;
                     self.open_options_page(OptionsPage::Library);
                 }
-                AiPage::Setup | AiPage::Manage | AiPage::Guide => self.ai_menu(AiPage::Prompts),
+                AiPage::Setup | AiPage::Manage => self.ai_menu(AiPage::Options),
+                AiPage::Options => self.ai_menu(AiPage::Prompts),
                 AiPage::Edit | AiPage::Delete => self.ai_menu(AiPage::Manage),
                 AiPage::SaveKey | AiPage::ClearKey => {
                     self.ai.pending_key.clear();
+                    self.ai.key_provider = None;
                     self.ai_menu(AiPage::Setup);
                 }
                 _ => {
@@ -551,6 +692,7 @@ impl App {
             return Some(None);
         }
         match action {
+            Action::Context if page == AiPage::Prompts => self.ai_menu(AiPage::Options),
             Action::Up => {
                 self.menu_list.move_items(-1);
             }
@@ -577,6 +719,9 @@ impl App {
         Some(None)
     }
     fn ai_choose(&mut self, page: AiPage, at: usize) -> std::result::Result<(), String> {
+        if page == AiPage::Setup && at <= 1 {
+            self.ai_setup_idle()?;
+        }
         match page {
             AiPage::Setup => match at {
                 0 => {
@@ -607,35 +752,36 @@ impl App {
                     self.ai_menu(page);
                 }
                 2 => self.open_name_keyboard(NamePurpose::AiKey, String::new()),
-                _ => self.ai_menu(AiPage::ClearKey),
+                _ => {
+                    self.ai.key_provider = Some(self.ai_provider());
+                    self.ai_menu(AiPage::ClearKey);
+                }
             },
             AiPage::Prompts => {
-                let base = 3 + guides::PROMPTS.len();
+                let base = 2 + guides::PROMPTS.len();
                 if at == 0 {
-                    self.ai_start(
-                        "Surprise me with an original story connecting games on this machine."
-                            .into(),
-                        false,
-                    )?;
+                    self.ai_start(guides::LUCKY_PROMPT.into(), false)?;
                 } else if at == 1 {
                     if self.ai.job.is_some() || self.ai.ready.is_some() {
                         return Err("A new guide is in progress.".into());
                     }
                     self.ai_read_last()?;
                     if self.ai.guide.is_some() {
-                        self.ai_menu(AiPage::Guide);
+                        self.ai_show_results(0);
                     } else {
-                        return Err("No guide has been made yet.".into());
+                        return Err("No saved prompt result yet.".into());
                     }
-                } else if at == 2 {
+                } else if at < base {
+                    self.ai_start(guides::PROMPTS[at - 2].1.into(), false)?;
+                } else if let Some((_, prompt)) = self.ai.custom.get(at - base) {
+                    self.ai_start(prompt.clone(), false)?;
+                }
+            }
+            AiPage::Options => {
+                if at == 0 {
                     self.ai.full = !self.ai.full;
                     self.ai_menu(page);
-                    self.menu_list.select(2);
-                } else if at < base {
-                    self.ai_start(guides::PROMPTS[at - 3].1.into(), false)?;
-                } else if at < base + self.ai.custom.len() {
-                    self.ai_start(self.ai.custom[at - base].1.clone(), false)?;
-                } else if at == base + self.ai.custom.len() {
+                } else if at == 1 {
                     self.ai_menu(AiPage::Manage);
                 } else {
                     self.ai.from_settings = false;
@@ -674,19 +820,29 @@ impl App {
             }
             AiPage::SaveKey => {
                 let key = std::mem::take(&mut self.ai.pending_key);
+                let provider = self.ai.key_provider.take();
                 self.ai_menu(AiPage::Setup);
                 if at == 1 {
                     if key.is_empty() {
                         return Err("Enter an API key first.".into());
                     }
-                    guides::save_key(self.ai_dir(), self.ai_provider(), &key)?;
+                    guides::save_key(
+                        self.ai_dir(),
+                        provider.ok_or("Choose a provider and re-enter its key.")?,
+                        &key,
+                    )?;
                 }
             }
             AiPage::ClearKey => {
-                if at == 1 {
-                    guides::save_key(self.ai_dir(), self.ai_provider(), "")?;
-                }
+                let provider = self.ai.key_provider.take();
                 self.ai_menu(AiPage::Setup);
+                if at == 1 {
+                    guides::save_key(
+                        self.ai_dir(),
+                        provider.ok_or("Choose the provider again.")?,
+                        "",
+                    )?;
+                }
             }
             AiPage::Confirm => {
                 if at == 1 {
@@ -700,8 +856,13 @@ impl App {
                     self.ai_cancel();
                 }
             }
-            AiPage::Guide => self.ai_story(at),
             AiPage::Story => {}
+        }
+        Ok(())
+    }
+    fn ai_setup_idle(&self) -> std::result::Result<(), String> {
+        if self.ai.job.is_some() || self.ai.ready.is_some() {
+            return Err("A guide is in progress.".into());
         }
         Ok(())
     }

@@ -37,7 +37,7 @@
         {"type":"object","required":["action","revision","provider","key","accept_card_storage"],"additionalProperties":false,"properties":{"action":{"const":"ai-key"},"revision":{"type":"string"},"provider":{"enum":["OpenAi","Claude"]},"key":{"type":"string","writeOnly":true,"maxLength":2048},"accept_card_storage":{"type":"boolean"}}},
         {"type":"object","required":["action","name"],"additionalProperties":false,"properties":{"action":{"const":"ai-prompt"},"name":{"type":"string"},"previous":{"type":["string","null"]},"text":{"type":["string","null"]}}},
         {"type":"object","required":["action","question"],"additionalProperties":false,"properties":{"action":{"const":"ai-generate"},"question":{"type":"string","minLength":1,"maxLength":2000},"whole":{"type":"boolean","default":false}}},
-        {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"ai-confirm"}}},
+        {"type":"object","required":["action","estimate_id"],"additionalProperties":false,"properties":{"action":{"const":"ai-confirm"},"estimate_id":{"type":"string"}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"ai-cancel"}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-status"}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-check"}}},

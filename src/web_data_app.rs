@@ -624,9 +624,7 @@ impl App {
         self.invalidate_saver_candidates();
         self.saver_pool.clear();
         self.saver_queue.clear();
-        if let Some(catalogue) = &mut self.explore.catalogue {
-            catalogue.signatures.clear();
-        }
+        // The selected pack group was invalidated above, for all three catalogue readers.
         if let Some(open) = self
             .open_system
             .clone()

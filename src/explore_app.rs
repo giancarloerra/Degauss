@@ -3,7 +3,10 @@
 #[derive(Default)]
 struct ExploreBrowser {
     active: bool,
-    catalogue: Option<crate::explore::Catalogue>,
+    catalogue: Option<crate::explore::Snapshot>,
+    shared: crate::explore::SharedCatalogue,
+    source_revisions: std::collections::BTreeMap<String,u64>,
+    favorite_rows: std::collections::HashMap<usize,crate::explore::Entry>,
     job: Option<crate::explore::Job>,
     query: crate::explore::Query,
     matches: Vec<usize>,
@@ -115,7 +118,7 @@ impl App {
         }
         let index = index - usize::from(up.is_some_and(|up| up < index));
         let at = *self.explore.matches.get(index)?;
-        self.explore.catalogue.as_ref()?.entries.get(at)
+        self.explore.favorite_rows.get(&at).or_else(|| self.explore.catalogue.as_ref()?.entries.get(at))
     }
 
     fn explore_logo(&self, id: &str) -> Option<PathBuf> {
@@ -243,6 +246,7 @@ impl App {
                 )
                 .map(PathBuf::from),
                 error: self.source_problem(&system.def.id).map(str::to_string),
+                revision: self.explore.source_revisions.get(&system.def.id).copied().unwrap_or(0),
             })
             .collect();
         crate::explore::Request {
@@ -263,20 +267,21 @@ impl App {
     }
 
     fn start_explore(&mut self) {
-        if self.explore.job.is_some() {
+        if self.explore.job.is_some() || self.ai.previous_explore.is_some() {
             return;
         }
-        let mut request = self.indexed_library_request(false);
+        let request = self.indexed_library_request(false);
         self.explore.restore_selection = Some((
             self.explore_selected().map(crate::explore::Entry::key),
             self.game_list.selected(),
         ));
-        request.previous = self.explore.catalogue.take();
+        self.explore.catalogue = None;
+        self.explore.favorite_rows.clear();
         self.explore.matches.clear();
         self.explore.up_level = None;
         self.game_list = ListState::new(0, self.geometry.visible);
         self.apply_geometry();
-        match crate::explore::Job::start(request) {
+        match crate::explore::Job::start(request, self.explore.shared.clone()) {
             Ok(job) => {
                 self.explore.job = Some(job);
                 self.message = Some("Reading indexed library...".into());
@@ -325,11 +330,7 @@ impl App {
                 crate::explore::Event::Progress(name) => {
                     self.message = Some(format!("Reading indexed library\n{name}"))
                 }
-                crate::explore::Event::Ready(mut catalogue) => {
-                    for entry in &mut catalogue.entries {
-                        entry.row.favorite = row_target(&entry.row)
-                            .is_some_and(|target| self.favorites.holds(&target));
-                    }
+                crate::explore::Event::Ready(catalogue) => {
                     let summary = format!(
                         "{} games indexed for Explore; {} system/folder notices",
                         catalogue.entries.len(),
@@ -337,6 +338,7 @@ impl App {
                     );
                     crate::note(&summary);
                     self.explore.catalogue = Some(catalogue);
+                    self.refresh_explore_favourites();
                     self.explore.job = None;
                     self.message = None;
                     self.filter_explore(true);
@@ -416,6 +418,7 @@ impl App {
     }
 
     fn leave_explore(&mut self) {
+        if self.ai_leave_results() { return; }
         if self.explore_collection_edit().is_some() {
             self.explore.collection_edits.pop();
         }
@@ -492,17 +495,19 @@ impl App {
 
     fn explore_actions(&mut self) {
         let mut actions = vec![FILTER_GAMES.into(), SEARCH.into(), CLEAR_FILTERS.into()];
+        let guide = self.ai.previous_explore.is_some();
+        if guide && self.ai_selected_pick().is_some() {actions.insert(0,AI_PICK_INFO.into());}
         if self
             .explore_collection_edit()
             .is_some_and(|edit| edit.original_query != self.explore.query)
         {
             actions.push(UPDATE_COLLECTION.into());
         }
-        actions.extend([
+        if !guide {actions.extend([
             SAVE_COLLECTION.into(),
             OPEN_COLLECTION.into(),
             EXPLORE_COVERAGE.into(),
-        ]);
+        ]);}
         if !self.filter.is_empty() {
             actions.push(CLEAR_SEARCH.into());
         }
@@ -510,6 +515,7 @@ impl App {
             actions.push(GAME_INFORMATION.into());
         }
         actions.push(CHANGE_VIEW.into());
+        if guide && self.has_custom_view() {actions.push(USE_GLOBAL_VIEW.into());}
         actions.extend(self.custom_view_actions());
         if let Some(game) = self.selected_core_game() {
             if self.game_family_action(&game) {
@@ -532,7 +538,7 @@ impl App {
                 },
             );
         }
-        actions.extend(self.explore_pivots());
+        if !guide {actions.extend(self.explore_pivots());}
         self.context_actions = actions.clone();
         self.explore_menu(ExploreMenu::Actions, actions);
     }
@@ -661,6 +667,7 @@ impl App {
                 _ => {}
             },
             ExploreMenu::Actions => match choice.as_str() {
+                AI_PICK_INFO => { if let Some(index)=self.ai_selected_pick(){self.ai_story(index);} },
                 FILTER_GAMES => self.explore_fields(),
                 SAVE_COLLECTION => {
                     self.open_name_keyboard(NamePurpose::SaveCollection, String::new())
@@ -787,10 +794,15 @@ impl App {
     }
 
     fn refresh_explore_favourites(&mut self) {
-        if let Some(catalogue) = &mut self.explore.catalogue {
-            for entry in &mut catalogue.entries {
-                entry.row.favorite =
-                    row_target(&entry.row).is_some_and(|target| self.favorites.holds(&target));
+        self.explore.favorite_rows.clear();
+        if let Some(catalogue) = &self.explore.catalogue {
+            for (index,entry) in catalogue.entries.iter().enumerate() {
+                let favorite = row_target(&entry.row).is_some_and(|target| self.favorites.holds(&target));
+                if favorite != entry.row.favorite {
+                    let mut item = entry.clone();
+                    item.row.favorite = favorite;
+                    self.explore.favorite_rows.insert(index,item);
+                }
             }
         }
     }

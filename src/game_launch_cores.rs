@@ -124,19 +124,26 @@ pub fn effective_version<'a>(
 pub fn version_choices(
     settings: &Settings,
     system_id: &str,
-    launch_key: &str,
+    launch: &Launch,
     system: &crate::config::SystemConfig,
     root: &Path,
 ) -> (Vec<crate::launch_cores::Choice>, Option<String>) {
     use crate::launch_cores::Choice;
-    let saved = saved_version(settings, system_id, launch_key);
+    let launch_key = key(launch);
+    let saved = saved_version(settings, system_id, &launch_key);
     let version = saved.or_else(|| settings.core_choices.get(system_id).map(String::as_str));
     let family = settings
         .game_launch_cores
         .get(system_id)
-        .and_then(|m| m.get(launch_key))
+        .and_then(|m| m.get(&launch_key))
         .or_else(|| settings.launch_cores.get(system_id))
-        .map(String::as_str);
+        .map(String::as_str)
+        .or_else(|| match launch {
+            Launch::File(path) if crate::launch::msx1_extra_rule(system, path).is_some() => {
+                Some("unified-msx")
+            }
+            _ => None,
+        });
     let ra_first = settings.core_preference.unwrap_or_default()
         == crate::settings::CorePreference::RetroAchievementsFirst;
     let mut choices = vec![Choice {

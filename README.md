@@ -3384,10 +3384,15 @@ To paste a long key instead, open Degauss Web Access over **HTTPS**, then
 **Settings → Library → Explore with AI**. Anyone who can read the card can
 read a saved key. **Clear saved key** removes it from Degauss; revoke it in
 the provider’s console if needed. Requests use your provider's API balance.
+If Degauss reports that its key file is invalid, rename
+`/media/fat/Scripts/.config/degauss/ai-keys.toml` to a backup, then re-enter
+your keys. Degauss does not overwrite an unreadable key file.
 
-Turn **Show on Home** on, then open **Explore with AI**. Choose **I’m Feeling
-Lucky** for a surprise tour, or select a built-in topic. For your own questions,
-use **Manage custom prompts** on MiSTer or **New custom prompt** in Web Access.
+Turn **Show on Home** on, then open **Explore with AI** on MiSTer Home or
+directly below **Explore Games** in the web navigation. Choose **I’m Feeling
+Lucky** for varied picks, what you do in each game and why to try it, or select
+a built-in topic. For your own questions,
+press **X (Options) → Manage custom prompts** on MiSTer or choose **New custom prompt** in Web Access.
 Save a name and question, then select that name to run it. Both interfaces share
 the same saved prompts. You can also edit them in `degauss-user.toml`:
 
@@ -3397,10 +3402,14 @@ the same saved prompts. You can also edit them in `degauss-user.toml`:
 ```
 
 The provider gets your question and game titles grouped by system, not ROMs,
-storage paths or artwork. Normal guides search the indexed library and send
-a selection; **Read whole catalogue** asks for confirmation before sending
+storage paths or artwork. **Let AI suggest what to search** searches locally
+and sends matching titles. **Read whole catalogue (slower)** asks for confirmation before sending
 all indexed titles in batches. Artwork and launch targets come from your
-own MiSTer. **Last guide** reopens the result without another AI request.
+own MiSTer. **Last Prompt**, next to **I’m Feeling Lucky**, reopens the saved results
+without another AI request. Results use the normal game browser: change the
+AI-specific layout in **Actions → Change View**, or keep your global layout. **Why this
+game?** in Actions shows the recommendation. Web Access uses its usual **View as**
+selector independently of the MiSTer layout.
 
 ## Licence
 
