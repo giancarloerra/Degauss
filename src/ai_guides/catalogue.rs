@@ -494,6 +494,7 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
                 .push((i, title, link));
         }
     }
+    drop(targets);
     struct Copies {
         label: String,
         disk: String,

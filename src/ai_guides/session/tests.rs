@@ -5,6 +5,7 @@ struct Probe {
     seen: RefCell<Vec<(String, Value)>>,
     fail: RefCell<Option<Failure>>,
     file_missing: RefCell<bool>,
+    bad_title: std::cell::Cell<bool>,
 }
 impl Probe {
     fn new(p: Provider) -> Self {
@@ -13,6 +14,7 @@ impl Probe {
             seen: Default::default(),
             fail: Default::default(),
             file_missing: Default::default(),
+            bad_title: Default::default(),
         }
     }
     fn calls(&self, verb: &str) -> Vec<Value> {
@@ -52,7 +54,10 @@ impl Api for Probe {
                 if let Some(e) = self.fail.borrow_mut().take() {
                     return Err(e);
                 }
-                let games:Vec<_>=(0..16).map(|i|json!({"system":"Arcade","title":format!("Game {i}"),"note":"A reason"})).collect();
+                let mut games:Vec<_>=(0..16).map(|i|json!({"system":"Arcade","title":format!("Game {i}"),"note":"A reason"})).collect();
+                if self.bad_title.replace(false) {
+                    games[0]["title"] = json!("Not in the catalogue");
+                }
                 let text =
                     json!({"heading":"Picks","intro":"Installed picks","games":games}).to_string();
                 match self.p {
@@ -187,6 +192,23 @@ fn genuinely_missing_file_is_reuploaded_but_quota_failure_does_not_retry_or_samp
     assert_eq!(api.calls("answer").len(), 4);
     assert_eq!(api.calls("upload").len(), 2);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn rejected_answer_preserves_remote_turn_but_never_becomes_replay_history() {
+    for p in [Provider::OpenAi, Provider::Claude] {
+        let (api, path, export, brief) = fixture(p);
+        api.bad_title.set(true);
+        assert!(exchange(&api, &path, p, &export, &brief, |_| {}).is_err());
+        assert!(load(&path).unwrap().last.is_none());
+        exchange(&api, &path, p, &export, &brief, |_| {}).unwrap();
+        let a = api.calls("answer");
+        assert_eq!(api.calls("upload").len(), 1);
+        assert!(!a[1].to_string().contains("file-test"));
+        if p == Provider::Claude {
+            assert_eq!(a[1]["thread"]["previous_message_id"], "msg_1");
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 #[test]
 fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games() {

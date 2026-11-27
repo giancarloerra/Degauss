@@ -267,6 +267,24 @@ fn retire(api: &impl Api, p: Provider, s: &State) -> Remote<()> {
     }
     Ok(())
 }
+// Don't leave a new upload/conversation orphaned if its local reference cannot be saved.
+fn keep_created(api: &impl Api, path: &Path, s: &State, undo: GuideRequest<'_>) -> Remote<()> {
+    if let Err(error) = save(path, s) {
+        match api.call(undo) {
+            Ok(_) => (),
+            Err(e) if e.status == 404 => (),
+            Err(e) => {
+                return Err(format!(
+                    "{error} Also could not retire the new provider resource: {}",
+                    e.text
+                )
+                .into())
+            }
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
 fn exchange(
     api: &impl Api,
     path: &Path,
@@ -290,7 +308,7 @@ fn exchange(
         if s.file.is_empty() {
             progress("Uploading the catalogue");
             s.file = ref_id(&api.call(GuideRequest::Upload(&export.text))?)?;
-            save(path, &s)?;
+            keep_created(api, path, &s, GuideRequest::File(&s.file, true))?;
         }
         let attach = !s.attached;
         // A new thread doesn't inherit the old conversation. Restore the last recommendations
@@ -354,8 +372,9 @@ fn exchange(
             match p {
                 Provider::OpenAi => {
                     if s.conversation.is_none() {
-                        s.conversation = Some(ref_id(&api.call(GuideRequest::Create)?)?);
-                        save(path, &s)?;
+                        let created = ref_id(&api.call(GuideRequest::Create)?)?;
+                        s.conversation = Some(created.clone());
+                        keep_created(api, path, &s, GuideRequest::Conversation(&created, true))?;
                     }
                     body["conversation"] = json!(s.conversation);
                 }
@@ -373,22 +392,29 @@ fn exchange(
         })();
         match attempt {
             Ok(v) => {
-                let answer = read_answer(p, &v)?;
-                answer.validate(export)?;
+                // An accepted provider turn advances its reference even when the answer
+                // cannot be shown. Never attach the same catalogue twice to that conversation.
+                let id = ref_id(&v)?;
                 if p == Provider::Claude {
-                    s.conversation = Some(ref_id(&v)?);
+                    s.conversation = Some(id);
                 }
                 s.attached = true;
-                s.last = Some(Previous {
-                    question: brief.asked.question.clone(),
-                    picks: answer
-                        .games
-                        .iter()
-                        .map(|p| (p.system.clone(), p.title.clone()))
-                        .collect(),
+                let answer = read_answer(p, &v).and_then(|a| {
+                    a.validate(export)?;
+                    Ok(a)
                 });
+                if let Ok(a) = &answer {
+                    s.last = Some(Previous {
+                        question: brief.asked.question.clone(),
+                        picks: a
+                            .games
+                            .iter()
+                            .map(|g| (g.system.clone(), g.title.clone()))
+                            .collect(),
+                    });
+                }
                 save(path, &s)?;
-                return Ok(answer);
+                return answer.map_err(Failure::from);
             }
             Err(e) => {
                 // Recover only confirmed expiry/missing state. Never retry billing,
@@ -401,6 +427,7 @@ fn exchange(
                     s = State {
                         digest: export.digest.clone(),
                         last: s.last.take(),
+                        tokens: s.tokens,
                         ..State::default()
                     };
                     save(path, &s)?;
