@@ -273,7 +273,13 @@ impl Guide {
         }
         let mut seen = HashSet::new();
         for p in &self.games {
-            let id=export.lookup(&p.system,&p.title).ok_or("The answer contains a game outside the installed catalogue. No launch targets were accepted.")?;
+            let id = export.lookup(&p.system, &p.title).ok_or_else(|| {
+                format!(
+                    "No exact installed match for {}: {}. No launch targets were accepted.",
+                    public_title(&p.system),
+                    public_title(&p.title)
+                )
+            })?;
             if !seen.insert(id) || p.note.trim().is_empty() {
                 return Err("The answer contains a repeated game or a missing explanation.".into());
             }

@@ -205,7 +205,8 @@ fn rejected_answer_preserves_remote_turn_but_never_becomes_replay_history() {
     for p in [Provider::OpenAi, Provider::Claude] {
         let (api, path, export, brief) = fixture(p);
         api.bad_title.set(true);
-        assert!(exchange(&api, &path, p, &export, &brief, |_| {}).is_err());
+        let error = exchange(&api, &path, p, &export, &brief, |_| {}).unwrap_err();
+        assert!(error.text.contains("Arcade: Not in the catalogue"));
         assert!(load(&path).unwrap().last.is_none());
         exchange(&api, &path, p, &export, &brief, |_| {}).unwrap();
         let a = api.calls("answer");

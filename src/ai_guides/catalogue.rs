@@ -92,6 +92,8 @@ impl ExportCache {
         }
         let path = dir.join("ai-catalogue-v1.bin");
         let mut h = Sha256::new();
+        // Naming changes invalidate the export without forcing a library-index rebuild.
+        h.update(b"discovery-title-rules:2\0");
         for (s, sig) in &catalogue.signatures {
             h.update(s);
             h.update([0]);
@@ -452,10 +454,37 @@ fn technical_tag(s: &str) -> bool {
             })
     })
 }
-fn compact(name: &str) -> (String, Option<String>) {
+// A region and board revision in an MRA are technical metadata, not a named edition.
+fn mra_board_release(tag: &str) -> bool {
+    let Some((market, detail)) = tag.split_once(',') else {
+        return false;
+    };
+    if !matches!(
+        market.trim().to_ascii_lowercase().as_str(),
+        "world" | "japan" | "usa" | "us" | "europe" | "asia" | "korea"
+    ) {
+        return false;
+    }
+    let mut words = detail.split_whitespace();
+    let (Some(board), Some(marker), Some(revision), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return false;
+    };
+    board.bytes().all(|c| c.is_ascii_alphanumeric())
+        && board.bytes().any(|c| c.is_ascii_alphabetic())
+        && board.bytes().any(|c| c.is_ascii_digit())
+        && matches!(
+            marker.trim_end_matches('.').to_ascii_lowercase().as_str(),
+            "rev" | "revision" | "ver" | "version"
+        )
+        && technical_tag(&format!("rev {revision}"))
+}
+fn compact(name: &str, mra: bool) -> (String, Option<String>, bool) {
     let mut rest = name.trim();
     let mut kept = Vec::new();
     let mut year = None;
+    let mut timing_override = false;
     while let Some(close) = rest.chars().last() {
         let open = match close {
             ')' => '(',
@@ -469,7 +498,9 @@ fn compact(name: &str) -> (String, Option<String>) {
         }
         if let Some(y) = release_year(tag) {
             year = Some(y.to_owned());
-        } else if !technical_tag(tag) {
+        } else if mra && matches!(tag.trim().to_ascii_lowercase().as_str(), "240p" | "480i") {
+            timing_override = true;
+        } else if !(technical_tag(tag) || mra && mra_board_release(tag)) {
             kept.push(&rest[at..]);
         }
         rest = rest[..at].trim_end();
@@ -486,6 +517,7 @@ fn compact(name: &str) -> (String, Option<String>) {
             label
         },
         year,
+        timing_override,
     )
 }
 fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
@@ -538,6 +570,8 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
     }
     drop(targets);
     struct Copies {
+        mra: bool,
+        mra_priority: (bool, bool, bool),
         label: String,
         disk: String,
         year: Option<String>,
@@ -562,22 +596,51 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
             &indexed
         };
         // Discovery lists games, not dump revisions. Keep every local launch index below.
-        let (label, y) = compact(title);
-        let (disk, dy) = compact(filename);
+        let mra = matches!(&row.row.kind,Kind::Play(Launch::File(p)) if p.extension().is_some_and(|e|e.eq_ignore_ascii_case("mra")));
+        let alternative = mra
+            && matches!(&row.row.kind,Kind::Play(Launch::File(p)) if p.components().any(|c|c.as_os_str().eq_ignore_ascii_case("_alternatives")));
+        let (label, y, timing) = compact(title, mra);
+        let (disk, dy, file_timing) = compact(filename, mra);
         grouped
             .entry((public_title(system), label.to_lowercase()))
             .or_default()
             .push(Copies {
+                mra,
+                mra_priority: (timing || file_timing, mra && *alias, alternative),
                 label,
                 disk,
                 year: y.or(dy),
                 ids: entries.into_iter().map(|v| v.0).collect(),
             });
     }
+    // A bare alternate filename must not take the name of a different indexed game.
+    let mut arcade_names: HashMap<(String, String), Option<String>> = HashMap::new();
+    for ((system, owner), rows) in &grouped {
+        for name in rows
+            .iter()
+            .filter(|r| r.mra)
+            .flat_map(|r| [owner.clone(), r.disk.to_lowercase()])
+        {
+            arcade_names
+                .entry((system.clone(), name))
+                .and_modify(|seen| {
+                    if seen.as_ref() != Some(owner) {
+                        *seen = None;
+                    }
+                })
+                .or_insert_with(|| Some(owner.clone()));
+        }
+    }
     let mut result = Platforms::new();
     for ((system, _), mut rows) in grouped {
         rows.sort_by(|a, b| {
-            (&a.label, &a.disk, &a.year, &a.ids).cmp(&(&b.label, &b.disk, &b.year, &b.ids))
+            (a.mra_priority, &a.label, &a.disk, &a.year, &a.ids).cmp(&(
+                b.mra_priority,
+                &b.label,
+                &b.disk,
+                &b.year,
+                &b.ids,
+            ))
         });
         let different = rows
             .iter()
@@ -592,8 +655,29 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
             .len()
             > 1;
         let base = rows[0].label.clone();
+        // Several MRA filenames can share one real indexed game name. Keep that name
+        // on its normal launch, and use the other actual filenames as alternate titles.
+        // Different dated games with the same title still need their disambiguators.
+        let arcade_anchor = (different && !years && rows.iter().all(|r| r.mra)).then(|| {
+            rows.iter()
+                .find(|r| r.disk.eq_ignore_ascii_case(&base))
+                .unwrap_or(&rows[0])
+                .disk
+                .clone()
+        });
         for row in rows {
-            let mut label = if different && !row.disk.eq_ignore_ascii_case(&base) {
+            let mut label = if let Some(anchor) = &arcade_anchor {
+                if row.disk.eq_ignore_ascii_case(anchor) {
+                    base.clone()
+                } else if arcade_names
+                    .get(&(system.clone(), row.disk.to_lowercase()))
+                    .is_some_and(Option::is_none)
+                {
+                    format!("{base} ({})", row.disk)
+                } else {
+                    row.disk
+                }
+            } else if different && !row.disk.eq_ignore_ascii_case(&base) {
                 if row.disk.to_lowercase().contains(&base.to_lowercase()) {
                     row.disk
                 } else {

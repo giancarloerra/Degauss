@@ -148,17 +148,17 @@ fn identical_filenames_with_distinct_indexed_games_remain_selectable_without_lea
 #[test]
 fn compact_names_keep_edition_names_middle_parentheses_and_ambiguous_years() {
     assert_eq!(
-        compact("Adventure (T-Rex Edition) [T+Eng1.0]").0,
+        compact("Adventure (T-Rex Edition) [T+Eng1.0]", false).0,
         "Adventure (T-Rex Edition)"
     );
-    assert_eq!(compact("Adventure [T-Spa1.0_Wave]").0, "Adventure");
+    assert_eq!(compact("Adventure [T-Spa1.0_Wave]", false).0, "Adventure");
     assert_eq!(
-        compact("Street Fighter II (Champion Edition) (World) (Rev 1)").0,
+        compact("Street Fighter II (Champion Edition) (World) (Rev 1)", true).0,
         "Street Fighter II (Champion Edition)"
     );
-    assert_eq!(compact("A (USA) Story (Europe)").0, "A (USA) Story");
+    assert_eq!(compact("A (USA) Story (Europe)", false).0, "A (USA) Story");
     assert_eq!(
-        compact("Quest (1987) [T+Eng1.0]").1.as_deref(),
+        compact("Quest (1987) [T+Eng1.0]", false).1.as_deref(),
         Some("1987")
     );
     let root = testdir();
@@ -212,4 +212,134 @@ fn bracketed_game_names_are_titles_not_new_systems_in_the_wire_format() {
         [vec!["[Arcade]", "[Prototype]"], vec!["[NES]", "Game"]]
     );
     assert_eq!(e.lookup("Arcade", "[Prototype]"), Some(0));
+}
+#[test]
+fn mra_board_revisions_and_timing_overrides_share_the_normal_arcade_launch() {
+    let root = testdir();
+    let alt = root.join("_alternatives").join("_Road Rivals");
+    fs::create_dir_all(&alt).unwrap();
+    let inputs = [
+        (&alt, "Road Rivals (Japan, RD1 Ver. B) (480i)"),
+        (&alt, "Road Rivals (Japan, RD1 Ver. B)"),
+        (&root, "Road Rivals (World, RD2 Ver. A)"),
+        (&alt, "Road Rivals (World, RD2 Ver. A) (240p)"),
+        (&root, "Road Rivals (Special Edition)"),
+    ];
+    let mut rows = vec![];
+    for (d, label) in inputs {
+        let p = d.join(format!("{label}.mra"));
+        fs::write(&p, b"game").unwrap();
+        rows.push((
+            "Arcade".into(),
+            "Arcade".into(),
+            String::new(),
+            row(label, Kind::Play(Launch::File(p))),
+        ));
+    }
+    let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
+    let stop = AtomicBool::new(false);
+    // On upgrade the same library index must not reuse the previous naming rules.
+    let mut legacy = Sha256::new();
+    for e in &c.entries {
+        legacy.update(e.key());
+        legacy.update([0]);
+        legacy.update(e.guide_title());
+        legacy.update([0]);
+    }
+    let old = Saved {
+        revision: super::super::hex(&legacy.finalize()),
+        platforms: [(
+            "Arcade".into(),
+            [("Legacy board list".into(), vec![0])].into(),
+        )]
+        .into(),
+    };
+    fs::write(
+        root.join("ai-catalogue-v1.bin"),
+        postcard::to_stdvec(&old).unwrap(),
+    )
+    .unwrap();
+    let e = ExportCache::default().get(&c, &root, &stop, || {}).unwrap();
+    assert_eq!(e.count, 2);
+    assert_eq!(e.lookup("Arcade", "Road Rivals"), Some(2));
+    assert_eq!(e.platforms["Arcade"]["Road Rivals"].len(), 4);
+    assert!(e
+        .lookup("Arcade", "Road Rivals (Special Edition)")
+        .is_some());
+    assert_eq!(
+        compact("Road Rivals (World, Champion Edition)", true).0,
+        "Road Rivals (World, Champion Edition)"
+    );
+    assert_eq!(
+        compact("Road Rivals (World, RD2 Ver. A) (480i)", false).0,
+        "Road Rivals (World, RD2 Ver. A) (480i)"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn real_arcade_index_names_and_alternate_market_names_remain_verbatim_in_the_catalogue() {
+    let root = testdir();
+    let alt = root.join("_alternatives");
+    fs::create_dir(&alt).unwrap();
+    let data = [
+        ("Orbit Pilot", &alt, "Orbit Pilot (Other Maker)"),
+        ("Orbit Pilot", &root, "Orbit Pilot (Maker, Set 1)"),
+        ("Blue Street", &alt, "Blue Street (USA)"),
+        ("Blue Street", &root, "Rue Bleue (World)"),
+        ("Blue Street", &alt, "Calle Azul (Spain)"),
+    ];
+    let mut rows = vec![];
+    for (title, d, file) in data {
+        let p = d.join(format!("{file}.mra"));
+        fs::write(&p, b"game").unwrap();
+        rows.push((
+            "Arcade".into(),
+            "Arcade".into(),
+            String::new(),
+            row(title, Kind::Play(Launch::File(p))),
+        ));
+    }
+    let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
+    let e = ExportCache::default()
+        .get(&c, &root, &AtomicBool::new(false), || {})
+        .unwrap();
+    for (t, id) in [
+        ("Orbit Pilot", 1),
+        ("Orbit Pilot (Other Maker)", 0),
+        ("Blue Street", 2),
+        ("Rue Bleue", 3),
+        ("Calle Azul", 4),
+    ] {
+        assert!(e.text.lines().any(|line| line == t));
+        assert_eq!(e.lookup("Arcade", t), Some(id));
+    }
+    assert_eq!(e.count, 5);
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
+    let root = testdir();
+    let mut rows = vec![];
+    for title in ["Blue Moon", "Red Trail"] {
+        let d = root.join(title);
+        fs::create_dir(&d).unwrap();
+        for disk in [title, "Interlude"] {
+            let f = d.join(format!("{disk}.mra"));
+            fs::write(&f, b"game").unwrap();
+            rows.push((
+                "Arcade".into(),
+                "Arcade".into(),
+                String::new(),
+                row(title, Kind::Play(Launch::File(f))),
+            ));
+        }
+    }
+    let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
+    let e = ExportCache::default()
+        .get(&c, &root, &AtomicBool::new(false), || {})
+        .unwrap();
+    assert!(e.lookup("Arcade", "Interlude").is_none());
+    assert_eq!(e.lookup("Arcade", "Blue Moon (Interlude)"), Some(1));
+    assert_eq!(e.lookup("Arcade", "Red Trail (Interlude)"), Some(3));
+    fs::remove_dir_all(root).unwrap();
 }
