@@ -363,7 +363,49 @@ fn technical_tag(s: &str) -> bool {
     {
         return true;
     }
-    if s == "!" || s.starts_with("t+") || s.starts_with("t-") {
+    // GoodTools translation tags start with a language, e.g. [T+Eng1.0].
+    // A named edition such as (T-Rex Edition) is part of the title.
+    let translation = s
+        .strip_prefix("t+")
+        .or_else(|| s.strip_prefix("t-"))
+        .is_some_and(|t| {
+            let language = t
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .unwrap_or("");
+            matches!(
+                language,
+                "en" | "eng"
+                    | "english"
+                    | "spa"
+                    | "esp"
+                    | "fre"
+                    | "fra"
+                    | "ger"
+                    | "deu"
+                    | "por"
+                    | "ita"
+                    | "bra"
+                    | "chi"
+                    | "chs"
+                    | "cht"
+                    | "jpn"
+                    | "jap"
+                    | "rus"
+                    | "swe"
+                    | "pol"
+                    | "kor"
+                    | "gre"
+                    | "fin"
+                    | "thai"
+                    | "nor"
+                    | "dan"
+                    | "dut"
+                    | "lat"
+                    | "catalan"
+            )
+        });
+    if s == "!" || translation {
         return true;
     }
     if s.len() == 4

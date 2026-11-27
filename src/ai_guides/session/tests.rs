@@ -7,6 +7,7 @@ struct Probe {
     file_missing: RefCell<bool>,
     file_info: RefCell<Value>,
     stop_reason: std::cell::Cell<Option<&'static str>>,
+    count: std::cell::Cell<u64>,
     bad_title: std::cell::Cell<bool>,
 }
 impl Probe {
@@ -18,6 +19,7 @@ impl Probe {
             file_missing: Default::default(),
             file_info: Default::default(),
             stop_reason: Default::default(),
+            count: std::cell::Cell::new(100),
             bad_title: Default::default(),
         }
     }
@@ -46,7 +48,7 @@ impl Api for Probe {
         Ok(match tag {
             "upload" => json!({"id":"file-test"}),
             "create" => json!({"id":"conv_test"}),
-            "count" => json!({"input_tokens":100}),
+            "count" => json!({"input_tokens":self.count.get()}),
             "file" if *self.file_missing.borrow() => {
                 return Err(Failure {
                     status: 404,
@@ -264,6 +266,56 @@ fn file_metadata_is_not_proof_that_expired_content_is_still_usable() {
     exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
     assert_eq!(api.calls("upload").len(), 2);
     assert_eq!(api.calls("count").len(), 1);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn a_shorter_question_can_fit_without_uploading_the_catalogue_again() {
+    for p in [Provider::OpenAi, Provider::Claude] {
+        let (api, path, exp, mut b) = fixture(p);
+        api.count.set(context_limit(p) + 5);
+        assert!(exchange(&api, &path, p, &exp, &b, |_| {})
+            .unwrap_err()
+            .text
+            .contains("do not fit"));
+        assert!(api.calls("answer").is_empty());
+        assert!(load(&path).unwrap().tokens.is_none());
+        b.asked.question = "Picks?".into();
+        api.count.set(context_limit(p) - 500);
+        exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+        assert_eq!(api.calls("upload").len(), 1);
+        assert_eq!(api.calls("count").len(), 2);
+        assert_eq!(latest_question(&api.calls("answer")[0], p), "Picks?");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+#[test]
+fn claude_does_not_continue_a_refused_turn_or_silently_retry_without_a_thread() {
+    let p = Provider::Claude;
+    let (api, path, exp, mut b) = fixture(p);
+    exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+    b.asked.question = "Declined question".into();
+    api.stop_reason.set(Some("refusal"));
+    assert!(exchange(&api, &path, p, &exp, &b, |_| {})
+        .unwrap_err()
+        .text
+        .contains("declined"));
+    assert_eq!(api.calls("answer").len(), 2);
+    b.asked.question = "New question".into();
+    *api.fail.borrow_mut() = Some(Failure {
+        status: 400,
+        code: "thread_unsupported_request".into(),
+        text: "provider-held conversations unavailable".into(),
+    });
+    assert!(exchange(&api, &path, p, &exp, &b, |_| {})
+        .unwrap_err()
+        .text
+        .contains("unavailable"));
+    let calls = api.calls("answer");
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2]["thread"]["type"], "create");
+    assert!(!calls[2].to_string().contains("Declined question"));
+    assert_eq!(latest_question(&calls[2], p), "New question");
+    assert!(api.calls("file").is_empty());
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 #[test]

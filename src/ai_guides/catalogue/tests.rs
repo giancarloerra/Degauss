@@ -148,6 +148,11 @@ fn identical_filenames_with_distinct_indexed_games_remain_selectable_without_lea
 #[test]
 fn compact_names_keep_edition_names_middle_parentheses_and_ambiguous_years() {
     assert_eq!(
+        compact("Adventure (T-Rex Edition) [T+Eng1.0]").0,
+        "Adventure (T-Rex Edition)"
+    );
+    assert_eq!(compact("Adventure [T-Spa1.0_Wave]").0, "Adventure");
+    assert_eq!(
         compact("Street Fighter II (Champion Edition) (World) (Rev 1)").0,
         "Street Fighter II (Champion Edition)"
     );
@@ -187,4 +192,24 @@ fn compact_names_keep_edition_names_middle_parentheses_and_ambiguous_years() {
         c.entries.len()
     );
     fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn bracketed_game_names_are_titles_not_new_systems_in_the_wire_format() {
+    let platforms: Platforms = [
+        ("Arcade".into(), [("[Prototype]".into(), vec![0])].into()),
+        ("NES".into(), [("Game".into(), vec![1])].into()),
+    ]
+    .into();
+    let e = Export::new(platforms).unwrap();
+    let blocks: Vec<_> = e
+        .text
+        .trim_end()
+        .split("\n\n")
+        .map(|s| s.lines().collect::<Vec<_>>())
+        .collect();
+    assert_eq!(
+        blocks,
+        [vec!["[Arcade]", "[Prototype]"], vec!["[NES]", "Game"]]
+    );
+    assert_eq!(e.lookup("Arcade", "[Prototype]"), Some(0));
 }

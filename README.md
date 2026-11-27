@@ -3420,7 +3420,7 @@ Native Degauss and Web Access share the selected provider’s conversation. Subs
 questions reuse it without uploading the unchanged file. When a Claude thread expires,
 Degauss starts a new one using the same file; if the file itself has expired it uploads the catalogue again.
 Reusing an upload does not make subsequent questions free: the provider still counts input context.
-Claude also needs the catalogue text once for its initial token count. Later questions do not resend it.
+Claude also needs the catalogue text for its initial token count. After a count that fits, later questions do not resend it. If the first request is too large, a shorter question can be counted against the same uploaded file. If your Claude organization disables provider-held conversations, Degauss reports that instead of switching to stateless requests.
 
 Selecting a prompt sends its saved text unchanged, even if you select it twice. Only
 **Ask again** (beside **Back to prompts** on the web, or in **X Actions** on MiSTer results)

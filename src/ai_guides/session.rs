@@ -107,7 +107,10 @@ impl Api for Client<'_> {
             "context_length_exceeded"
         } else if matches!(
             code,
-            "thread_not_found" | "thread_already_continued" | "conversation_not_found"
+            "thread_not_found"
+                | "thread_already_continued"
+                | "thread_unsupported_request"
+                | "conversation_not_found"
         ) {
             code
         } else if matches!(code, "file_not_found" | "file_expired")
@@ -132,6 +135,12 @@ impl Api for Client<'_> {
             }
             ("token_rate_limit", _) => "this request exceeds the account’s token rate limit",
             ("insufficient_quota", _) => "account quota or credit exhausted",
+            ("thread_unsupported_request", _) => match e["details"]["unsupported"].as_str() {
+                Some("hipaa" | "inference_hooks") => {
+                    "this organization setting does not permit provider-held conversations"
+                }
+                _ => "provider-held conversations are unavailable for this request",
+            },
             (_, 401) => "API key rejected",
             (_, 402) => "account credit needed",
             (_, 403) => "access denied",
@@ -356,7 +365,7 @@ fn exchange(
             body["system"] = json!(EDITOR);
         }
         let attempt = (|| -> Remote<Value> {
-            if s.tokens.is_none() {
+            if s.tokens.is_none_or(|n| n >= context_limit(p)) {
                 progress("Checking catalogue size");
                 let mut count_body = body.clone();
                 if p == Provider::Claude {
@@ -377,12 +386,11 @@ fn exchange(
                     .ok_or_else(|| {
                         Failure::from("The provider returned no input token count.".to_string())
                     })?;
+                if n >= context_limit(p) {
+                    return Err(format!("{} counts {n} input tokens for this catalogue and question; they do not fit its {}-token window. No sample was substituted.",p.label(),context_limit(p)).into());
+                }
                 s.tokens = Some(n);
                 save(path, &s)?;
-            }
-            let n = s.tokens.unwrap();
-            if n >= context_limit(p) {
-                return Err(format!("{} counts {n} input tokens; the whole catalogue does not fit its {}-token window. No sample was substituted.",p.label(),context_limit(p)).into());
             }
             match p {
                 Provider::OpenAi => {
@@ -412,13 +420,18 @@ fn exchange(
                 // An accepted provider turn advances its reference even when the answer
                 // cannot be shown. Never attach the same catalogue twice to that conversation.
                 let id = ref_id(&v)?;
-                if p == Provider::Claude && v["stop_reason"] == "model_context_window_exceeded" {
-                    s.conversation = None;
-                    s.attached = false;
-                    save(path, &s)?;
-                    return Err("Claude reached its context limit before finishing. No partial answer was accepted. The next question will use a fresh conversation with the same catalogue.".to_owned().into());
-                }
                 if p == Provider::Claude {
+                    let restart=match v["stop_reason"].as_str() {
+                        Some("model_context_window_exceeded") => Some("Claude reached its context limit before finishing. No partial answer was accepted."),
+                        Some("refusal") => Some("Claude declined this question."),
+                        _ => None,
+                    };
+                    if let Some(reason) = restart {
+                        s.conversation = None;
+                        s.attached = false;
+                        save(path, &s)?;
+                        return Err(format!("{reason} The next question will use a fresh conversation with the same catalogue.").into());
+                    }
                     s.conversation = Some(id);
                 }
                 s.attached = true;
@@ -443,7 +456,8 @@ fn exchange(
                 // Recover only confirmed expiry/missing state. Never retry billing,
                 // rate limits, a refused answer or an indeterminate network failure.
                 if !renewed_file
-                    && (e.code == "file_not_found" || (attach && matches!(e.status, 400 | 404)))
+                    && (e.code == "file_not_found"
+                        || (attach && e.code.is_empty() && matches!(e.status, 400 | 404)))
                     && !file_exists(api, &s.file)?
                 {
                     retire(api, p, &s)?;
