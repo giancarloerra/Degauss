@@ -550,7 +550,7 @@ impl OptionId {
             OptionId::ShowUnstable => "Show the Unstable category for nightly core builds.",
             OptionId::ShowScripts => "Show Scripts on Home. Run installed scripts and return to Degauss when they finish.",
             OptionId::ShowExplore => "Show Explore Games on Home. Search across indexed systems without scanning game folders.",
-            OptionId::AiGuides => "Set up optional game guides using your own OpenAI or Claude API key.",
+            OptionId::AiGuides => "Ask about your installed games using your own OpenAI or Claude API key.",
             OptionId::CatalogueUpdate => "Check for newer compatible system definitions. This does not update cores or change a custom catalogue.",
             OptionId::CorePreference => "Choose the preferred core when standard and RetroAchievements versions are both installed.",
             OptionId::AutomaticDataSource => {

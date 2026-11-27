@@ -686,11 +686,20 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             row: picked,
         }],
         recent: vec![],
+        asked: None,
     };
     std::fs::create_dir_all(&app.cache_dir).unwrap();
     std::fs::write(app.ai_guide_file(), serde_json::to_vec(&local).unwrap()).unwrap();
     // The cached guide is durable, not a second copy of the library's visibility settings.
     let visible = app.web_ai_guides().unwrap();
+    assert!(
+        visible["guide"]["ask_again_id"].is_null(),
+        "an older saved answer can be read but its question cannot be reconstructed"
+    );
+    assert!(app
+        .ai_ask_again(Some("old"), true)
+        .unwrap_err()
+        .contains("wasn’t saved"));
     let handle = visible["guide"]["games"][0]["id"]
         .as_str()
         .unwrap()
@@ -756,6 +765,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     );
     app.handle(Action::Context);
     assert!(app.menu.iter().any(|s| s == CHANGE_VIEW));
+    assert!(!app.menu.iter().any(|s| s == AI_ASK_AGAIN));
     let why = app.menu.iter().position(|s| s == AI_PICK_INFO).unwrap();
     app.menu_list.select(why);
     app.handle(Action::Accept);
@@ -793,14 +803,71 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     );
     app.handle(Action::Quit);
     assert!(app.ai.page == Some(AiPage::Prompts));
+    // The previous result can outlive a browser tab or a prompt edit. Repeat the
+    // displayed question, not a new prompt with the same name or another tab's result.
+    let mut repeatable = local.clone();
+    repeatable.asked = Some(guides::Asked {
+        id: "displayed-result".into(),
+        question: "Which games use unusual controls?".into(),
+        whole: true,
+    });
+    std::fs::write(
+        app.ai_guide_file(),
+        serde_json::to_vec(&repeatable).unwrap(),
+    )
+    .unwrap();
+    app.ai_read_last().unwrap();
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["ask_again_id"],
+        "displayed-result"
+    );
+    assert!(app
+        .web_command(WebCommand::AiAskAgain {
+            answer_id: "stale".into()
+        })
+        .is_err());
+    assert!(app.ai.job.is_none());
+    app.ai.full = false;
+    app.ai_show_results(0);
+    app.handle(Action::Context);
+    let again = app.menu.iter().position(|s| s == AI_ASK_AGAIN).unwrap();
+    app.menu_list.select(again);
+    app.handle(Action::Accept);
+    let until = Instant::now() + Duration::from_secs(10);
+    while app.ai.job.is_some() && Instant::now() < until {
+        app.ai_poll();
+        std::thread::yield_now();
+    }
+    let ready = app
+        .ai
+        .ready
+        .as_ref()
+        .expect("a whole-catalogue repeat stops before a paid call");
+    assert_eq!(
+        ready.brief.asked.question,
+        "Which games use unusual controls?"
+    );
+    assert!(ready.brief.asked.whole && !app.ai.full);
+    assert_eq!(ready.brief.previous.len(), 1);
+    assert!(
+        app.ai_estimate().ends_with("Confirm?") && !app.ai_estimate().contains("Indexed Coverage")
+    );
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(
+        app.ai_selected_pick(),
+        Some(0),
+        "Back from the repeat must restore the same answer"
+    );
+    app.handle(Action::Quit);
     std::fs::write(app.ai_guide_file(), b"{").unwrap();
     app.ai_open(AiPage::Prompts);
     assert!(app.ai.page == Some(AiPage::Prompts));
-    assert!(app.message.take().unwrap().contains("saved guide"));
+    assert!(app.message.take().unwrap().contains("saved answer"));
     assert!(app.web_ai_guides().unwrap()["error"]
         .as_str()
         .unwrap()
-        .contains("saved guide"));
+        .contains("saved answer"));
     app.ai.full = true;
     app.ai_start("Whole-library guide".into(), false).unwrap();
     // The preflight worker can queue confirmation, but Cancel must always win and
@@ -10389,6 +10456,31 @@ fn run_attract_mode_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(app.screen, Screen::Browse, "initial read is asynchronous");
     wait_for_attract_job(&mut app);
     assert_eq!(app.screen, Screen::Screensaver);
+    // A browser can send Start while the idle timer already has Attract Mode open.
+    app.web_command(WebCommand::Attract).unwrap();
+    wait_for_attract_job(&mut app);
+    assert_eq!(
+        app.saver_return,
+        Screen::Browse,
+        "a repeated Start must not replace the return screen with the screensaver"
+    );
+    app.web_command(WebCommand::Remote {
+        button: crate::web::api::RemoteButton::Back,
+    })
+    .unwrap();
+    assert_eq!(app.screen, Screen::Browse);
+    app.web_command(WebCommand::Attract).unwrap();
+    wait_for_attract_job(&mut app);
+    app.web_command(WebCommand::Attract).unwrap();
+    wait_for_attract_job(&mut app);
+    app.handle(Action::Quit);
+    assert_eq!(
+        app.screen,
+        Screen::Browse,
+        "physical Back must still exit after two web starts"
+    );
+    app.enter_screensaver();
+    wait_for_attract_job(&mut app);
     app.refresh();
     assert!(app.ui.get_saver_launchable());
     assert!(

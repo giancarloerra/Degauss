@@ -790,6 +790,30 @@ impl std::ops::Deref for Snapshot {
     }
 }
 impl SharedCatalogue {
+    /// Game Information can reuse a current Explore/AI row without opening the
+    /// entire system index again. The full description still comes from its source.
+    pub(crate) fn cached_game(
+        &self,
+        request: &Request,
+        source: &Source,
+        launch: &Launch,
+    ) -> Option<(Row, Option<crate::artwork_pack::Provider>)> {
+        let catalogue = Arc::clone(self.0.try_lock().ok()?.as_ref()?);
+        if catalogue.signatures.get(&source.id)? != &request.source_signature(source) {
+            return None;
+        }
+        let entry = catalogue.entries.iter().find(|e| {
+            e.system == source.id && matches!(&e.row.kind, Kind::Play(target) if target == launch)
+        })?;
+        let provider = if source.pack.is_some() {
+            Some(catalogue.providers.get(&source.id)?.clone())
+        } else {
+            None
+        };
+        let mut row = entry.row.clone();
+        row.name.clone_from(&entry.original_name);
+        Some((row, provider))
+    }
     /// Called on workers only. Concurrent first reads coalesce; waiting never
     /// blocks the native UI and remains cancellable when a browser disconnects.
     pub fn read(
@@ -1767,6 +1791,22 @@ mod tests {
         let shared = SharedCatalogue::default();
         let first = shared.read(request(), &cancel, |_| {}).unwrap().unwrap();
         assert!(first.rebuilt);
+        let entry = first.entries.iter().find(|e| e.system == "NES").unwrap();
+        let Kind::Play(launch) = &entry.row.kind else {
+            panic!("expected an indexed game")
+        };
+        let owner = initial.sources.iter().find(|s| s.id == "NES").unwrap();
+        let (row, provider) = shared
+            .cached_game(&initial, owner, launch)
+            .expect("a displayed game must not need a second copy of its whole system index");
+        assert_eq!(row.name, entry.original_name);
+        assert!(provider.is_none());
+        let mut newer = owner.clone();
+        newer.revision += 1;
+        assert!(
+            shared.cached_game(&initial, &newer, launch).is_none(),
+            "a changed index must read the authoritative game data"
+        );
         for _ in 0..3 {
             let next = shared
                 .clone()

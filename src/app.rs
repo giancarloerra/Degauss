@@ -6816,7 +6816,7 @@ impl App {
                     self.saver_offset = 0.0;
                 }
                 self.take_from_queue();
-                if kind == SaverLoadKind::Initial {
+                if kind == SaverLoadKind::Initial && self.screen != Screen::Screensaver {
                     self.saver_return = self.screen;
                     self.screen = Screen::Screensaver;
                     self.apply_geometry();

@@ -338,11 +338,42 @@ test('Game click immediately opens real selected data, and a completed read neve
   const pending = context.gameDetails({ id: 'game', name: 'Actual game', image: '/art', details: { desc: 'Actual excerpt' } });
   assert.equal(context.shown.name, 'Actual game');
   assert.equal(context.shown.content.attrs['aria-busy'], 'true');
-  assert.equal(context.shown.content.children[1].children[2].children[0].label, 'Launch');
+  assert.equal(context.shown.content.children[1].children.at(-1).children[0].label, 'Launch');
+  assert.doesNotMatch(JSON.stringify(context.shown.content),/Reading full game information|No game information/);
   context.$('editor').open = false;
   complete({ name: 'Full game', details: { desc: 'Full text' }, revision: 'new' }); await pending;
   assert.equal(context.$('editor').open, false);
   assert.equal(context.shown.content.attrs['aria-busy'], undefined);
+});
+
+test('a game without preview metadata shows the empty message only after the completed read', async () => {
+  const ctx=navigationContext(), editor=ctx.$('editor'),body=ctx.$('editor-body'); let finish, shown=[];
+  ctx.el=(tag,attrs,...children)=>({tag,children,removeAttribute(){}});
+  ctx.button=label=>({label});ctx.image=()=>null;ctx.notices=()=>null;
+  ctx.modal=(_, ...nodes)=>{shown=nodes;editor.open=true;};body.contains=node=>shown.includes(node);
+  ctx.operation=()=>new Promise(resolve=>{finish=resolve;});
+  vm.runInContext(section('function detailText(', '\nfunction renderTiles('),ctx);
+  vm.runInContext(section('async function gameDetails(', '\nasync function gameActions('),ctx);
+  const loading=ctx.gameDetails({id:'x',name:'Selected',guideNote:'Why try this'});
+  assert.doesNotMatch(JSON.stringify(shown),/No game information|Reading library|Reading full game/);
+  assert.match(JSON.stringify(shown),/Why try this/);
+  finish({name:'Selected',details:{desc:''},favorite:false});await loading;
+  assert.match(JSON.stringify(shown),/No game information in the selected data source/);
+});
+
+test('game information gets one cancellable status only if the first job poll is still running', async () => {
+  for (const slow of [false,true]) {
+    const labels=[],responses=slow?[{state:'running',message:'Reading game information',cancellable:true}]:[];
+    responses.push({state:'complete',result:{name:'Game'}});
+    const ctx=vm.createContext({state:{jobs:new Map(),jobSignals:new Map()},button:()=>({}),
+      el:(tag,attrs,text)=>({tag,textContent:text,append(){},remove(){}}),
+      placeJobs:()=>labels.push('shown'),command:async()=>responses.shift(),pauseJob:async()=>{},
+      progressText:(s,verb)=>s||verb});
+    vm.runInContext(section('async function waitJob(', '\nfunction signedOut('),ctx);
+    assert.equal((await ctx.waitJob(1,'Reading game information',true)).name,'Game');
+    assert.equal(labels.length,slow?1:0);
+    assert.equal(ctx.state.jobs.size,0);
+  }
 });
 
 test('Explore similar uses the completed game detail, sends once on click only and opens standard guide results', async () => {
@@ -504,13 +535,16 @@ test('Home suppresses sidebar destinations, never same-named games or folders or
   const ctx=vm.createContext({$:()=>({querySelectorAll:()=>nav})});
   vm.runInContext(section('function homeNavLink(', '\nasync function openHomeItem('),ctx);
   const category=name=>({destination:{page:'category',category:name}});
-  assert.deepEqual(nav.map(l=>l.dataset.homeCategory),['Explore Games','Explore with AI','Last Played','Core Updates','Cores','Scripts']);
+  assert.deepEqual(nav.map(l=>l.dataset.homeCategory),['Explore Games','Explore with AI','Last Played','Core Updates','Cores','Scripts','Attract Mode']);
   for(const link of nav){
     assert.equal(ctx.webHomeVisible(category(link.dataset.homeCategory),null),false);
     assert.equal(ctx.webHomeVisible(category(link.dataset.homeCategory),'personal-folder'),true);
     assert.equal(ctx.webHomeVisible({name:link.dataset.homeCategory,destination:{page:'game'}},null),true);
   }
-  for(const name of ['Arcade','Console','Computer','Favorites','Attract Mode'])assert.equal(ctx.webHomeVisible(category(name),null),true);
+  for(const name of ['Arcade','Console','Computer','Favorites'])assert.equal(ctx.webHomeVisible(category(name),null),true);
+  assert.equal(ctx.homeNavLink(category('Attract Mode')).hash,'#remote');
+  assert.doesNotMatch(section('async function openHomeItem(', '\nasync function homePage('),/command\('attract'\)/,'opening a Home entry must not operate the physical display');
+  assert.match(source.slice(source.indexOf('function remotePage(')), /button\('Start Attract Mode', \(\) => command\('attract'\)\)/);
   assert.equal(ctx.webHomeVisible({destination:{page:'explore',collection:'fighting'}},null),true);
   assert.equal(ctx.webHomeVisible({...category('Arcade'),hidden:true},null),false);
   assert.ok(section('async function homePage(', '\nasync function ').includes('if (!editMode)'));
@@ -546,6 +580,20 @@ test('the approved catalogue estimate and the single server-owned Lucky brief ar
   await buttons.get('I’m Feeling Lucky')();
   assert.equal(calls[2][1].question,'The server’s exact brief');assert.equal(calls[2][1].whole,false);
   assert.equal(choices[0][1],'Let AI suggest what to search');assert.equal(choices[1][1],'Read whole catalogue (slower)');
+});
+
+test('Ask again belongs to the displayed answer, never runs on open, and is absent for a legacy result', async () => {
+  for(const id of [undefined,'this-answer']) {
+    const controls=new Map(), calls=[], headings=[];
+    const ctx=vm.createContext({state:{epoch:2},$:()=>({append(){}}), header:(title,...buttons)=>headings.push(buttons.filter(Boolean).map(b=>b.label)),
+      button:(label,run)=>{const b={label,run};controls.set(label,b);return b;},breadcrumbs(){}, el(){return {};},
+      renderBrowser:()=>({classList:{add(){}}}),gameDetails(){},gameActions(){},chooseView(){},go(){},
+      aiGuideAction:(_r,_e,n,args)=>calls.push([n,args.answer_id])});
+    vm.runInContext(section('async function aiGuidesPage(', '\nasync function aiGuideAction('),ctx);
+    await ctx.aiGuidesPage({results:true},2,{enabled:true,guide:{title:'Chosen games',intro:'Try these',games:[],ask_again_id:id}});
+    assert.equal(calls.length,0);assert.equal(controls.has('Ask again'),Boolean(id));
+    if(id){assert.deepEqual(headings.at(-1).slice(0,2),['Ask again','Back to prompts']);await controls.get('Ask again').run();assert.deepEqual(calls,[['ai-ask-again',id]]);}
+  }
 });
 
 test('custom prompt edits live in their own attached menu; Last Prompt sits beside Lucky and reopens without a provider request', async () => {

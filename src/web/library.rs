@@ -349,16 +349,22 @@ impl LibraryState {
                 {
                     return Err(error("This system's storage is unavailable."));
                 }
-                let cached = self.source(&snapshot.library, source)?;
-                let cache = cached
-                    .cache
-                    .as_ref()
-                    .ok_or_else(|| error("This system has no index. Rebuild its system list."))?;
-                let provider = cached.provider.clone();
-                let mut row=cache.folders.values().flat_map(|folder|&folder.rows).find(|row|matches!(&row.kind,Kind::Play(candidate) if candidate==&launch)).cloned().ok_or_else(||error("This game is no longer in the system index. Rebuild this system if it was moved."))?;
-                if let Some(provider) = &provider {
-                    provider.apply_prepared(std::slice::from_mut(&mut row));
-                }
+                let (mut row, provider) = if let Some(current) = snapshot
+                    .shared_catalogue
+                    .cached_game(&snapshot.library, source, &launch)
+                {
+                    current
+                } else {
+                    let cached = self.source(&snapshot.library, source)?;
+                    let cache = cached.cache.as_ref().ok_or_else(|| {
+                        error("This system has no index. Rebuild its system list.")
+                    })?;
+                    let mut row=cache.folders.values().flat_map(|folder|&folder.rows).find(|row|matches!(&row.kind,Kind::Play(candidate) if candidate==&launch)).cloned().ok_or_else(||error("This game is no longer in the system index. Rebuild this system if it was moved."))?;
+                    if let Some(provider) = &cached.provider {
+                        provider.apply_prepared(std::slice::from_mut(&mut row));
+                    }
+                    (row, cached.provider.clone())
+                };
                 let details_source = snapshot
                     .library
                     .sources

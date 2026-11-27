@@ -498,6 +498,7 @@ impl App {
     fn explore_actions(&mut self) {
         let mut actions = vec![FILTER_GAMES.into(), SEARCH.into(), CLEAR_FILTERS.into()];
         let guide = self.ai.previous_explore.is_some();
+        if guide && self.ai.guide.as_ref().is_some_and(|g|g.asked.is_some()) {actions.insert(0,AI_ASK_AGAIN.into());}
         if guide && self.ai_selected_pick().is_some() {actions.insert(0,AI_PICK_INFO.into());}
         if self
             .explore_collection_edit()
@@ -670,6 +671,10 @@ impl App {
             },
             ExploreMenu::Actions => match choice.as_str() {
                 AI_PICK_INFO => { if let Some(index)=self.ai_selected_pick(){self.ai_story(index);} },
+                AI_ASK_AGAIN => {
+                    self.ai.selected=self.ai_selected_pick().unwrap_or(0);
+                    if let Err(error)=self.ai_ask_again(None,false){self.ai_fail(error);}
+                }
                 FILTER_GAMES => self.explore_fields(),
                 SAVE_COLLECTION => {
                     self.open_name_keyboard(NamePurpose::SaveCollection, String::new())

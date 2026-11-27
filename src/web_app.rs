@@ -844,19 +844,19 @@ impl App {
                 json!({"saved":true})
             }
             WebCommand::AiGenerate{question,whole}=>{
-                if question.trim().is_empty()||question.chars().count()>guides::PROMPT_TEXT_LIMIT{return Err(web_error("Choose or enter a prompt of 1–2000 characters."));}
-                if self.ai.job.is_some()||self.ai.ready.is_some(){return Err(web_error("A guide is already in progress."));}
-                let previous=self.ai.full;self.ai.full=whole;let result=self.ai_start(question,true);self.ai.full=previous;
-                result.map_err(web_error)?;json!({"started":true})
+                self.ai_start_scoped(question,whole,true,vec![]).map_err(web_error)?;json!({"started":true})
+            }
+            WebCommand::AiAskAgain{answer_id}=>{
+                self.ai_ask_again(Some(&answer_id),true).map_err(web_error)?;json!({"started":true})
             }
             WebCommand::AiConfirm{estimate_id}=>{
-                if !self.ai.web_only{return Err(web_error("Confirm this guide on MiSTer."));}
-                if self.ai.ready.is_none() || estimate_id != self.ai.generation{return Err(web_error("This estimate has changed. Reopen the guide to see its current estimate."));}
+                if !self.ai.web_only{return Err(web_error("Confirm this request on MiSTer."));}
+                if self.ai.ready.is_none() || estimate_id != self.ai.generation{return Err(web_error("This estimate has changed. Reopen Explore with AI to see the current estimate."));}
                 self.ai_confirm().map_err(web_error)?;json!({"started":true})
             }
             WebCommand::AiCancel{operation_id}=>{
-                if !self.ai.web_only{return Err(web_error("Cancel this guide on MiSTer."));}
-                if (self.ai.job.is_none() && self.ai.ready.is_none()) || operation_id!=self.ai.generation{return Err(web_error("The active guide has changed. Reopen its status."));}
+                if !self.ai.web_only{return Err(web_error("Cancel this request on MiSTer."));}
+                if (self.ai.job.is_none() && self.ai.ready.is_none()) || operation_id!=self.ai.generation{return Err(web_error("The active request has changed. Reopen its status."));}
                 self.ai_cancel();json!({"cancelled":true})
             }
             WebCommand::Job { id } => {
@@ -1346,7 +1346,9 @@ impl App {
             favorites: self.favorites.clone(),
             pack_roots: self.effective_artwork_pack_roots.clone(),
         };
-        let id = self.web_new_job("Reading library");
+        let id = self.web_new_job(if matches!(operation, crate::web::library::Operation::Game { .. }) {
+            "Reading game information"
+        } else { "Reading library" });
         self.web
             .library
             .as_ref()

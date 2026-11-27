@@ -35,6 +35,9 @@ pub enum Command {
         #[serde(default)]
         whole: bool,
     },
+    AiAskAgain {
+        answer_id: String,
+    },
     AiConfirm {
         estimate_id: String,
     },

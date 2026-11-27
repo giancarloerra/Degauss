@@ -108,7 +108,7 @@ images. Text, QR codes, original image files and MiSTer's display are unchanged.
 
 The browser has its own navigation. Browsing on a phone does not move the
 selection on the MiSTer display. **Remote Control** deliberately sends the native
-navigation/actions buttons. Physical controller capture/testing and visual
+navigation buttons and offers **Start Attract Mode** for the MiSTer display. Attract Mode is not a web Home tile. Physical controller capture/testing and visual
 screen calibration still use the MiSTer display and hardware.
 
 Organisation edits do not move, rename, upload or delete ROMs. There is no general
@@ -184,7 +184,7 @@ Commands reject unknown fields.
 | Area | Commands and additional fields |
 | --- | --- |
 | State | `state`, `systems`, `options` |
-| Explore with AI | `ai-guides` (status, prompts and last guide); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
+| Explore with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
 | System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered `catalogue_revision` as `revision`); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
@@ -208,7 +208,7 @@ Commands reject unknown fields.
 
 ### Native data contracts
 
-- **AI guides:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
+- **Explore with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
   `guide`. A whole-catalogue request stops at `confirm` before contacting the
   selected provider; after user approval, send `ai-confirm` with the `estimate_id`
@@ -220,13 +220,18 @@ Commands reject unknown fields.
   when AI is enabled and kiosk mode is unlocked. To request recommendations like
   that game, send the supplied text as `question` in `ai-generate` after selection.
   Reading `game` does not start generation.
+  When the displayed answer has an `ask_again_id`, send it as the `answer_id` of
+  `ai-ask-again` to repeat that exact question and search scope. This is a new paid
+  request that prefers different relevant games. Whole-catalogue repeats still
+  stop for confirmation. An outdated answer ID is rejected, and an older saved
+  answer without its original question does not offer Ask again.
   In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
   URLs belong to this frontend session. `ai-prompt` with null `previous` creates
   a prompt; send its existing text to edit it, or null `text` to delete it.
   For `ai-key`, pass the `key_revision` returned by the displayed `ai-guides`
   response as `revision`; an empty key clears the credential. A key edit does not
   invalidate other open settings editors. Kiosk locking
-  prevents generating paid guides and changing the configuration.
+  prevents making paid requests and changing the configuration.
 
 - **Per-game core choices:** On opening a game's Actions, request
   `core-choices` with its registered system and game IDs. Show the family

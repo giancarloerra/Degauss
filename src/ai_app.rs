@@ -1,6 +1,7 @@
 use crate::ai_guides as guides;
 const AI_RESUME: &str = "__degauss_ai_guide__";
 const AI_PICK_INFO: &str = "Why this game?";
+const AI_ASK_AGAIN: &str = "Ask again";
 fn ai_view_place() -> ViewPlace {
     ViewPlace::Games {
         system: AI_RESUME.into(),
@@ -122,7 +123,7 @@ impl App {
                 let favorite=row_target(&p.row).is_some_and(|path|self.favorites.holds(&path));
                 let art=self.web_art(p.row.cover);
                 Some(json!({"id":id,"name":p.row.name,"system":p.system,"system_name":self.all_systems.iter().find(|s|s.def.id==p.system).map(|s|s.name()),"favorite":favorite,"genre":p.row.genre,"note":p.note,"art":art}))
-            }).collect();json!({"title":g.heading,"intro":g.intro,"games":items})
+            }).collect();json!({"title":g.heading,"intro":g.intro,"games":items,"ask_again_id":g.asked.map(|q| q.id)})
         })
         } else {
             None
@@ -278,7 +279,7 @@ impl App {
                 self.ai.guide = Some(guide);
                 self.ai_show_results(at);
             }
-            Ok(_) => self.ai_fail("This guide is no longer available.".into()),
+            Ok(_) => self.ai_fail("This answer is no longer available.".into()),
             Err(e) => self.ai_fail(e),
         }
     }
@@ -348,7 +349,7 @@ impl App {
             AiPage::SaveKey => vec![s("Cancel"), s("Save key on this card")],
             AiPage::ClearKey => vec![s("Keep key"), s("Clear key")],
             AiPage::Working => vec![self.ai.progress.clone(), s("Cancel")],
-            AiPage::Confirm => vec![s("Back"), s("Read the whole catalogue")],
+            AiPage::Confirm => vec![s("Back"), s("Read whole catalogue")],
             AiPage::Story => vec![],
         };
         self.menu_list = ListState::new(self.menu.len(), self.geometry.visible);
@@ -407,18 +408,12 @@ impl App {
             .as_ref()
             .map(|r| {
                 let requests = r.max_requests();
-                let mut summary = format!(
-                    "{} indexed games · {} KB of titles · up to {requests} paid request{}.",
+                format!(
+                    "{} indexed games · {} KB of titles · up to {requests} paid request{}. Confirm?",
                     r.catalogue.entries.len(),
                     r.bytes.div_ceil(1024),
                     if requests == 1 { "" } else { "s" }
-                );
-                if !r.catalogue.omitted.is_empty() {
-                    summary.push_str(
-                        " Some entries are unavailable. See Explore Games: Indexed Coverage.",
-                    );
-                }
-                summary
+                )
             })
             .unwrap_or_default()
     }
@@ -471,14 +466,53 @@ impl App {
         )
     }
     fn ai_start(&mut self, question: String, web: bool) -> std::result::Result<(), String> {
+        self.ai_start_scoped(question, self.ai.full, web, vec![])
+    }
+    fn ai_ask_again(
+        &mut self,
+        expected: Option<&str>,
+        web: bool,
+    ) -> std::result::Result<(), String> {
+        if self.ai.guide.is_none() {
+            self.ai_read_last()?;
+        }
+        let answer = self.ai.guide.as_ref().ok_or("No answer to repeat.")?;
+        let asked = answer.asked.as_ref().ok_or(
+            "The original question wasn’t saved with this answer. Select the prompt again.",
+        )?;
+        if expected.is_some_and(|id| id != asked.id) {
+            return Err("The answer has changed. Reopen it before asking again.".into());
+        }
+        let previous = answer
+            .games
+            .iter()
+            .filter_map(|game| match &game.row.kind {
+                browse::Kind::Play(target) => Some((game.system.clone(), target.clone())),
+                _ => None,
+            })
+            .collect();
+        self.ai_start_scoped(asked.question.clone(), asked.whole, web, previous)
+    }
+    fn ai_start_scoped(
+        &mut self,
+        question: String,
+        whole: bool,
+        web: bool,
+        previous: Vec<(String, browse::Launch)>,
+    ) -> std::result::Result<(), String> {
         if self.kiosk_locked || !self.settings.ai_enabled.unwrap_or(false) {
             return Err("Explore with AI is off or locked.".into());
         }
         if self.ai.job.is_some() || self.ai.ready.is_some() {
-            return Err("A guide is already in progress.".into());
+            return Err("A request is already in progress.".into());
         }
         if web && (self.ai.previous_explore.is_some() || self.ai.page == Some(AiPage::Story)) {
-            return Err("Close the guide being read on MiSTer before starting another.".into());
+            return Err(
+                "Close the answer being read on MiSTer before starting another request.".into(),
+            );
+        }
+        if question.trim().is_empty() || question.chars().count() > guides::PROMPT_TEXT_LIMIT {
+            return Err("Choose or enter a prompt of 1–2000 characters.".into());
         }
         let provider = self.ai_provider();
         let key = guides::key(self.ai_dir(), provider)?;
@@ -493,8 +527,14 @@ impl App {
         } else {
             None
         };
+        // The same token also identifies the finished answer after a restart.
+        let generation = crate::web::random_token()?;
         let brief = guides::Brief {
-            question,
+            asked: guides::Asked {
+                id: generation.clone(),
+                question,
+                whole,
+            },
             recent: self
                 .ai
                 .guide
@@ -502,10 +542,8 @@ impl App {
                 .map(|g| g.recent.clone())
                 .unwrap_or_default(),
             seed: next_random(&mut self.seed),
-            whole: self.ai.full,
+            previous,
         };
-        // A remembered web client can outlive the frontend when a game launches.
-        let generation = crate::web::random_token()?;
         self.ai.job = Some(guides::Job::start(
             self.indexed_library_request(false),
             self.explore.shared.clone(),
@@ -517,7 +555,7 @@ impl App {
         self.ai.web_only = web;
         self.ai.error = history_error;
         if let Some(e) = &self.ai.error {
-            crate::note(&format!("ai guides: {e}"));
+            crate::note(&format!("Explore with AI: {e}"));
         }
         self.ai.progress = "Reading indexed games".into();
         if !web {
@@ -539,7 +577,7 @@ impl App {
             Ok(job) => self.ai.job = Some(job),
             Err(e) => {
                 if !self.ai.web_only {
-                    self.ai_menu(AiPage::Prompts);
+                    self.ai_return_from_request();
                 }
                 self.ai.error = Some(e.clone());
                 return Err(e);
@@ -559,6 +597,13 @@ impl App {
         self.ai.error = None;
         self.ai.progress = "Cancelled.".into();
         if !self.ai.web_only {
+            self.ai_return_from_request();
+        }
+    }
+    fn ai_return_from_request(&mut self) {
+        if self.ai.previous_explore.is_some() {
+            self.ai_show_results(self.ai.selected);
+        } else {
             self.ai_menu(AiPage::Prompts);
         }
     }
@@ -567,7 +612,7 @@ impl App {
             let ev = match job.rx.try_recv() {
                 Ok(e) => e,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(_) => guides::Event::Error("Guide worker disconnected.".into()),
+                Err(_) => guides::Event::Error("The AI request was interrupted.".into()),
             };
             match ev {
                 guides::Event::Progress(s) => {
@@ -589,7 +634,7 @@ impl App {
                     self.ai.job = None;
                     self.ai.error = Some(e.clone());
                     if !self.ai.web_only {
-                        self.ai_menu(AiPage::Prompts);
+                        self.ai_return_from_request();
                         self.ai_fail(e);
                     }
                     return;
@@ -604,9 +649,9 @@ impl App {
     }
     fn ai_received(&mut self, guide: guides::LocalGuide) {
         let result = serde_json::to_vec(&guide)
-            .map_err(|_| "Could not encode the guide.".to_owned())
+            .map_err(|_| "Could not encode the answer.".to_owned())
             .and_then(|body| {
-                crate::scraper::atomic_write(&self.ai_guide_file(), &body, "last guide")
+                crate::scraper::atomic_write(&self.ai_guide_file(), &body, "last answer")
                     .map_err(|e| e.detail)
             });
         self.ai.guide_unsaved = result.is_err();
@@ -618,7 +663,7 @@ impl App {
             self.ai_show_results(0);
         }
         if let Err(e) = result {
-            let error = format!("Guide available until Degauss closes, but not saved: {e}");
+            let error = format!("Answer available until Degauss closes, but not saved: {e}");
             self.ai.error = Some(error.clone());
             if !self.ai.web_only {
                 self.ai_fail(error);
@@ -824,7 +869,7 @@ impl App {
                     self.ai_start(guides::LUCKY_PROMPT.into(), false)?;
                 } else if at == 1 {
                     if self.ai.job.is_some() || self.ai.ready.is_some() {
-                        return Err("A new guide is in progress.".into());
+                        return Err("A new request is in progress.".into());
                     }
                     self.ai_read_last()?;
                     if self.ai.guide.is_some() {
@@ -958,7 +1003,7 @@ impl App {
             return Err("Wait for the artwork import to finish.".into());
         }
         if self.ai.job.is_some() || self.ai.ready.is_some() {
-            return Err("A guide is in progress.".into());
+            return Err("A request is in progress.".into());
         }
         Ok(())
     }

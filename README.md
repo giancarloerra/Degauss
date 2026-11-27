@@ -27,7 +27,7 @@ Degauss plays nice with the standard MiSTer setup, folders and scripts, instead 
 11. **Custom Folders & Collections** group games, systems and folders your way, keeping filtered searches as reusable collections, with names and custom images.
 12. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
 13. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
-14. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks. [Explore with AI](#explore-with-ai-create-and-add-an-api-key) uses your own OpenAI or Claude key to turn installed games into illustrated, playable guides.
+14. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks. [Explore with AI](#explore-with-ai-create-and-add-an-api-key) uses your own OpenAI or Claude key to answer questions about installed games, with artwork and one-click launches.
 15. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
 16. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
 17. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
@@ -1701,7 +1701,8 @@ certificate; HTTP is explicitly unencrypted. Web Access is Off by default.
 The browser uses Degauss's library, artwork, Home folders, collections, layouts,
 themes, scrapers, core choices and settings. Drag entries to organise Home, or
 use the equivalent buttons. Browser navigation is independent; **Remote Control**
-deliberately operates the native screen. Physical input capture remains on MiSTer.
+deliberately operates the native screen. **Start Attract Mode** is on that Remote
+Control page, not among the web Home libraries. Physical input capture remains on MiSTer.
 
 **View as** selects Grid, List, Details, Gallery or Carousel for the browser
 session only. It does not change the native layout. **Change MiSTer layout**
@@ -3367,7 +3368,7 @@ are embedded in the executable; the credentials file is never copied into
 `deploy/`.
 
 The repository ignores both that file and the local `screenscraper.toml`
-account file. The scraper, AI guides and manual catalogue updater use the
+account file. The scraper, Explore with AI and manual catalogue updater use the
 card’s `curl` for HTTPS. Normal game browsing needs no provider account or internet connection.
 
 `MiSTer_Degauss` is built from its own repository, which carries the script
@@ -3375,7 +3376,7 @@ that does it. That one is C++ and does need a cross-compiler.
 
 ## Explore with AI: create and add an API key
 
-**Explore with AI** is optional. Guides use GPT-6 Luna with OpenAI or Haiku 5.5
+**Explore with AI** is optional. Answers use GPT-6 Luna with OpenAI or Haiku 5.5
 with Claude. Choose one provider:
 
 - **OpenAI:** Sign in to [OpenAI API Keys](https://platform.openai.com/api-keys).
@@ -3414,10 +3415,17 @@ and sends matching titles. **Read whole catalogue (slower)** asks for confirmati
 all indexed titles in batches. Artwork and launch targets come from your
 own MiSTer. **Last Prompt**, next to **I’m Feeling Lucky**, reopens the saved results
 without another AI request. Hiding a game removes it from the displayed results;
-unhiding it brings it back without changing the saved guide. Results use the normal game browser: change the
+unhiding it brings it back without changing the saved answer. Results use the normal game browser: change the
 AI-specific layout in **Actions → Change View**, or keep your global layout. **Why this
 game?** in Actions shows the recommendation. Web Access uses its usual **View as**
 selector independently of the MiSTer layout.
+
+Choose **Ask again** beside **Back to prompts** on the web, or in **X Actions**
+on the MiSTer results, to repeat that answer’s exact question and search scope.
+It makes a new paid request and favours different games when they fit. A game the
+question specifically asks about may still appear. Whole-catalogue repeats ask
+for confirmation again. Older saved answers without a recorded question still
+open in **Last Prompt**; select the original prompt to run it again.
 
 To find installed games like a particular title, highlight it on MiSTer, open
 **X Actions → Game → Game Information**, then press **A: Explore similar**. In

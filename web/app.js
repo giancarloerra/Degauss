@@ -103,7 +103,7 @@ async function operation(action, values = {}) {
     if(previous){previous.replaced=true;await previous.started; if(previous.id!==null)await command('cancel',{id:previous.id}); await previous.finished;}
     if(current.replaced){const error=new Error('This read was replaced by the next navigation.');error.code='superseded';throw error;}
     let answer; try{answer=await command(action,values);current.id=answer.job??null;}finally{started();}
-    return answer.job?await waitJob(answer.job, 'Reading'):answer;
+    return answer.job?await waitJob(answer.job, action==='game' ? 'Reading game information' : 'Reading', action==='game'):answer;
   } catch(error) {if(current.replaced&&error.code==='cancelled')error.code='superseded';throw error;}
   finally {started();release();if(state.libraryRead===current)state.libraryRead=null;}
 }
@@ -119,17 +119,20 @@ function pauseJob(signal) {
     const timer = setTimeout(finish, 500); signal.wake = finish;
   });
 }
-async function waitJob(id, verb = 'Working') {
+async function waitJob(id, verb = 'Working', showOnlyWhileRunning = false) {
   const row = el('div', { class: 'job' }), label = el('p', {}, progressText('', verb));
   const cancel = button('Cancel', () => command('cancel', { id }));
   const signal = { changed: false, wake: null }; state.jobSignals.set(id, signal);
-  row.append(label, cancel); state.jobs.set(id, row); placeJobs();
+  row.append(label, cancel);
+  const show = () => { state.jobs.set(id, row); placeJobs(); };
+  if (!showOnlyWhileRunning) show();
   try {
     for (;;) {
       signal.changed = false;
       const job = await command('job', { id });
       if (job.state === 'complete') { if (job.result?.revision) state.revision = job.result.revision; return job.result; }
       if (job.state === 'failed' || job.state === 'cancelled') {const error=new Error(job.error?.message || job.state);error.code=job.error?.code||job.state;throw error;}
+      if (!state.jobs.has(id)) show();
       label.textContent = progressText(job.message, verb);
       cancel.hidden = job.cancellable === false;
       if (job.total) label.append(el('progress', { max: job.total, value: job.done || 0 }));
@@ -289,10 +292,10 @@ function renderBrowser(items, open, more, { page = null, move = null, games = fa
       return;
     }
     const information = el('div', { class: 'selected-information' }); panel.append(information);
-    const show = data => information.replaceChildren(notices(data), el('pre', {}, detailText(data.details)));
+    const show = data => information.replaceChildren(notices(data), el('pre', {}, detailText(data.details) || (target ? detailText(null) : '')));
     if (!target) { show(item); return; }
     if (details.has(target.id)) { show(details.get(target.id)); return; }
-    information.append(el('p', { role: 'status' }, 'Reading full game information…'), el('pre', {}, detailText(item.details)));
+    if (item.details) { const preview=detailText(item.details); if (preview) information.append(el('pre', {}, preview)); }
     queueMicrotask(async () => {
       if (!root.isConnected || generation !== token || artworkPending) return;
       try {
@@ -360,7 +363,6 @@ async function openHomeItem(item) {
   if (dest.page === 'launch') return launch(dest.id);
   if (dest.page === 'game') return gameDetails({ ...item, id: dest.id, system: dest.system });
   if (dest.page === 'category') {
-    if (dest.category === 'Attract Mode') return command('attract');
     const link = homeNavLink(item);
     return link ? go(link.hash.slice(1)) : go('library', { category: dest.category });
   }
@@ -512,12 +514,13 @@ async function gameDetails(item) {
     question ? button('Explore similar', () => aiGuideAction(state.route, state.epoch, 'ai-generate', { question })) : null,
     typeof data.favorite === 'boolean' ? button('Actions', () => gameActions({ ...item, ...data })) : null);
   const note=()=>item.guideNote?[el('p',{class:'guide-note'},item.guideNote)]:[];
-  const content = el('div', { class: detailClass, 'aria-busy': 'true' }, artwork, el('div', { class: 'stack' }, ...note(),el('p', { role: 'status' }, 'Reading full game information…'), el('pre', {}, detailText(item.details)), actions(item)));
+  const preview = item.details && detailText(item.details);
+  const content = el('div', { class: detailClass, 'aria-busy': 'true' }, artwork, el('div', { class: 'stack' }, ...note(),preview ? el('pre', {}, preview) : null, actions(item)));
   modal(item.name, content);
   try {
     const data = await operation('game', { id: item.id }); state.revision = data.revision;
     if (!$('editor').open || !$('editor-body').contains(content)) return;
-    modal(data.name, notices(data), el('div', { class: detailClass }, data.image === item.image ? (optionalArt && !artwork?.isConnected ? null : artwork) : image(data.image, 'detail-art',optionalArt), el('div', { class: 'stack' }, ...note(),el('pre', {}, detailText(data.details)), actions(data, data.similar_question))));
+    modal(data.name, notices(data), el('div', { class: detailClass }, data.image === item.image ? (optionalArt && !artwork?.isConnected ? null : artwork) : image(data.image, 'detail-art',optionalArt), el('div', { class: 'stack' }, ...note(),el('pre', {}, detailText(data.details) || detailText(null)), actions(data, data.similar_question))));
   } finally { content.removeAttribute('aria-busy'); }
 }
 async function gameActions(item) {
@@ -961,7 +964,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
         return modal('Clear the '+(selected === 'OpenAi' ? 'OpenAI' : 'Claude')+' key?', button('Clear key', () => action('ai-key', {revision:data.key_revision,provider:selected,key:'',accept_card_storage:false})));
       }));
     } else page.append(notice('Open Web Access over HTTPS, or enter the key on MiSTer.'));
-    if (data.enabled) page.append(button('Open guides', () => go('ai-guides')));
+    if (data.enabled) page.append(button('Open prompts', () => go('ai-guides')));
     return;
   }
   header('Explore with AI', button('Settings', () => go('ai-guides', { setup:true })));
@@ -979,7 +982,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
       try { next=await command('ai-guides'); }
       catch (error) {
         if (current(id)) {
-          status.textContent='Guide status unavailable: '+error.message;
+          status.textContent='Request status unavailable: '+error.message;
           if (retry) schedule(false); else again.hidden=false;
         }
         return;
@@ -1006,7 +1009,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
     const back=button('Back to prompts',()=>go('ai-guides'));
     if(!data.guide){header('Explore with AI',back);if(!data.error) page.append(notice('No saved prompt result yet.'));return;}
     const g=data.guide;
-    header(g.title,back,button('Change MiSTer layout',()=>chooseView('ai-guides')));
+    header(g.title, g.ask_again_id ? button('Ask again',()=>action('ai-ask-again',{answer_id:g.ask_again_id}),true) : null,back,button('Change MiSTer layout',()=>chooseView('ai-guides')));
     breadcrumbs([{name:'Explore with AI',page:'ai-guides'},{name:g.title,page:'ai-guides',data:{results:true}}]);
     if (data.error && !data.unsaved) page.append(notice('Previously saved result: '+g.title));
     page.append(el('p',{},g.intro));$('web-view-control').hidden=false;
@@ -1018,7 +1021,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
   const generate = question => action('ai-generate', { question, whole: scope.value === 'whole' });
   const last=button('Last Prompt',()=>go('ai-guides',{results:true}));last.disabled=!data.guide;
   if (last.disabled) last.title='No saved prompt result yet';
-  page.append(field('Guide scope',scope),el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),last));
+  page.append(field('Search scope',scope),el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),last));
   page.append(el('h2',{class:'prompt-heading'},'Examples'),el('div',{class:'actions'},data.builtins.map(([name,question])=>button(name,()=>generate(question)))));
   const prompts = el('div',{class:'actions'});
   const editor = (oldName = '',previous = null) => {
@@ -1045,8 +1048,9 @@ async function aiGuideAction(route, epoch, name, args = {}) {
   catch (error) { if (current()) throw error; return; }
   if (!current()) return;
   if (open) closeModal();
+  if (name==='ai-ask-again' && !route.repeat) return go('ai-guides',{results:true,repeat:true});
   if ((name==='ai-generate' || name==='ai-confirm') && !route.results) return go('ai-guides',{results:true});
-  if (name==='ai-cancel' && route.results) return go('ai-guides');
+  if (name==='ai-cancel' && route.results) return go('ai-guides',route.repeat?{results:true}:{});
   await renderRoute();
 }
 async function checkCatalogue() {
