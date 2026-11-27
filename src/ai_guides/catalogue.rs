@@ -519,6 +519,7 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
         } else {
             &indexed
         };
+        // Discovery lists games, not dump revisions. Keep every local launch index below.
         let (label, y) = compact(title);
         let (disk, dy) = compact(filename);
         grouped

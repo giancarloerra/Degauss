@@ -384,8 +384,6 @@ impl Job {
             let export = cache.get(&catalogue, &dir, &stop, || {
                 let _ = tx.send(Event::Progress("Preparing the catalogue".into()));
             })?;
-            let current = session::load(&session::path(&dir, provider, &key))?;
-            let confirm = current.digest != export.digest;
             let ready = Ready {
                 catalogue,
                 brief,
@@ -393,15 +391,11 @@ impl Job {
                 dir,
                 serial: cache.serial(),
             };
-            if confirm {
-                Ok(Event::Confirm(Box::new(ready)))
-            } else {
-                Self::run(ready, provider, key, tx, stop)
-            }
+            Self::run(ready, provider, key, tx, stop, false)
         })
     }
     pub fn confirmed(ready: Ready, provider: Provider, key: String) -> Result<Self> {
-        Self::worker(move |tx, stop| Self::run(ready, provider, key, tx, stop))
+        Self::worker(move |tx, stop| Self::run(ready, provider, key, tx, stop, true))
     }
     fn worker(
         work: impl FnOnce(&std::sync::mpsc::Sender<Event>, Arc<AtomicBool>) -> Result<Event>
@@ -426,13 +420,20 @@ impl Job {
         key: String,
         tx: &std::sync::mpsc::Sender<Event>,
         stop: Arc<AtomicBool>,
+        confirmed: bool,
     ) -> Result<Event> {
-        let _only = ready
-            .serial
+        let serial = Arc::clone(&ready.serial);
+        let _only = serial
             .lock()
             .map_err(|_| "Cannot access the provider session.")?;
         if stop.load(Ordering::Relaxed) {
             return Err("Request cancelled.".into());
+        }
+        if !confirmed
+            && session::load(&session::path(&ready.dir, provider, &key))?.digest
+                != ready.export.digest
+        {
+            return Ok(Event::Confirm(Box::new(ready)));
         }
         let g = session::ask(
             &ready.dir,
@@ -494,6 +495,69 @@ mod tests {
         assert_eq!(b.asked.question, "Which games?");
         assert_eq!(Provider::OpenAi.model(), "gpt-6-luna");
         assert_eq!(Provider::Claude.model(), "claude-haiku-5-5");
+    }
+    #[test]
+    fn replacement_worker_checks_upload_consent_after_the_previous_worker_releases_the_session() {
+        use std::sync::{mpsc, Mutex};
+        let dir = dir("consent-lock");
+        let p = Provider::OpenAi;
+        let key = "local-only".to_owned();
+        let file = session::path(&dir, p, &key);
+        std::fs::write(&file, b"not a published state").unwrap();
+        let serial = Arc::new(Mutex::new(()));
+        let writing = serial.lock().unwrap();
+        let export = catalogue::Export::new(std::collections::BTreeMap::from([(
+            "Arcade".into(),
+            [("Installed game".into(), vec![0])].into(),
+        )]))
+        .unwrap();
+        let ready = Ready {
+            catalogue: Arc::new(crate::explore::Catalogue::ranked_games(std::iter::empty())),
+            brief: Brief {
+                asked: Asked {
+                    id: "normal".into(),
+                    question: "Which games?".into(),
+                    whole: false,
+                },
+                again: false,
+                previous: vec![],
+            },
+            dir: dir.clone(),
+            serial: serial.clone(),
+            export: Arc::new(export),
+        };
+        let (started, signal) = mpsc::channel();
+        let (done, observed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (events, _) = mpsc::channel();
+            started.send(()).unwrap();
+            let r = Job::run(
+                ready,
+                p,
+                key,
+                &events,
+                Arc::new(AtomicBool::new(false)),
+                false,
+            );
+            done.send(matches!(r, Ok(Event::Confirm(_)))).unwrap()
+        });
+        signal.recv().unwrap();
+        assert!(matches!(
+            observed.recv_timeout(std::time::Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&session::State::default()).unwrap(),
+        )
+        .unwrap();
+        drop(writing);
+        assert!(
+            observed.recv().unwrap(),
+            "a changed inventory must ask again before any provider call"
+        );
+        worker.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn public_titles_never_include_storage_paths() {

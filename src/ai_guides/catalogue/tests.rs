@@ -161,6 +161,7 @@ fn compact_names_keep_edition_names_middle_parentheses_and_ambiguous_years() {
     for n in [
         "Quest (1987) (USA)",
         "Quest (1987) (Japan)",
+        "Quest (1987) (Japan) (Rev 2)",
         "Quest (1994) (Europe)",
         "Quest (Special Edition) (Europe)",
     ] {
@@ -178,7 +179,7 @@ fn compact_names_keep_edition_names_middle_parentheses_and_ambiguous_years() {
         .get(&c, &root, &AtomicBool::new(false), || {})
         .unwrap();
     assert_eq!(exp.count, 3);
-    assert_eq!(exp.platforms["NES"]["Quest (1987)"].len(), 2);
+    assert_eq!(exp.platforms["NES"]["Quest (1987)"].len(), 3);
     assert!(exp.lookup("NES", "Quest (1994)").is_some());
     assert!(exp.lookup("NES", "Quest (Special Edition)").is_some());
     assert_eq!(

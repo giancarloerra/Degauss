@@ -5,6 +5,8 @@ struct Probe {
     seen: RefCell<Vec<(String, Value)>>,
     fail: RefCell<Option<Failure>>,
     file_missing: RefCell<bool>,
+    file_info: RefCell<Value>,
+    stop_reason: std::cell::Cell<Option<&'static str>>,
     bad_title: std::cell::Cell<bool>,
 }
 impl Probe {
@@ -14,6 +16,8 @@ impl Probe {
             seen: Default::default(),
             fail: Default::default(),
             file_missing: Default::default(),
+            file_info: Default::default(),
+            stop_reason: Default::default(),
             bad_title: Default::default(),
         }
     }
@@ -50,6 +54,7 @@ impl Api for Probe {
                     text: "not found".into(),
                 })
             }
+            "file" => self.file_info.borrow().clone(),
             "answer" => {
                 if let Some(e) = self.fail.borrow_mut().take() {
                     return Err(e);
@@ -65,7 +70,7 @@ impl Api for Probe {
                         json!({"id":"resp_test","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
                     }
                     Provider::Claude => {
-                        json!({"id":format!("msg_{}",self.calls("answer").len()),"stop_reason":"end_turn","content":[{"type":"text","text":text}]})
+                        json!({"id":format!("msg_{}",self.calls("answer").len()),"stop_reason":self.stop_reason.take().unwrap_or("end_turn"),"content":[{"type":"text","text":text}]})
                     }
                 }
             }
@@ -207,6 +212,84 @@ fn rejected_answer_preserves_remote_turn_but_never_becomes_replay_history() {
         if p == Provider::Claude {
             assert_eq!(a[1]["thread"]["previous_message_id"], "msg_1");
         }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+#[test]
+fn context_exhaustion_does_not_repeat_a_paid_turn_or_constrain_the_next_answer() {
+    let p = Provider::Claude;
+    let (api, path, exp, brief) = fixture(p);
+    exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+    let mut state = load(&path).unwrap();
+    state.tokens = Some(999_999);
+    save(&path, &state).unwrap();
+    api.stop_reason.set(Some("model_context_window_exceeded"));
+    assert!(exchange(&api, &path, p, &exp, &brief, |_| {})
+        .unwrap_err()
+        .text
+        .contains("context limit"));
+    assert_eq!(api.calls("answer").len(), 2);
+    assert!(!load(&path).unwrap().attached);
+    assert!(load(&path).unwrap().last.is_some());
+    exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+    let turns = api.calls("answer");
+    assert_eq!(turns[2]["thread"]["type"], "create");
+    assert_eq!(turns[2]["max_tokens"], 128000);
+    assert_eq!(latest_question(&turns[2], p), brief.asked.question);
+    assert_eq!(api.calls("upload").len(), 1);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn file_metadata_is_not_proof_that_expired_content_is_still_usable() {
+    let p = Provider::Claude;
+    let (api, path, exp, brief) = fixture(p);
+    exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+    for (expiry, expected) in [
+        (json!("2000-01-01T01:00:00+01:00"), false),
+        (json!(946684800), false),
+        (json!("2100-01-01T00:00:00Z"), true),
+        (Value::Null, true),
+    ] {
+        *api.file_info.borrow_mut() = json!({"expires_at":expiry});
+        assert_eq!(file_exists(&api, "file-test").unwrap(), expected);
+    }
+    *api.file_info.borrow_mut() = json!({"expires_at":"not a timestamp"});
+    assert!(file_exists(&api, "file-test").is_err());
+    *api.file_info.borrow_mut() = json!({"expires_at":"2000-01-01T00:00:00Z"});
+    *api.fail.borrow_mut() = Some(Failure {
+        status: 400,
+        code: "file_not_found".into(),
+        text: "expired file".into(),
+    });
+    exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+    assert_eq!(api.calls("upload").len(), 2);
+    assert_eq!(api.calls("count").len(), 1);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn only_a_changed_platform_and_title_catalogue_replaces_the_file_and_discussion() {
+    for p in [Provider::OpenAi, Provider::Claude] {
+        let (api, path, first, brief) = fixture(p);
+        exchange(&api, &path, p, &first, &brief, |_| {}).unwrap();
+        let mut platforms = first.platforms;
+        platforms
+            .get_mut("Arcade")
+            .unwrap()
+            .insert("New installed game".into(), vec![16]);
+        let next = Export::new(platforms).unwrap();
+        for _ in 0..2 {
+            exchange(&api, &path, p, &next, &brief, |_| {}).unwrap();
+        }
+        assert_eq!(api.calls("upload").len(), 2);
+        assert_eq!(api.calls("delete-file").len(), 1);
+        assert_eq!(
+            api.calls("delete-chat").len(),
+            usize::from(p == Provider::OpenAi)
+        );
+        assert!(!api.calls("answer")[1]
+            .to_string()
+            .contains("previously_recommended"));
+        assert_eq!(load(&path).unwrap().digest, next.digest);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

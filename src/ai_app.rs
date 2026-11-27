@@ -652,7 +652,13 @@ impl App {
             let error = format!("Answer available until Degauss closes, but not saved: {e}");
             self.ai.error = Some(error.clone());
             if !self.ai.web_only {
-                self.ai_fail(error);
+                let message = match self.ai.guide.as_ref() {
+                    Some(answer) if answer.games.is_empty() => {
+                        format!("{}\n\n{error}", answer.intro)
+                    }
+                    _ => error,
+                };
+                self.ai_fail(message);
             }
         }
     }

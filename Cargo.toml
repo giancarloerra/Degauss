@@ -40,6 +40,8 @@ toml = "1.1"
 toml_edit = "0.25"
 sha1 = "0.11"
 sha2 = "0.11"
+# Already used by TLS. Parse the providers' standard file-expiry timestamps.
+time = { version = "0.3", default-features = false, features = ["std", "parsing"] }
 zune-jpeg = "0.5.15"
 # Optional at runtime: no listener or worker exists while Web Access is Off.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }

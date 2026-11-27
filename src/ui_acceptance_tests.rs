@@ -1034,7 +1034,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     // still readable, but a launch cannot resume the older on-disk guide.
     std::fs::remove_file(app.ai_guide_file()).unwrap();
     std::fs::create_dir(app.ai_guide_file()).unwrap();
-    app.ai_received(local);
+    app.ai_received(local.clone());
     assert!(
         app.ai.guide_unsaved && app.ai.previous_explore.is_some() && app.screen == Screen::Browse
     );
@@ -1045,6 +1045,16 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(
         app.web_ai_guides().unwrap()["guide"]["title"],
         "Saved story"
+    );
+    let mut no_matches = local;
+    no_matches.games.clear();
+    no_matches.intro = "None of the installed games match that question.".into();
+    app.ai_received(no_matches.clone());
+    let shown = app.message.take().unwrap();
+    assert!(shown.contains(&no_matches.intro) && shown.contains("not saved"));
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["intro"],
+        no_matches.intro
     );
     app.ui.hide().unwrap();
 }

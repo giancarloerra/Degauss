@@ -110,7 +110,7 @@ impl Api for Client<'_> {
             "thread_not_found" | "thread_already_continued" | "conversation_not_found"
         ) {
             code
-        } else if code == "file_not_found"
+        } else if matches!(code, "file_not_found" | "file_expired")
             || (lower.contains("file")
                 && (lower.contains("not found")
                     || lower.contains("does not exist")
@@ -243,7 +243,22 @@ pub(super) fn ask(
 }
 fn file_exists(api: &impl Api, id: &str) -> Remote<bool> {
     match api.call(GuideRequest::File(id, false)) {
-        Ok(_) => Ok(true),
+        Ok(metadata) => {
+            let expiry = match &metadata["expires_at"] {
+                Value::Null => return Ok(true),
+                Value::Number(n) => n.as_i64(),
+                Value::String(s) => {
+                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                        .ok()
+                        .map(|d| d.unix_timestamp())
+                }
+                _ => None,
+            }
+            .ok_or_else(|| {
+                Failure::from("The provider returned an invalid catalogue expiry.".to_owned())
+            })?;
+            Ok(expiry > time::OffsetDateTime::now_utc().unix_timestamp())
+        }
         Err(e) if e.status == 404 => Ok(false),
         Err(e) => Err(e),
     }
@@ -379,7 +394,9 @@ fn exchange(
                     body["conversation"] = json!(s.conversation);
                 }
                 Provider::Claude => {
-                    body["max_tokens"] = json!(128000u64.min(context_limit(p) - n));
+                    // Haiku 5.5 accepts its model maximum and stops at the current context boundary.
+                    // The cached count is for the first turn, not the remaining space on this turn.
+                    body["max_tokens"] = json!(128000);
                     body["thread"] = if attach {
                         json!({"type":"create"})
                     } else {
@@ -395,6 +412,12 @@ fn exchange(
                 // An accepted provider turn advances its reference even when the answer
                 // cannot be shown. Never attach the same catalogue twice to that conversation.
                 let id = ref_id(&v)?;
+                if p == Provider::Claude && v["stop_reason"] == "model_context_window_exceeded" {
+                    s.conversation = None;
+                    s.attached = false;
+                    save(path, &s)?;
+                    return Err("Claude reached its context limit before finishing. No partial answer was accepted. The next question will use a fresh conversation with the same catalogue.".to_owned().into());
+                }
                 if p == Provider::Claude {
                     s.conversation = Some(id);
                 }
