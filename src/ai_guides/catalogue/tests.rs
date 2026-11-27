@@ -320,10 +320,17 @@ fn real_arcade_index_names_and_alternate_market_names_remain_verbatim_in_the_cat
 fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
     let root = testdir();
     let mut rows = vec![];
-    for title in ["Blue Moon", "Red Trail"] {
+    for (title, alternate) in [
+        ("Blue Moon", "Interlude"),
+        ("Red Trail", "Interlude"),
+        ("Green Field", "Blue Moon (Interlude)"),
+        ("Yellow Lake", "Green Field (Blue Moon (Interlude))"),
+        ("Copper Sky", "Overture"),
+        ("White Sand", "Overture"),
+    ] {
         let d = root.join(title);
         fs::create_dir(&d).unwrap();
-        for disk in [title, "Interlude"] {
+        for disk in [title, alternate] {
             let f = d.join(format!("{disk}.mra"));
             fs::write(&f, b"game").unwrap();
             rows.push((
@@ -334,6 +341,16 @@ fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
             ));
         }
     }
+    // The literal indexed primary must keep its real name even when an alternate
+    // from a different game would otherwise generate that same qualified name.
+    let primary = root.join("Copper Sky (Overture).mra");
+    fs::write(&primary, b"game").unwrap();
+    rows.push((
+        "Arcade".into(),
+        "Arcade".into(),
+        String::new(),
+        row("Copper Sky (Overture)", Kind::Play(Launch::File(primary))),
+    ));
     let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
     let e = ExportCache::default()
         .get(&c, &root, &AtomicBool::new(false), || {})
@@ -341,5 +358,22 @@ fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
     assert!(e.lookup("Arcade", "Interlude").is_none());
     assert_eq!(e.lookup("Arcade", "Blue Moon (Interlude)"), Some(1));
     assert_eq!(e.lookup("Arcade", "Red Trail (Interlude)"), Some(3));
+    assert_eq!(e.lookup("Arcade", "Copper Sky (Overture)"), Some(12));
+    assert_eq!(e.lookup("Arcade", "Copper Sky (Overture) [2]"), Some(9));
+    assert_eq!(
+        e.lookup("Arcade", "Green Field (Blue Moon (Interlude))"),
+        Some(5)
+    );
+    assert_eq!(
+        e.lookup(
+            "Arcade",
+            "Yellow Lake (Green Field (Blue Moon (Interlude)))"
+        ),
+        Some(7)
+    );
+    assert_eq!(
+        e.platforms["Arcade"].values().map(Vec::len).sum::<usize>(),
+        13
+    );
     fs::remove_dir_all(root).unwrap();
 }

@@ -613,24 +613,9 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
                 ids: entries.into_iter().map(|v| v.0).collect(),
             });
     }
-    // A bare alternate filename must not take the name of a different indexed game.
-    let mut arcade_names: HashMap<(String, String), Option<String>> = HashMap::new();
-    for ((system, owner), rows) in &grouped {
-        for name in rows
-            .iter()
-            .filter(|r| r.mra)
-            .flat_map(|r| [owner.clone(), r.disk.to_lowercase()])
-        {
-            arcade_names
-                .entry((system.clone(), name))
-                .and_modify(|seen| {
-                    if seen.as_ref() != Some(owner) {
-                        *seen = None;
-                    }
-                })
-                .or_insert_with(|| Some(owner.clone()));
-        }
-    }
+    // Keep the actual indexed names first; allocate alternate names after all primaries are known.
+    type Alternates = BTreeMap<(String, String), (String, Vec<usize>)>;
+    let mut alternates: BTreeMap<String, Alternates> = BTreeMap::new();
     let mut result = Platforms::new();
     for ((system, _), mut rows) in grouped {
         rows.sort_by(|a, b| {
@@ -669,13 +654,16 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
             let mut label = if let Some(anchor) = &arcade_anchor {
                 if row.disk.eq_ignore_ascii_case(anchor) {
                     base.clone()
-                } else if arcade_names
-                    .get(&(system.clone(), row.disk.to_lowercase()))
-                    .is_some_and(Option::is_none)
-                {
-                    format!("{base} ({})", row.disk)
                 } else {
-                    row.disk
+                    let key = (base.clone(), row.disk.to_lowercase());
+                    alternates
+                        .entry(system.clone())
+                        .or_default()
+                        .entry(key)
+                        .or_insert_with(|| (row.disk, Vec::new()))
+                        .1
+                        .extend(row.ids);
+                    continue;
                 }
             } else if different && !row.disk.eq_ignore_ascii_case(&base) {
                 if row.disk.to_lowercase().contains(&base.to_lowercase()) {
@@ -697,6 +685,62 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
                 .entry(label)
                 .or_default()
                 .extend(row.ids);
+        }
+    }
+    for (system, other) in alternates {
+        let titles = result.entry(system).or_default();
+        let mut occupied: HashSet<String> = titles.keys().map(|n| n.to_lowercase()).collect();
+        let other: Vec<_> = other.into_iter().collect();
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, ((_, key), _)) in other.iter().enumerate() {
+            by_name.entry(key).or_default().push(i);
+        }
+        // A generated qualifier can itself be a real filename. Propagate those collisions
+        // before assigning any bare alternate, so iteration order can't change its launch.
+        let mut qualify = vec![false; other.len()];
+        let mut queue = Vec::new();
+        for (key, indices) in &by_name {
+            if indices.len() > 1 || occupied.contains(*key) {
+                for &i in indices {
+                    qualify[i] = true;
+                    queue.push(i);
+                }
+            }
+        }
+        while let Some(i) = queue.pop() {
+            let ((owner, _), (disk, _)) = &other[i];
+            if let Some(indices) =
+                by_name.remove(format!("{owner} ({disk})").to_lowercase().as_str())
+            {
+                for j in indices {
+                    if !qualify[j] {
+                        qualify[j] = true;
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+        drop(by_name);
+        for (i, ((_, key), _)) in other.iter().enumerate() {
+            if !qualify[i] {
+                occupied.insert(key.clone());
+            }
+        }
+        for (i, ((owner, _), (disk, ids))) in other.into_iter().enumerate() {
+            let label = if !qualify[i] {
+                disk
+            } else {
+                let qualified = format!("{owner} ({disk})");
+                let mut name = qualified.clone();
+                let mut occurrence = 2;
+                // A real primary title takes precedence even over a generated qualifier.
+                while !occupied.insert(name.to_lowercase()) {
+                    name = format!("{qualified} [{occurrence}]");
+                    occurrence += 1;
+                }
+                name
+            };
+            titles.insert(label, ids);
         }
     }
     Ok(result)
