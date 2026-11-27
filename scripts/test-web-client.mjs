@@ -404,7 +404,7 @@ test('Explore similar uses the completed game detail, sends once on click only a
     assert.equal(buttons.has('Explore similar'),mode!=='unavailable');
     if(mode==='unavailable')continue;
     const clicked=buttons.get('Explore similar')();
-    assert.deepEqual(sent,[['ai-generate',{question}]],'use the backend prompt and default library search, not the whole catalogue');
+    assert.deepEqual(sent,[['ai-generate',{question}]],'send the backend question verbatim through the ordinary full-catalogue action');
     if(mode==='dismissed')body.lastElementChild={otherDialog:true};
     if(mode==='error'){failAction(new Error('Set the OpenAI API key'));await assert.rejects(clicked,/Set the OpenAI API key/);}
     else {finishAction({started:true});await clicked;}
@@ -578,8 +578,9 @@ test('the approved catalogue estimate and the single server-owned Lucky brief ar
   await buttons.get('Back')();assert.equal(calls[1][0],'ai-cancel');assert.equal(calls[1][1].operation_id,'17');
   await ctx.aiGuidesPage({},3,{enabled:true,lucky_prompt:'The server’s exact brief',builtins:[],prompts:[]});
   await buttons.get('I’m Feeling Lucky')();
-  assert.equal(calls[2][1].question,'The server’s exact brief');assert.equal(calls[2][1].whole,false);
-  assert.equal(choices[0][1],'Let AI suggest what to search');assert.equal(choices[1][1],'Read whole catalogue (slower)');
+  assert.equal(calls[2][1].question,'The server’s exact brief');assert.deepEqual(Object.keys(calls[2][1]),['question']);
+  assert.deepEqual(choices,[],'the full catalogue does not need a search-mode selector');
+  await buttons.get('I’m Feeling Lucky')();assert.equal(calls[3][0],'ai-generate');assert.equal(calls[3][1].question,calls[2][1].question,'selecting it twice is not Ask again');
 });
 
 test('Ask again belongs to the displayed answer, never runs on open, and is absent for a legacy result', async () => {

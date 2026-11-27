@@ -1017,11 +1017,10 @@ async function aiGuidesPage(route, epoch, statusReply) {
     const view=renderBrowser(rows,gameDetails,gameActions,{games:true});
     view.classList.add('guide-results');page.append(view);return;
   }
-  const scope = select([['search','Let AI suggest what to search'],['whole','Read whole catalogue (slower)']], 'search');
-  const generate = question => action('ai-generate', { question, whole: scope.value === 'whole' });
+  const generate = question => action('ai-generate', { question });
   const last=button('Last Prompt',()=>go('ai-guides',{results:true}));last.disabled=!data.guide;
   if (last.disabled) last.title='No saved prompt result yet';
-  page.append(field('Search scope',scope),el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),last));
+  page.append(el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),last));
   page.append(el('h2',{class:'prompt-heading'},'Examples'),el('div',{class:'actions'},data.builtins.map(([name,question])=>button(name,()=>generate(question)))));
   const prompts = el('div',{class:'actions'});
   const editor = (oldName = '',previous = null) => {

@@ -3409,23 +3409,29 @@ the same saved prompts. You can also edit them in `degauss-user.toml`:
 "Arcade to Amiga" = "Find arcade originals and their Amiga conversions and tell me what changed."
 ```
 
-The provider gets your question and game titles grouped by system, not ROMs,
-storage paths or artwork. **Let AI suggest what to search** searches locally
-and sends matching titles. **Read whole catalogue (slower)** asks for confirmation before sending
-all indexed titles in batches. Artwork and launch targets come from your
-own MiSTer. **Last Prompt**, next to **I’m Feeling Lucky**, reopens the saved results
-without another AI request. Hiding a game removes it from the displayed results;
-unhiding it brings it back without changing the saved answer. Results use the normal game browser: change the
-AI-specific layout in **Actions → Change View**, or keep your global layout. **Why this
-game?** in Actions shows the recommendation. Web Access uses its usual **View as**
-selector independently of the MiSTer layout.
+Degauss asks before uploading the full catalogue for the first time, or when its contents change.
+The file contains one system heading and one line per title, not ROMs, paths or artwork.
+Organiser links resolve to the real game; different systems and identifiable editions stay distinct.
+The provider decides which games to recommend and how many. Degauss checks each returned
+system and title against this catalogue before offering to launch it. If the catalogue does
+not fit the model’s context or the account’s limits, Degauss reports that rather than sending a sample.
 
-Choose **Ask again** beside **Back to prompts** on the web, or in **X Actions**
-on the MiSTer results, to repeat that answer’s exact question and search scope.
-It makes a new paid request and favours different games when they fit. A game the
-question specifically asks about may still appear. Whole-catalogue repeats ask
-for confirmation again. Older saved answers without a recorded question still
-open in **Last Prompt**; select the original prompt to run it again.
+Native Degauss and Web Access share the selected provider’s conversation. Subsequent
+questions reuse it without uploading the unchanged file. When a Claude thread expires,
+Degauss starts a new one using the same file; if the file itself has expired it uploads the catalogue again.
+Reusing an upload does not make subsequent questions free: the provider still counts input context.
+Claude also needs the catalogue text once for its initial token count. Later questions do not resend it.
+
+Selecting a prompt sends its saved text unchanged, even if you select it twice. Only
+**Ask again** (beside **Back to prompts** on the web, or in **X Actions** on MiSTer results)
+appends a short note that you would likely prefer a different answer. **Last Prompt**,
+next to **I’m Feeling Lucky**, reopens the saved answer without another paid request.
+Older saved answers without a recorded question still open; select the original prompt to run it again.
+
+Artwork and launches stay on MiSTer. Results use the normal game browser: choose
+**Actions → Change View** for an AI-specific layout or keep the global layout. **Why this game?**
+shows the provider’s explanation. Web Access uses its independent **View as** setting.
+Hiding a game hides it from the displayed result without editing the saved answer.
 
 To find installed games like a particular title, highlight it on MiSTer, open
 **X Actions → Game → Game Information**, then press **A: Explore similar**. In

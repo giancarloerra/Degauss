@@ -28,7 +28,7 @@ struct AiBrowser {
     page: Option<AiPage>,
     custom: Vec<(String, String)>,
     selected: usize,
-    full: bool,
+    export: guides::ExportCache,
     guide: Option<guides::LocalGuide>,
     guide_unsaved: bool,
     ready: Option<Box<guides::Ready>>,
@@ -173,6 +173,7 @@ impl App {
             self.ai_fail("No prompt result is available.".into());
             return;
         };
+        let no_picks = guide.games.is_empty().then(|| guide.intro.clone());
         let visible: Vec<_> = guide
             .games
             .iter()
@@ -253,6 +254,9 @@ impl App {
         );
         self.touch_selection();
         self.dirty = true;
+        if let Some(explanation) = no_picks {
+            self.ai_fail(explanation);
+        }
     }
     fn ai_leave_results(&mut self) -> bool {
         let Some(mut prior) = self.ai.previous_explore.take() else {
@@ -332,15 +336,7 @@ impl App {
                 .chain(guides::PROMPTS.iter().map(|p| s(p.0)))
                 .chain(self.ai.custom.iter().map(|p| p.0.clone()))
                 .collect(),
-            AiPage::Options => vec![
-                s(if self.ai.full {
-                    "Read whole catalogue (slower)"
-                } else {
-                    "Let AI suggest what to search"
-                }),
-                s("Manage custom prompts"),
-                s("AI settings"),
-            ],
+            AiPage::Options => vec![s("Manage custom prompts"), s("AI settings")],
             AiPage::Manage => std::iter::once(s("New prompt"))
                 .chain(self.ai.custom.iter().map(|p| p.0.clone()))
                 .collect(),
@@ -406,15 +402,7 @@ impl App {
         self.ai
             .ready
             .as_ref()
-            .map(|r| {
-                let requests = r.max_requests();
-                format!(
-                    "{} indexed games · {} KB of titles · up to {requests} paid request{}. Confirm?",
-                    r.catalogue.entries.len(),
-                    r.bytes.div_ceil(1024),
-                    if requests == 1 { "" } else { "s" }
-                )
-            })
+            .map(|r| r.estimate())
             .unwrap_or_default()
     }
     fn ai_story(&mut self, index: usize) {
@@ -466,7 +454,7 @@ impl App {
         )
     }
     fn ai_start(&mut self, question: String, web: bool) -> std::result::Result<(), String> {
-        self.ai_start_scoped(question, self.ai.full, web, vec![])
+        self.ai_start_scoped(question, false, web, vec![])
     }
     fn ai_ask_again(
         &mut self,
@@ -487,18 +475,21 @@ impl App {
             .games
             .iter()
             .filter_map(|game| match &game.row.kind {
-                browse::Kind::Play(target) => Some((game.system.clone(), target.clone())),
+                browse::Kind::Play(_) => Some((
+                    guides::public_title(&game.system),
+                    guides::public_game_title(&game.row.name, &game.row.kind),
+                )),
                 _ => None,
             })
             .collect();
-        self.ai_start_scoped(asked.question.clone(), asked.whole, web, previous)
+        self.ai_start_scoped(asked.question.clone(), true, web, previous)
     }
     fn ai_start_scoped(
         &mut self,
         question: String,
-        whole: bool,
+        again: bool,
         web: bool,
-        previous: Vec<(String, browse::Launch)>,
+        previous: Vec<(String, String)>,
     ) -> std::result::Result<(), String> {
         if self.kiosk_locked || !self.settings.ai_enabled.unwrap_or(false) {
             return Err("Explore with AI is off or locked.".into());
@@ -533,20 +524,15 @@ impl App {
             asked: guides::Asked {
                 id: generation.clone(),
                 question,
-                whole,
+                whole: true,
             },
-            recent: self
-                .ai
-                .guide
-                .as_ref()
-                .map(|g| g.recent.clone())
-                .unwrap_or_default(),
-            seed: next_random(&mut self.seed),
+            again,
             previous,
         };
         self.ai.job = Some(guides::Job::start(
             self.indexed_library_request(false),
             self.explore.shared.clone(),
+            self.ai.export.clone(),
             brief,
             provider,
             key,
@@ -583,7 +569,7 @@ impl App {
                 return Err(e);
             }
         }
-        self.ai.progress = "Reading whole catalogue".into();
+        self.ai.progress = "Preparing the catalogue".into();
         if !self.ai.web_only {
             self.ai_menu(AiPage::Working);
         }
@@ -885,9 +871,6 @@ impl App {
             }
             AiPage::Options => {
                 if at == 0 {
-                    self.ai.full = !self.ai.full;
-                    self.ai_menu(page);
-                } else if at == 1 {
                     self.ai_menu(AiPage::Manage);
                 } else {
                     self.ai.from_settings = false;

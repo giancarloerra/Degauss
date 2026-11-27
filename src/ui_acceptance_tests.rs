@@ -748,7 +748,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(app.ai_chrome().1.contains("X Options"));
     app.handle(Action::Context);
     assert!(app.ai.page == Some(AiPage::Options));
-    assert_eq!(app.menu[0], "Let AI suggest what to search");
+    assert_eq!(app.menu, ["Manage custom prompts", "AI settings"]);
     app.handle(Action::Quit);
     app.menu_list.select(1);
     app.handle(Action::Accept);
@@ -827,7 +827,6 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         })
         .is_err());
     assert!(app.ai.job.is_none());
-    app.ai.full = false;
     app.ai_show_results(0);
     app.handle(Action::Context);
     let again = app.menu.iter().position(|s| s == AI_ASK_AGAIN).unwrap();
@@ -847,7 +846,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         ready.brief.asked.question,
         "Which games use unusual controls?"
     );
-    assert!(ready.brief.asked.whole && !app.ai.full);
+    assert!(ready.brief.asked.whole && ready.brief.again);
     assert_eq!(ready.brief.previous.len(), 1);
     assert!(
         app.ai_estimate().ends_with("Confirm?") && !app.ai_estimate().contains("Indexed Coverage")
@@ -868,7 +867,6 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .as_str()
         .unwrap()
         .contains("saved answer"));
-    app.ai.full = true;
     app.ai_start("Whole-library guide".into(), false).unwrap();
     // The preflight worker can queue confirmation, but Cancel must always win and
     // must not overwrite the last saved guide, even if a terminal event is waiting.

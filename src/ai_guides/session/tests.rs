@@ -1,0 +1,212 @@
+use super::*;
+use std::{cell::RefCell, collections::BTreeMap};
+struct Probe {
+    p: Provider,
+    seen: RefCell<Vec<(String, Value)>>,
+    fail: RefCell<Option<Failure>>,
+    file_missing: RefCell<bool>,
+}
+impl Probe {
+    fn new(p: Provider) -> Self {
+        Self {
+            p,
+            seen: Default::default(),
+            fail: Default::default(),
+            file_missing: Default::default(),
+        }
+    }
+    fn calls(&self, verb: &str) -> Vec<Value> {
+        self.seen
+            .borrow()
+            .iter()
+            .filter(|(s, _)| s == verb)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+}
+impl Api for Probe {
+    fn call(&self, op: GuideRequest<'_>) -> Remote<Value> {
+        let (tag, data) = match op {
+            GuideRequest::Upload(v) => ("upload", json!(v)),
+            GuideRequest::File(f, false) => ("file", json!(f)),
+            GuideRequest::File(f, true) => ("delete-file", json!(f)),
+            GuideRequest::Conversation(c, true) => ("delete-chat", json!(c)),
+            GuideRequest::Conversation(c, false) => ("chat", json!(c)),
+            GuideRequest::Create => ("create", Value::Null),
+            GuideRequest::Count(b) => ("count", serde_json::from_str(b).unwrap()),
+            GuideRequest::Answer(b) => ("answer", serde_json::from_str(b).unwrap()),
+        };
+        self.seen.borrow_mut().push((tag.into(), data));
+        Ok(match tag {
+            "upload" => json!({"id":"file-test"}),
+            "create" => json!({"id":"conv_test"}),
+            "count" => json!({"input_tokens":100}),
+            "file" if *self.file_missing.borrow() => {
+                return Err(Failure {
+                    status: 404,
+                    code: String::new(),
+                    text: "not found".into(),
+                })
+            }
+            "answer" => {
+                if let Some(e) = self.fail.borrow_mut().take() {
+                    return Err(e);
+                }
+                let games:Vec<_>=(0..16).map(|i|json!({"system":"Arcade","title":format!("Game {i}"),"note":"A reason"})).collect();
+                let text =
+                    json!({"heading":"Picks","intro":"Installed picks","games":games}).to_string();
+                match self.p {
+                    Provider::OpenAi => {
+                        json!({"id":"resp_test","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
+                    }
+                    Provider::Claude => {
+                        json!({"id":format!("msg_{}",self.calls("answer").len()),"stop_reason":"end_turn","content":[{"type":"text","text":text}]})
+                    }
+                }
+            }
+            _ => json!({}),
+        })
+    }
+}
+fn fixture(p: Provider) -> (Probe, PathBuf, Export, Brief) {
+    let dir = std::env::temp_dir().join(format!(
+        "degauss-ai-session-{}",
+        crate::web::random_token().unwrap()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let cat = Export::new(BTreeMap::from([(
+        "Arcade".into(),
+        (0..16).map(|i| (format!("Game {i}"), vec![i])).collect(),
+    )]))
+    .unwrap();
+    let brief = Brief {
+        asked: super::super::Asked {
+            id: "local".into(),
+            question: "Sixteen games?".into(),
+            whole: true,
+        },
+        again: false,
+        previous: vec![],
+    };
+    (Probe::new(p), path(&dir, p, "example-key"), cat, brief)
+}
+fn latest_question(body: &Value, p: Provider) -> &str {
+    let msgs = if p == Provider::OpenAi {
+        &body["input"]
+    } else {
+        &body["messages"]
+    };
+    msgs.as_array().unwrap().last().unwrap()["content"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+}
+#[test]
+fn regular_clicks_are_identical_again_is_explicit_and_both_share_a_single_file() {
+    for p in [Provider::OpenAi, Provider::Claude] {
+        let (api, path, exp, mut b) = fixture(p);
+        for again in [false, false, true] {
+            b.again = again;
+            let g = exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+            assert_eq!(g.games.len(), 16, "no ten-pick cap");
+        }
+        let turns = api.calls("answer");
+        assert_eq!(api.calls("upload"), [json!(exp.text)]);
+        assert_eq!(api.calls("count").len(), 1);
+        assert_eq!(latest_question(&turns[0], p), b.asked.question);
+        assert_eq!(latest_question(&turns[1], p), b.asked.question);
+        assert_eq!(latest_question(&turns[2], p), b.wire_question());
+        assert!(turns[0].to_string().contains("file-test"));
+        assert!(!turns[1].to_string().contains("file-test"));
+        assert!(!turns[2].to_string().contains("previously_recommended"));
+        if p == Provider::OpenAi {
+            assert_eq!(api.calls("create").len(), 1);
+            assert_eq!(turns[0]["conversation"], turns[2]["conversation"]);
+            assert!(turns[0].get("max_output_tokens").is_none());
+        } else {
+            assert_eq!(turns[0]["thread"]["type"], "create");
+            assert_eq!(turns[1]["thread"]["previous_message_id"], "msg_1");
+            assert_eq!(turns[2]["thread"]["previous_message_id"], "msg_2");
+            assert!(turns[1].get("system").is_none());
+            assert!(api.calls("count")[0].to_string().contains("Game 15"));
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+#[test]
+fn expired_claude_thread_restores_the_file_and_previous_picks_without_changing_normal_question() {
+    let p = Provider::Claude;
+    let (api, path, exp, b) = fixture(p);
+    exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+    *api.fail.borrow_mut() = Some(Failure {
+        status: 404,
+        code: "thread_not_found".into(),
+        text: "expired".into(),
+    });
+    exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+    let a = api.calls("answer");
+    assert_eq!(a.len(), 3);
+    assert_eq!(api.calls("upload").len(), 1);
+    assert_eq!(api.calls("count").len(), 1);
+    assert_eq!(a[2]["thread"]["type"], "create");
+    assert_eq!(a[2]["messages"][1]["role"], "assistant");
+    assert!(a[2]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Game 15"));
+    assert!(a[2].to_string().contains("file-test"));
+    assert_eq!(latest_question(&a[2], p), b.asked.question);
+    assert!(!a[2].to_string().contains(super::super::AGAIN));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn genuinely_missing_file_is_reuploaded_but_quota_failure_does_not_retry_or_sample() {
+    let p = Provider::OpenAi;
+    let (api, path, exp, b) = fixture(p);
+    exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+    *api.fail.borrow_mut() = Some(Failure {
+        status: 400,
+        code: "file_not_found".into(),
+        text: "missing file".into(),
+    });
+    *api.file_missing.borrow_mut() = true;
+    exchange(&api, &path, p, &exp, &b, |_| {}).unwrap();
+    assert_eq!(api.calls("upload").len(), 2);
+    *api.fail.borrow_mut() = Some(Failure {
+        status: 429,
+        code: "token_rate_limit".into(),
+        text: "account limit".into(),
+    });
+    assert_eq!(
+        exchange(&api, &path, p, &exp, &b, |_| {}).unwrap_err().text,
+        "account limit"
+    );
+    assert_eq!(api.calls("answer").len(), 4);
+    assert_eq!(api.calls("upload").len(), 2);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games() {
+    let (_, path, exp, _) = fixture(Provider::OpenAi);
+    let mut g = Guide {
+        heading: "No matches".into(),
+        intro: "No titles matched.".into(),
+        games: vec![],
+    };
+    assert!(g.validate(&exp).is_ok());
+    let pick = super::super::Pick {
+        system: "NES".into(),
+        title: "Game 1".into(),
+        note: "reason".into(),
+    };
+    g.games.push(pick);
+    assert!(g.validate(&exp).is_err());
+    g.games[0].system = "Arcade".into();
+    assert!(g.validate(&exp).is_ok());
+    g.games.push(g.games[0].clone());
+    assert!(g.validate(&exp).is_err());
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

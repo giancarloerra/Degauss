@@ -843,8 +843,8 @@ impl App {
                 guides::edit_prompt(&self.ai_user_file(),&name,previous.as_deref(),text.as_deref()).map_err(web_error)?;
                 json!({"saved":true})
             }
-            WebCommand::AiGenerate{question,whole}=>{
-                self.ai_start_scoped(question,whole,true,vec![]).map_err(web_error)?;json!({"started":true})
+            WebCommand::AiGenerate{question,whole:_}=>{
+                self.ai_start(question,true).map_err(web_error)?;json!({"started":true})
             }
             WebCommand::AiAskAgain{answer_id}=>{
                 self.ai_ask_again(Some(&answer_id),true).map_err(web_error)?;json!({"started":true})

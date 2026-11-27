@@ -176,8 +176,7 @@ state before changing it again.
 ### Command catalogue
 
 `?` means the field may be omitted. Send `null` only where the [OpenAPI schema](../web/openapi.json)
-allows it. For example, `ai-generate` uses `whole: false` when `whole` is omitted;
-an explicit `whole` must be `true` or `false`, not `null`.
+allows it. The legacy boolean `whole` on `ai-generate` remains accepted; both values use the full catalogue.
 For settings edits, use the current `revision` from the editor's read response.
 Commands reject unknown fields.
 
@@ -210,8 +209,7 @@ Commands reject unknown fields.
 
 - **Explore with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
-  `guide`. A whole-catalogue request stops at `confirm` before contacting the
-  selected provider; after user approval, send `ai-confirm` with the `estimate_id`
+  `guide`. The first upload or a changed catalogue stops at `confirm`; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
   from that exact estimate. Pass the displayed `operation_id` to cancel. An old
   confirmation or cancellation never applies to a later request, including after a game launch and return.
   If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
@@ -221,9 +219,7 @@ Commands reject unknown fields.
   that game, send the supplied text as `question` in `ai-generate` after selection.
   Reading `game` does not start generation.
   When the displayed answer has an `ask_again_id`, send it as the `answer_id` of
-  `ai-ask-again` to repeat that exact question and search scope. This is a new paid
-  request that prefers different relevant games. Whole-catalogue repeats still
-  stop for confirmation. An outdated answer ID is rejected, and an older saved
+  `ai-ask-again` to repeat that question with a short request for different picks. A regular `ai-generate` sends the question unchanged, even when repeated. Both use the full catalogue and the provider chooses how many recommendations to return. An outdated answer ID is rejected, and an older saved
   answer without its original question does not offer Ask again.
   In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
   URLs belong to this frontend session. `ai-prompt` with null `previous` creates

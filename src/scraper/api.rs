@@ -29,6 +29,16 @@ const CA_BUNDLE_CANDIDATES: [&str; 3] = [
 ];
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy)]
+pub(crate) enum GuideRequest<'a> {
+    Upload(&'a str),
+    File(&'a str, bool),
+    Conversation(&'a str, bool),
+    Create,
+    Count(&'a str),
+    Answer(&'a str),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -78,13 +88,13 @@ impl CurlTransport {
         self.request(url, limit, max_kib_per_second, None)
     }
 
-    /// Only these provider-owned endpoints may receive a guide credential.
-    /// A key and JSON body travel via curl's stdin, never argv or redirects.
-    pub(crate) fn guide_post(
+    /// Only these fixed provider operations may receive a key. Headers, including the
+    /// thread beta header, are passed through curl's private standard input.
+    pub(crate) fn guide_request(
         &self,
         provider: crate::ai_guides::Provider,
         key: &str,
-        body: &str,
+        op: GuideRequest<'_>,
     ) -> Result<HttpResponse> {
         use crate::ai_guides::Provider;
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
@@ -93,21 +103,97 @@ impl CurlTransport {
                 "Invalid API key characters",
             ));
         }
-        let (url, headers) = match provider {
+        let (base, auth) = match provider {
             Provider::OpenAi => (
-                "https://api.openai.com/v1/responses",
-                vec![format!("Authorization: Bearer {key}")],
+                "https://api.openai.com/v1",
+                format!("header = \"Authorization: Bearer {}\"\n", curl_quote(key)),
             ),
             Provider::Claude => (
-                "https://api.anthropic.com/v1/messages",
-                vec![
-                    format!("x-api-key: {key}"),
-                    "anthropic-version: 2023-06-01".to_owned(),
-                ],
+                "https://api.anthropic.com/v1",
+                format!(
+                    "header = \"x-api-key: {}\"\nheader = \"anthropic-version: 2023-06-01\"\n",
+                    curl_quote(key)
+                ),
             ),
         };
-        self.request(url, 512 * 1024, None, Some((&headers, body)))
-            .map_err(|error| service_transport_error(error, provider.label()))
+        let mut cfg = auth;
+        let temporary;
+        let suffix = match op {
+            GuideRequest::Upload(text) => {
+                temporary = ResponseFile::create()?;
+                std::fs::write(temporary.path(), text.as_bytes())
+                    .map_err(|_| Error::local("Cannot write the temporary AI catalogue"))?;
+                let part = format!(
+                    "file=@\"{}\";filename=catalogue.txt;type=text/plain",
+                    curl_quote(&temporary.path().to_string_lossy())
+                );
+                cfg.push_str(&format!("form = \"{}\"\n", curl_quote(&part)));
+                cfg.push_str(if provider==Provider::OpenAi{"form-string = \"purpose=user_data\"\nform-string = \"expires_after[anchor]=created_at\"\nform-string = \"expires_after[seconds]=2592000\"\n"}else{"form-string = \"expires_in_seconds=2592000\"\n"});
+                "/files".to_owned()
+            }
+            GuideRequest::File(id, delete) | GuideRequest::Conversation(id, delete) => {
+                if id.is_empty()
+                    || id.len() > 256
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    return Err(Error::new(
+                        ErrorKind::InvalidRequest,
+                        "Invalid provider resource ID",
+                    ));
+                }
+                if delete {
+                    cfg.push_str("request = \"DELETE\"\n");
+                }
+                let route = if matches!(op, GuideRequest::File(..)) {
+                    "files"
+                } else if provider == Provider::OpenAi {
+                    "conversations"
+                } else {
+                    return Err(Error::new(
+                        ErrorKind::InvalidRequest,
+                        "Invalid provider conversation operation",
+                    ));
+                };
+                format!("/{route}/{id}")
+            }
+            GuideRequest::Create | GuideRequest::Count(_) | GuideRequest::Answer(_) => {
+                let (route, body) = match (provider, op) {
+                    (Provider::OpenAi, GuideRequest::Create) => ("/conversations", "{}"),
+                    (Provider::OpenAi, GuideRequest::Count(b)) => ("/responses/input_tokens", b),
+                    (Provider::Claude, GuideRequest::Count(b)) => ("/messages/count_tokens", b),
+                    (Provider::OpenAi, GuideRequest::Answer(b)) => ("/responses", b),
+                    (Provider::Claude, GuideRequest::Answer(b)) => {
+                        cfg.push_str("header = \"anthropic-beta: message-threads-2026-08-12\"\n");
+                        ("/messages", b)
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::InvalidRequest,
+                            "Invalid provider operation",
+                        ))
+                    }
+                };
+                // Keep large catalogue/count requests out of curl's size-limited config lines.
+                // The owner-only temporary body contains no authorization header.
+                temporary = ResponseFile::create()?;
+                std::fs::write(temporary.path(), body.as_bytes())
+                    .map_err(|_| Error::local("Cannot write the temporary AI request"))?;
+                cfg.push_str(&format!(
+                    "header = \"Content-Type: application/json\"\ndata-binary = \"@{}\"\n",
+                    curl_quote(&temporary.path().to_string_lossy())
+                ));
+                route.to_owned()
+            }
+        };
+        self.request(
+            &format!("{base}{suffix}"),
+            8 * 1024 * 1024,
+            None,
+            Some(&cfg),
+        )
+        .map_err(|e| service_transport_error(e, provider.label()))
     }
 
     /// The catalogue client constructs these URLs from validated Git object IDs.
@@ -127,7 +213,7 @@ impl CurlTransport {
         url: &str,
         limit: u64,
         max_kib_per_second: Option<u64>,
-        post: Option<(&[String], &str)>,
+        extra_config: Option<&str>,
     ) -> Result<HttpResponse> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(Error::new(ErrorKind::Cancelled, "scrape cancelled"));
@@ -147,12 +233,8 @@ impl CurlTransport {
             max_kib_per_second,
             self.ca_bundle.as_deref(),
         );
-        if let Some((headers, body)) = post {
-            config.push_str("header = \"Content-Type: application/json\"\n");
-            for header in headers {
-                config.push_str(&format!("header = \"{}\"\n", curl_quote(header)));
-            }
-            config.push_str(&format!("data-binary = \"{}\"\n", curl_quote(body)));
+        if let Some(extra) = extra_config {
+            config.push_str(extra);
         }
         // `-q` must be curl's first option. It prevents a user curlrc from
         // changing the request or copying credentials elsewhere.
@@ -354,6 +436,12 @@ fn first_readable_ca_bundle<'a>(candidates: impl IntoIterator<Item = &'a Path>) 
 }
 
 fn request_timeout(url: &str, limit: u64, max_kib_per_second: Option<u64>) -> Duration {
+    if url.starts_with("https://api.openai.com/v1/")
+        || url.starts_with("https://api.anthropic.com/v1/")
+    {
+        // A full-context answer can take substantially longer than an artwork lookup.
+        return Duration::from_secs(900);
+    }
     if url.starts_with("https://raw.githubusercontent.com/libretro/libretro-database/master/rdb/") {
         // RDB files can be much larger than API replies or thumbnails.
         // Reuse the existing bounded transfer allowance without rate limiting.

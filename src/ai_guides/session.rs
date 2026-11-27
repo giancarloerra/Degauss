@@ -1,0 +1,443 @@
+//! The file ID identifies an inventory. A conversation reference identifies its discussion.
+use super::{catalogue::Export, guide_schema, Brief, Guide, Provider, Result, EDITOR};
+use crate::scraper::{CurlTransport, GuideRequest};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc},
+};
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct State {
+    pub digest: String,
+    file: String,
+    conversation: Option<String>,
+    attached: bool,
+    tokens: Option<u64>,
+    #[serde(default)]
+    last: Option<Previous>,
+}
+#[derive(Serialize, Deserialize)]
+struct Previous {
+    question: String,
+    picks: Vec<(String, String)>,
+}
+pub(super) fn path(dir: &Path, provider: Provider, key: &str) -> PathBuf {
+    let hash = Sha256::digest(key.as_bytes());
+    dir.join(format!(
+        "ai-session-{}-{}.json",
+        provider.model(),
+        super::hex(&hash)
+    ))
+}
+pub(super) fn load(p: &Path) -> Result<State> {
+    match fs::read(p) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|_| {
+            "Cannot read the saved AI session. Its file or conversation ID is invalid.".into()
+        }),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(format!("Cannot read the saved AI session: {e}")),
+    }
+}
+fn save(p: &Path, s: &State) -> Result<()> {
+    crate::scraper::atomic_write(
+        p,
+        &serde_json::to_vec(s).map_err(|e| e.to_string())?,
+        "AI session",
+    )
+    .map_err(|e| e.detail)
+}
+#[derive(Debug)]
+struct Failure {
+    status: u16,
+    code: String,
+    text: String,
+}
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Self {
+            status: 0,
+            code: String::new(),
+            text,
+        }
+    }
+}
+type Remote<T> = std::result::Result<T, Failure>;
+#[cfg(test)]
+mod tests;
+trait Api {
+    fn call(&self, op: GuideRequest<'_>) -> Remote<Value>;
+}
+struct Client<'a> {
+    p: Provider,
+    k: &'a str,
+    t: CurlTransport,
+}
+impl Api for Client<'_> {
+    fn call(&self, op: GuideRequest<'_>) -> Remote<Value> {
+        let r = self
+            .t
+            .guide_request(self.p, self.k, op)
+            .map_err(|e| Failure::from(e.detail))?;
+        let v: Value = serde_json::from_slice(&r.body).map_err(|_| {
+            Failure::from(format!(
+                "{} returned non-JSON data (HTTP {}).",
+                self.p.label(),
+                r.status
+            ))
+        })?;
+        if (200..300).contains(&r.status) {
+            return Ok(v);
+        }
+        let e = &v["error"];
+        let code = [&e["details"]["error_code"], &e["code"], &e["type"]]
+            .iter()
+            .find_map(|c| c.as_str())
+            .unwrap_or("");
+        // Don't echo provider messages: they can contain keys, prompts or catalogue data.
+        let lower = e["message"].as_str().unwrap_or("").to_ascii_lowercase();
+        let reason = if lower.contains("context")
+            && (lower.contains("exceed") || lower.contains("too long") || lower.contains("maximum"))
+            || code == "context_length_exceeded"
+        {
+            "context_length_exceeded"
+        } else if matches!(
+            code,
+            "thread_not_found" | "thread_already_continued" | "conversation_not_found"
+        ) {
+            code
+        } else if code == "file_not_found"
+            || (lower.contains("file")
+                && (lower.contains("not found")
+                    || lower.contains("does not exist")
+                    || lower.contains("expired")))
+        {
+            "file_not_found"
+        } else if lower.contains("token")
+            && (lower.contains("per min") || lower.contains("rate limit"))
+        {
+            "token_rate_limit"
+        } else if code == "insufficient_quota" {
+            "insufficient_quota"
+        } else {
+            ""
+        };
+        let why = match (reason, r.status) {
+            ("context_length_exceeded", _) => {
+                "the catalogue or conversation exceeds the model’s context window"
+            }
+            ("token_rate_limit", _) => "this request exceeds the account’s token rate limit",
+            ("insufficient_quota", _) => "account quota or credit exhausted",
+            (_, 401) => "API key rejected",
+            (_, 402) => "account credit needed",
+            (_, 403) => "access denied",
+            (_, 404) => "requested provider resource not found",
+            (_, 413) => "request too large",
+            (_, 429) => "account rate limit or quota reached",
+            (_, 500..=599) => "provider temporarily unavailable",
+            _ => "request not accepted",
+        };
+        Err(Failure {
+            status: r.status,
+            code: reason.to_owned(),
+            text: format!("{}: {why} (HTTP {}).", self.p.label(), r.status),
+        })
+    }
+}
+fn ref_id(v: &Value) -> Remote<String> {
+    v["id"]
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 256
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            "The provider returned no valid resource ID."
+                .to_owned()
+                .into()
+        })
+}
+fn context_limit(p: Provider) -> u64 {
+    match p {
+        Provider::OpenAi => 1_050_000,
+        Provider::Claude => 1_000_000,
+    }
+}
+fn inputs(p: Provider, f: Option<&str>, brief: &Brief, replay: Option<(&str, Value)>) -> Value {
+    let question = brief.wire_question();
+    let text = |q: &str| json!({"type":if p==Provider::OpenAi{"input_text"}else{"text"},"text":q});
+    let mut content = vec![];
+    if let Some(f) = f {
+        content.push(match p{
+        Provider::OpenAi=>json!({"type":"input_file","file_id":f}),
+        Provider::Claude=>json!({"type":"document","source":{"type":"file","file_id":f},"cache_control":{"type":"ephemeral"}}),
+    });
+    }
+    let mut messages = vec![];
+    if let Some((old_question, history)) = replay {
+        content.push(text(old_question));
+        messages.push(json!({"role":"user","content":std::mem::take(&mut content)}));
+        messages.push(json!({"role":"assistant","content":history.to_string()}));
+    }
+    content.push(text(&question));
+    messages.push(json!({"role":"user","content":content}));
+    Value::Array(messages)
+}
+fn read_answer(p: Provider, v: &Value) -> Result<Guide> {
+    let t = match p {
+        Provider::OpenAi => {
+            if v["status"] != "completed" {
+                return Err(
+                    "OpenAI did not finish the answer; no partial list was accepted.".into(),
+                );
+            }
+            v["output"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["type"] == "message")
+                .filter_map(|m| m["content"].as_array())
+                .flatten()
+                .find(|b| b["type"] == "output_text")
+        }
+        Provider::Claude => {
+            if v["stop_reason"] != "end_turn" {
+                return Err(
+                    "Claude did not finish the answer; no partial list was accepted.".into(),
+                );
+            }
+            v["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|b| b["type"] == "text")
+        }
+    }
+    .and_then(|v| v["text"].as_str())
+    .ok_or("The provider returned no answer text.")?;
+    serde_json::from_str(t)
+        .map_err(|_| "The provider's answer did not match the requested format.".into())
+}
+pub(super) fn ask(
+    dir: &Path,
+    p: Provider,
+    key: &str,
+    export: &Export,
+    brief: &Brief,
+    stop: Arc<AtomicBool>,
+    progress: impl FnMut(&str),
+) -> Result<Guide> {
+    let c = Client {
+        p,
+        k: key,
+        t: CurlTransport::new(stop),
+    };
+    exchange(&c, &path(dir, p, key), p, export, brief, progress).map_err(|e| e.text)
+}
+fn file_exists(api: &impl Api, id: &str) -> Remote<bool> {
+    match api.call(GuideRequest::File(id, false)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.status == 404 => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+fn retire(api: &impl Api, p: Provider, s: &State) -> Remote<()> {
+    if p == Provider::OpenAi {
+        if let Some(c) = &s.conversation {
+            match api.call(GuideRequest::Conversation(c, true)) {
+                Ok(_) => (),
+                Err(e) if e.status == 404 => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    if !s.file.is_empty() {
+        match api.call(GuideRequest::File(&s.file, true)) {
+            Ok(_) => (),
+            Err(e) if e.status == 404 => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+fn exchange(
+    api: &impl Api,
+    path: &Path,
+    p: Provider,
+    export: &Export,
+    brief: &Brief,
+    mut progress: impl FnMut(&str),
+) -> Remote<Guide> {
+    let mut s = load(path)?;
+    if s.digest != export.digest {
+        retire(api, p, &s)?;
+        s = State {
+            digest: export.digest.clone(),
+            ..State::default()
+        };
+        save(path, &s)?;
+    }
+    let mut renewed_file = false;
+    let mut renewed_thread = false;
+    loop {
+        if s.file.is_empty() {
+            progress("Uploading the catalogue");
+            s.file = ref_id(&api.call(GuideRequest::Upload(&export.text))?)?;
+            save(path, &s)?;
+        }
+        let attach = !s.attached;
+        // A new thread doesn't inherit the old conversation. Restore the last recommendations
+        // as history, never as an instruction attached to an ordinary prompt.
+        let history = if !attach {
+            None
+        } else if let Some(old) = &s.last {
+            Some((
+                old.question.as_str(),
+                json!({"previously_recommended":old.picks}),
+            ))
+        } else if brief.again && !brief.previous.is_empty() {
+            Some((
+                brief.asked.question.as_str(),
+                json!({"previously_recommended":brief.previous}),
+            ))
+        } else {
+            None
+        };
+        let messages = inputs(p, attach.then_some(s.file.as_str()), brief, history);
+        let mut body = match p {
+            Provider::OpenAi => {
+                json!({"model":p.model(),"instructions":EDITOR,"input":messages,"reasoning":{"effort":"low"},"text":{"format":{"type":"json_schema","name":"installed_games","schema":guide_schema(),"strict":true}}})
+            }
+            Provider::Claude => {
+                json!({"model":p.model(),"messages":messages,"cache_control":{"type":"ephemeral"},"output_config":{"effort":"low","format":{"type":"json_schema","schema":guide_schema()}}})
+            }
+        };
+        if p == Provider::Claude && attach {
+            body["system"] = json!(EDITOR);
+        }
+        let attempt = (|| -> Remote<Value> {
+            if s.tokens.is_none() {
+                progress("Checking catalogue size");
+                let mut count_body = body.clone();
+                if p == Provider::Claude {
+                    // This endpoint rejects Files API IDs. Count the identical text document once per revision.
+                    let document = count_body["messages"][0]["content"]
+                        .as_array_mut()
+                        .and_then(|b| b.iter_mut().find(|b| b["type"] == "document"))
+                        .ok_or_else(|| {
+                            Failure::from(
+                                "Cannot count a catalogue without its document.".to_string(),
+                            )
+                        })?;
+                    document["source"] =
+                        json!({"type":"text","media_type":"text/plain","data":export.text});
+                }
+                let n = api.call(GuideRequest::Count(&count_body.to_string()))?["input_tokens"]
+                    .as_u64()
+                    .ok_or_else(|| {
+                        Failure::from("The provider returned no input token count.".to_string())
+                    })?;
+                s.tokens = Some(n);
+                save(path, &s)?;
+            }
+            let n = s.tokens.unwrap();
+            if n >= context_limit(p) {
+                return Err(format!("{} counts {n} input tokens; the whole catalogue does not fit its {}-token window. No sample was substituted.",p.label(),context_limit(p)).into());
+            }
+            match p {
+                Provider::OpenAi => {
+                    if s.conversation.is_none() {
+                        s.conversation = Some(ref_id(&api.call(GuideRequest::Create)?)?);
+                        save(path, &s)?;
+                    }
+                    body["conversation"] = json!(s.conversation);
+                }
+                Provider::Claude => {
+                    body["max_tokens"] = json!(128000u64.min(context_limit(p) - n));
+                    body["thread"] = if attach {
+                        json!({"type":"create"})
+                    } else {
+                        json!({"type":"continue","previous_message_id":s.conversation})
+                    };
+                }
+            }
+            progress("Preparing the answer");
+            api.call(GuideRequest::Answer(&body.to_string()))
+        })();
+        match attempt {
+            Ok(v) => {
+                let answer = read_answer(p, &v)?;
+                answer.validate(export)?;
+                if p == Provider::Claude {
+                    s.conversation = Some(ref_id(&v)?);
+                }
+                s.attached = true;
+                s.last = Some(Previous {
+                    question: brief.asked.question.clone(),
+                    picks: answer
+                        .games
+                        .iter()
+                        .map(|p| (p.system.clone(), p.title.clone()))
+                        .collect(),
+                });
+                save(path, &s)?;
+                return Ok(answer);
+            }
+            Err(e) => {
+                // Recover only confirmed expiry/missing state. Never retry billing,
+                // rate limits, a refused answer or an indeterminate network failure.
+                if !renewed_file
+                    && (e.code == "file_not_found" || (attach && matches!(e.status, 400 | 404)))
+                    && !file_exists(api, &s.file)?
+                {
+                    retire(api, p, &s)?;
+                    s = State {
+                        digest: export.digest.clone(),
+                        last: s.last.take(),
+                        ..State::default()
+                    };
+                    save(path, &s)?;
+                    renewed_file = true;
+                    continue;
+                }
+                let gone = matches!(
+                    e.code.as_str(),
+                    "thread_not_found" | "thread_already_continued" | "conversation_not_found"
+                ) || (p == Provider::OpenAi
+                    && e.status == 404
+                    && s.conversation.is_some()
+                    && match api.call(GuideRequest::Conversation(
+                        s.conversation.as_deref().unwrap(),
+                        false,
+                    )) {
+                        Err(m) if m.status == 404 => true,
+                        Err(m) => return Err(m),
+                        Ok(_) => false,
+                    });
+                if !renewed_thread
+                    && (gone && s.conversation.is_some()
+                        || s.attached && e.code == "context_length_exceeded")
+                {
+                    if e.code == "context_length_exceeded" && p == Provider::OpenAi {
+                        if let Some(id) = &s.conversation {
+                            api.call(GuideRequest::Conversation(id, true))?;
+                        }
+                    }
+                    s.conversation = None;
+                    s.attached = false;
+                    save(path, &s)?;
+                    renewed_thread = true;
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+}

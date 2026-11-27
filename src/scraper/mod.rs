@@ -13,7 +13,7 @@ mod platforms;
 mod targets;
 mod upload;
 mod worker;
-pub(crate) use api::CurlTransport;
+pub(crate) use api::{CurlTransport, GuideRequest};
 pub(crate) use config::{atomic_write, atomic_write_matching};
 pub use upload::{install_uploaded_image, validate_uploaded_image, MAX_UPLOAD_BYTES};
 

@@ -1,0 +1,575 @@
+//! Only platform headings and playable titles leave the card. Local row indices never do.
+use super::{clean_title, public_game_title, public_title, Result};
+use crate::{
+    browse::{Kind, Launch},
+    explore::Catalogue,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+};
+
+type Platforms = BTreeMap<String, BTreeMap<String, Vec<usize>>>;
+#[cfg(test)]
+mod tests;
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    revision: String,
+    platforms: Platforms,
+}
+
+pub(super) struct Export {
+    pub text: String,
+    pub digest: String,
+    pub count: usize,
+    pub platforms: Platforms,
+}
+
+impl Export {
+    pub(super) fn new(platforms: Platforms) -> Result<Self> {
+        let mut text = String::new();
+        let mut count = 0;
+        for (system, titles) in &platforms {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push('[');
+            text.push_str(system);
+            text.push_str("]\n");
+            for title in titles.keys() {
+                text.push_str(title);
+                text.push('\n');
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Err("No installed indexed games to explore.".into());
+        }
+        let digest = super::hex(&Sha256::digest(text.as_bytes()));
+        Ok(Self {
+            text,
+            digest,
+            count,
+            platforms,
+        })
+    }
+    pub fn lookup(&self, system: &str, title: &str) -> Option<usize> {
+        self.platforms.get(system)?.get(title)?.first().copied()
+    }
+}
+
+type Last = Option<(Weak<Catalogue>, Arc<Export>)>;
+#[derive(Clone, Default)]
+pub(crate) struct ExportCache(Arc<Mutex<Last>>, Arc<Mutex<()>>);
+impl ExportCache {
+    pub(super) fn serial(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.1)
+    }
+    pub(super) fn get(
+        &self,
+        catalogue: &Arc<Catalogue>,
+        dir: &Path,
+        stop: &AtomicBool,
+        progress: impl FnOnce(),
+    ) -> Result<Arc<Export>> {
+        let mut last = self
+            .0
+            .lock()
+            .map_err(|_| "Cannot access the AI catalogue cache.")?;
+        if let Some((prev, e)) = &*last {
+            if prev.ptr_eq(&Arc::downgrade(catalogue)) {
+                return Ok(Arc::clone(e));
+            }
+        }
+        let path = dir.join("ai-catalogue-v1.bin");
+        let mut h = Sha256::new();
+        for (s, sig) in &catalogue.signatures {
+            h.update(s);
+            h.update([0]);
+            h.update(sig);
+            h.update([0]);
+        }
+        for e in &catalogue.entries {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Request cancelled.".into());
+            }
+            h.update(e.key());
+            h.update([0]);
+            h.update(e.guide_title());
+            h.update([0]);
+        }
+        let revision = super::hex(&h.finalize());
+        let cached=match fs::read(&path) {
+            Ok(b)=>Some(postcard::from_bytes::<Saved>(&b).map_err(|_|"Invalid saved AI catalogue. Remove ai-catalogue-v1.bin from the Degauss cache and retry.")?),
+            Err(e) if e.kind()==ErrorKind::NotFound=>None,
+            Err(e)=>return Err(format!("Cannot read the AI catalogue cache: {e}")),
+        };
+        let platforms = match cached {
+            Some(s) if s.revision == revision => {
+                if !s.platforms.iter().all(|(system, p)| {
+                    p.values().all(|ids| {
+                        !ids.is_empty()
+                            && ids.iter().all(|i| {
+                                catalogue.entries.get(*i).is_some_and(|e| {
+                                    public_title(&e.system) == *system
+                                        && matches!(e.row.kind, Kind::Play(_))
+                                })
+                            })
+                    })
+                }) {
+                    return Err("Invalid row in the saved AI catalogue. Remove ai-catalogue-v1.bin from the Degauss cache and retry.".into());
+                }
+                s.platforms
+            }
+            _ => {
+                progress();
+                let platforms = build(catalogue, stop)?;
+                let saved = Saved {
+                    revision,
+                    platforms,
+                };
+                let bytes = postcard::to_stdvec(&saved)
+                    .map_err(|e| format!("Cannot encode the AI catalogue: {e}"))?;
+                fs::create_dir_all(dir)
+                    .map_err(|e| format!("Cannot create the AI catalogue cache: {e}"))?;
+                crate::scraper::atomic_write(&path, &bytes, "AI catalogue")
+                    .map_err(|e| e.detail)?;
+                saved.platforms
+            }
+        };
+        let export = Arc::new(Export::new(platforms)?);
+        *last = Some((Arc::downgrade(catalogue), Arc::clone(&export)));
+        Ok(export)
+    }
+}
+fn missing(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+#[derive(Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+enum FileId {
+    #[cfg(unix)]
+    Inode(u64, u64),
+    Path(PathBuf),
+}
+#[derive(Clone)]
+struct Target {
+    id: FileId,
+    stem: String,
+    link: bool,
+}
+fn stem(p: &Path) -> String {
+    clean_title(&p.file_stem().unwrap_or_default().to_string_lossy())
+}
+
+fn metadata_target(p: &Path, link: bool) -> Result<Option<Target>> {
+    let real = match fs::canonicalize(p) {
+        Ok(v) => v,
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(format!("Cannot resolve indexed game: {e}")),
+    };
+    let m = match fs::metadata(&real) {
+        Ok(v) => v,
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(format!("Cannot inspect indexed game: {e}")),
+    };
+    if !m.is_file() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        if m.ino() != 0 {
+            FileId::Inode(m.dev(), m.ino())
+        } else {
+            FileId::Path(real.clone())
+        }
+    };
+    #[cfg(not(unix))]
+    let id = FileId::Path(real.clone());
+    Ok(Some(Target {
+        id,
+        stem: stem(&real),
+        link,
+    }))
+}
+fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf, Target>> {
+    let mut dirs: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
+    for p in paths {
+        if let (Some(d), Some(n)) = (p.parent(), p.file_name()) {
+            dirs.entry(d.to_owned()).or_default().insert(n.to_owned());
+        }
+    }
+    let mut out = HashMap::new();
+    for (d, mut wanted) in dirs {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Request cancelled.".into());
+        }
+        let ls = match fs::read_dir(&d) {
+            Ok(ls) => ls,
+            Err(e) if missing(&e) => continue,
+            Err(e) => return Err(format!("Cannot read game directory: {e}")),
+        };
+        #[cfg(unix)]
+        use std::os::unix::fs::{DirEntryExt, MetadataExt};
+        #[cfg(unix)]
+        let dev = fs::metadata(&d)
+            .map_err(|e| format!("Cannot identify game storage: {e}"))?
+            .dev();
+        for de in ls {
+            if wanted.is_empty() {
+                break;
+            }
+            if stop.load(Ordering::Relaxed) {
+                return Err("Request cancelled.".into());
+            }
+            let de = de.map_err(|e| format!("Cannot read game directory entry: {e}"))?;
+            if !wanted.remove(&de.file_name()) {
+                continue;
+            }
+            let p = de.path();
+            let ty = match de.file_type() {
+                Ok(t) => t,
+                Err(e) if missing(&e) => continue,
+                Err(e) => return Err(format!("Cannot identify installed game: {e}")),
+            };
+            if ty.is_symlink() {
+                if let Some(t) = metadata_target(&p, true)? {
+                    out.insert(p, t);
+                }
+            } else if ty.is_file() {
+                #[cfg(unix)]
+                let id = if de.ino() != 0 {
+                    FileId::Inode(dev, de.ino())
+                } else {
+                    FileId::Path(p.clone())
+                };
+                #[cfg(not(unix))]
+                let id = FileId::Path(p.clone());
+                let n = stem(&p);
+                out.insert(
+                    p,
+                    Target {
+                        id,
+                        stem: n,
+                        link: false,
+                    },
+                );
+            }
+        }
+        // A saved path may use different casing on a case-insensitive card or share.
+        for n in wanted {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Request cancelled.".into());
+            }
+            let p = d.join(n);
+            if let Some(t) = metadata_target(&p, true)? {
+                out.insert(p, t);
+            }
+        }
+    }
+    Ok(out)
+}
+#[derive(Hash, Eq, PartialEq)]
+enum Identity {
+    File(FileId),
+    Member(FileId, String),
+    Listing(PathBuf, String),
+}
+// Only strip recognised release annotations from the end of a name. A subtitle
+// in brackets remains a subtitle; the complete filename stays in the local launch row.
+fn release_year(s: &str) -> Option<&str> {
+    (s.len() == 4
+        && (s.starts_with("19") || s.starts_with("20"))
+        && s.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(s)
+}
+fn technical_tag(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    let words = s
+        .split([',', ';', '/', '+', ' ', '-'])
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>();
+    if !words.is_empty()
+        && words.iter().all(|x| {
+            matches!(
+                *x,
+                "usa"
+                    | "japan"
+                    | "europe"
+                    | "world"
+                    | "asia"
+                    | "brazil"
+                    | "canada"
+                    | "france"
+                    | "germany"
+                    | "spain"
+                    | "korea"
+                    | "taiwan"
+                    | "netherlands"
+                    | "australia"
+                    | "austria"
+                    | "sweden"
+                    | "italy"
+                    | "uk"
+                    | "eur"
+                    | "jap"
+                    | "jpn"
+                    | "us"
+                    | "j"
+                    | "e"
+                    | "u"
+                    | "en"
+                    | "fr"
+                    | "ja"
+                    | "es"
+                    | "it"
+                    | "pt"
+                    | "zh"
+                    | "ko"
+                    | "de"
+                    | "nl"
+                    | "sv"
+                    | "fi"
+                    | "da"
+                    | "no"
+                    | "pl"
+                    | "cs"
+                    | "ru"
+                    | "hu"
+                    | "english"
+                    | "japanese"
+                    | "french"
+                    | "german"
+                    | "england"
+                    | "ocs"
+                    | "ecs"
+                    | "aga"
+                    | "pal"
+                    | "ntsc"
+                    | "pd"
+                    | "unl"
+                    | "wip"
+            )
+        })
+    {
+        return true;
+    }
+    if s == "!" || s.starts_with("t+") || s.starts_with("t-") {
+        return true;
+    }
+    if s.len() == 4
+        && (s.starts_with("19") || s.starts_with("20"))
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'x' | b'?'))
+    {
+        return true;
+    }
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    if let Some((a, b)) = s.split_once(" of ") {
+        if digits(a) && digits(b) {
+            return true;
+        }
+    }
+    let dates = s.split(['-', '.']).collect::<Vec<_>>();
+    if dates.len() == 3 && dates.iter().all(|v| digits(v) && v.len() <= 4) {
+        return true;
+    }
+    if s.as_bytes()
+        .first()
+        .is_some_and(|b| b"abftohpuje".contains(b))
+        && s.get(1..).is_some_and(digits)
+    {
+        return true;
+    }
+    [
+        "revision", "rev", "version", "ver", "v", "set", "disk", "disc", "side", "cd", "tape",
+    ]
+    .iter()
+    .any(|pre| {
+        let Some(rest) = s.strip_prefix(pre) else {
+            return false;
+        };
+        let r = rest.trim_start_matches([' ', '.']);
+        if r.len() == 1 && r.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return *pre != "v";
+        }
+        r.starts_with(|c: char| c.is_ascii_digit())
+            && r.split(" of ").all(|v| {
+                v.bytes().all(|b| {
+                    b.is_ascii_digit() || b == b'.' || b == b'-' || (b'a'..=b'f').contains(&b)
+                })
+            })
+    })
+}
+fn compact(name: &str) -> (String, Option<String>) {
+    let mut rest = name.trim();
+    let mut kept = Vec::new();
+    let mut year = None;
+    while let Some(close) = rest.chars().last() {
+        let open = match close {
+            ')' => '(',
+            ']' => '[',
+            _ => break,
+        };
+        let Some(at) = rest.rfind(open) else { break };
+        let tag = &rest[at + 1..rest.len() - 1];
+        if tag.contains(['[', ']', '(', ')']) {
+            break;
+        }
+        if let Some(y) = release_year(tag) {
+            year = Some(y.to_owned());
+        } else if !technical_tag(tag) {
+            kept.push(&rest[at..]);
+        }
+        rest = rest[..at].trim_end();
+    }
+    let label = std::iter::once(rest)
+        .chain(kept.into_iter().rev())
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (
+        if label.is_empty() {
+            name.to_owned()
+        } else {
+            label
+        },
+        year,
+    )
+}
+fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
+    let paths = c
+        .entries
+        .iter()
+        .filter_map(|e| match &e.row.kind {
+            Kind::Play(Launch::File(p)) => Some(
+                crate::zip::split_member_path(p)
+                    .map(|(a, _)| a)
+                    .unwrap_or_else(|| p.clone()),
+            ),
+            _ => None,
+        })
+        .collect();
+    let targets = resolve(paths, stop)?;
+    // Multiple names/locations for the same physical target share one discovery row.
+    // Prefer the real file over an organiser link for artwork and launch.
+    type LaunchRows = Vec<(usize, String, bool)>;
+    let mut objects: HashMap<(&str, Identity), LaunchRows> = HashMap::new();
+    for (i, e) in c.entries.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Request cancelled.".into());
+        }
+        let (ident, title, link) = match &e.row.kind {
+            Kind::Play(Launch::File(p)) => {
+                if let Some((a, m)) = crate::zip::split_member_path(p) {
+                    let Some(t) = targets.get(&a) else { continue };
+                    let name = stem(Path::new(&m));
+                    (Identity::Member(t.id.clone(), m), name, t.link)
+                } else {
+                    let Some(t) = targets.get(p) else { continue };
+                    (Identity::File(t.id.clone()), t.stem.clone(), t.link)
+                }
+            }
+            Kind::Play(Launch::AmigaVision { install, title }) => (
+                Identity::Listing(install.clone(), title.clone()),
+                public_title(title),
+                false,
+            ),
+            _ => continue,
+        };
+        let title = public_title(&title);
+        if !title.is_empty() {
+            objects
+                .entry((&e.system, ident))
+                .or_default()
+                .push((i, title, link));
+        }
+    }
+    struct Copies {
+        label: String,
+        disk: String,
+        year: Option<String>,
+        ids: Vec<usize>,
+    }
+    let mut grouped: BTreeMap<(String, String), Vec<Copies>> = BTreeMap::new();
+    for ((system, _), mut entries) in objects {
+        entries.sort_by(|a, b| (a.2, &a.1, a.0).cmp(&(b.2, &b.1, b.0)));
+        let (i, filename, alias) = &entries[0];
+        let row = &c.entries[*i];
+        let indexed = public_game_title(row.guide_title(), &row.row.kind);
+        let file = match &row.row.kind {
+            Kind::Play(Launch::File(p)) => p.file_name().and_then(OsStr::to_str),
+            _ => None,
+        };
+        let title = if *alias
+            || indexed.is_empty()
+            || file.is_some_and(|f| f.eq_ignore_ascii_case(&indexed))
+        {
+            filename
+        } else {
+            &indexed
+        };
+        let (label, y) = compact(title);
+        let (disk, dy) = compact(filename);
+        grouped
+            .entry((public_title(system), label.to_lowercase()))
+            .or_default()
+            .push(Copies {
+                label,
+                disk,
+                year: y.or(dy),
+                ids: entries.into_iter().map(|v| v.0).collect(),
+            });
+    }
+    let mut result = Platforms::new();
+    for ((system, _), mut rows) in grouped {
+        rows.sort_by(|a, b| {
+            (&a.label, &a.disk, &a.year, &a.ids).cmp(&(&b.label, &b.disk, &b.year, &b.ids))
+        });
+        let different = rows
+            .iter()
+            .map(|r| r.disk.to_lowercase())
+            .collect::<HashSet<_>>()
+            .len()
+            > 1;
+        let years = rows
+            .iter()
+            .filter_map(|r| r.year.as_ref())
+            .collect::<HashSet<_>>()
+            .len()
+            > 1;
+        let base = rows[0].label.clone();
+        for row in rows {
+            let mut label = if different && !row.disk.eq_ignore_ascii_case(&base) {
+                if row.disk.to_lowercase().contains(&base.to_lowercase()) {
+                    row.disk
+                } else {
+                    format!("{base} ({})", row.disk)
+                }
+            } else {
+                base.clone()
+            };
+            if years {
+                if let Some(y) = row.year {
+                    label.push_str(&format!(" ({y})"));
+                }
+            }
+            result
+                .entry(system.clone())
+                .or_default()
+                .entry(label)
+                .or_default()
+                .extend(row.ids);
+        }
+    }
+    Ok(result)
+}
