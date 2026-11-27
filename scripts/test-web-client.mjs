@@ -593,6 +593,7 @@ test('Ask again belongs to the displayed answer, never runs on open, and is abse
     vm.runInContext(section('async function aiGuidesPage(', '\nasync function aiGuideAction('),ctx);
     await ctx.aiGuidesPage({results:true},2,{enabled:true,guide:{title:'Chosen games',intro:'Try these',games:[],ask_again_id:id}});
     assert.equal(calls.length,0);assert.equal(controls.has('Ask again'),Boolean(id));
+    assert.ok(controls.has('Change MiSTer layout'),'legacy answers keep their ordinary empty-view controls');
     if(id){assert.deepEqual(headings.at(-1).slice(0,2),['Ask again','Back to prompts']);await controls.get('Ask again').run();assert.deepEqual(calls,[['ai-ask-again',id]]);}
   }
 });
