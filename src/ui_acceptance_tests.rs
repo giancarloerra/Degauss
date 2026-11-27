@@ -680,6 +680,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     let local = guides::LocalGuide {
         heading: "Saved story".into(),
         intro: "Introduction.".into(),
+        unmatched: vec![],
         games: vec![guides::LocalGame {
             system: "NES".into(),
             note: "The recommendation.".into(),
@@ -705,6 +706,11 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .unwrap()
         .to_owned();
     let saved_bytes = std::fs::read(app.ai_guide_file()).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&saved_bytes).contains("unmatched"),
+        "old saves need no migration"
+    );
+    assert_eq!(visible["guide"]["unmatched"], json!([]));
     let hide_key = row_key(&local.games[0].row);
     app.settings.hidden_paths.push(hide_key.clone());
     assert!(app.web_ai_guides().unwrap()["guide"]["games"]
@@ -806,6 +812,10 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     // The previous result can outlive a browser tab or a prompt edit. Repeat the
     // displayed question, not a new prompt with the same name or another tab's result.
     let mut repeatable = local.clone();
+    repeatable.unmatched.push(guides::UnmatchedPick {
+        system: "Arcade".into(),
+        title: "Another edition".into(),
+    });
     repeatable.asked = Some(guides::Asked {
         id: "displayed-result".into(),
         question: "Which games use unusual controls?".into(),
@@ -828,6 +838,28 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .is_err());
     assert!(app.ai.job.is_none());
     app.ai_show_results(0);
+    assert!(app.here_label().contains("1 unmatched"));
+    let web = app.web_ai_guides().unwrap();
+    assert_eq!(web["guide"]["games"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        web["guide"]["unmatched"],
+        json!([{"system":"Arcade","title":"Another edition"}])
+    );
+    app.handle(Action::Context);
+    app.menu_list
+        .select(app.menu.iter().position(|s| s == AI_UNMATCHED).unwrap());
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::Browse);
+    assert!(app
+        .message
+        .as_ref()
+        .unwrap()
+        .contains("Arcade · Another edition"));
+    assert!(
+        app.handle(Action::Accept).is_none(),
+        "a read-only name cannot launch"
+    );
+    assert!(app.message.is_none() && app.ai_selected_pick() == Some(0));
     app.handle(Action::Context);
     let again = app.menu.iter().position(|s| s == AI_ASK_AGAIN).unwrap();
     app.menu_list.select(again);
@@ -858,6 +890,20 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         Some(0),
         "Back from the repeat must restore the same answer"
     );
+    let mut missing = repeatable;
+    missing.games.clear();
+    app.ai_received(missing);
+    assert!(app
+        .message
+        .as_ref()
+        .unwrap()
+        .contains("Arcade · Another edition"));
+    assert!(app.handle(Action::Quit).is_none());
+    assert!(app.ai_selected_pick().is_none());
+    app.handle(Action::Context);
+    assert!(app.menu.iter().any(|s| s == AI_ASK_AGAIN));
+    assert!(!app.menu.iter().any(|s| s == AI_PICK_INFO));
+    app.handle(Action::Quit);
     app.handle(Action::Quit);
     std::fs::write(app.ai_guide_file(), b"{").unwrap();
     app.ai_open(AiPage::Prompts);

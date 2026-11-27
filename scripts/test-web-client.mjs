@@ -597,6 +597,24 @@ test('Ask again belongs to the displayed answer, never runs on open, and is abse
   }
 });
 
+test('only verified AI picks enter the game browser; unmatched names are read-only and expand when nothing is playable', async () => {
+  for (const matched of [[],[{id:'game-1',name:'Installed',system:'A'}]]) {
+    const page={children:[],append(...nodes){this.children.push(...nodes);}}, rows=[],viewControl={hidden:true};
+    const ctx=vm.createContext({state:{epoch:1},$:id=>id==='web-view-control'?viewControl:page,
+      header(){},breadcrumbs(){},button:label=>({label}),el:(tag,attrs,...children)=>({tag,attrs,children:children.flat()}),
+      gameDetails(){},gameActions(){},renderBrowser:r=>{rows.push(...r);return {classList:{add(){}}};}});
+    vm.runInContext(section('async function aiGuidesPage(', '\nasync function aiGuideAction('),ctx);
+    await ctx.aiGuidesPage({results:true},1,{enabled:true,guide:{title:'Answer',intro:'Try these',games:matched,unmatched:[{system:'B',title:'Other edition'}]}});
+    const detail=page.children.find(n=>n.tag==='details');
+    assert.equal(detail.attrs.open,!matched.length);
+    assert.equal(detail.children[0].children[0],'Unmatched recommendations (1)');
+    const [name]=detail.children.find(n=>n.tag==='ul').children;
+    assert.equal(name.tag,'li');assert.deepEqual(Array.from(name.children),['B · Other edition']);
+    assert.deepEqual(rows.map(r=>r.id),matched.map(r=>r.id));
+    assert.equal(viewControl.hidden,!matched.length);
+  }
+});
+
 test('custom prompt edits live in their own attached menu; Last Prompt sits beside Lucky and reopens without a provider request', async () => {
   const buttons=[], page={children:[],append(...part){this.children.push(...part);}}, nav=[], dialogs=[], calls=[];
   const el=(tag,attrs,...children)=>({tag,attrs,children:children.flat(),append(...xs){this.children.push(...xs);},setAttribute(k,v){this.attrs[k]=v;}});

@@ -1009,10 +1009,18 @@ async function aiGuidesPage(route, epoch, statusReply) {
     const back=button('Back to prompts',()=>go('ai-guides'));
     if(!data.guide){header('Explore with AI',back);if(!data.error) page.append(notice('No saved prompt result yet.'));return;}
     const g=data.guide;
-    header(g.title, g.ask_again_id ? button('Ask again',()=>action('ai-ask-again',{answer_id:g.ask_again_id}),true) : null,back,button('Change MiSTer layout',()=>chooseView('ai-guides')));
+    header(g.title, g.ask_again_id ? button('Ask again',()=>action('ai-ask-again',{answer_id:g.ask_again_id}),true) : null,back,g.games.length ? button('Change MiSTer layout',()=>chooseView('ai-guides')) : null);
     breadcrumbs([{name:'Explore with AI',page:'ai-guides'},{name:g.title,page:'ai-guides',data:{results:true}}]);
     if (data.error && !data.unsaved) page.append(notice('Previously saved result: '+g.title));
-    page.append(el('p',{},g.intro));$('web-view-control').hidden=false;
+    page.append(el('p',{},g.intro));
+    if (g.unmatched?.length) {
+      page.append(el('details',{open:!g.games.length},
+        el('summary',{},'Unmatched recommendations ('+g.unmatched.length+')'),
+        el('p',{},'No installed match for:'),
+        el('ul',{},g.unmatched.map(p=>el('li',{},p.system+' · '+p.title)))));
+    }
+    if (!g.games.length) return;
+    $('web-view-control').hidden=false;
     const rows=g.games.map(game=>({...game,kind:'game',system_name:game.system_name||game.system,image:game.art,guideNote:game.note}));
     const view=renderBrowser(rows,gameDetails,gameActions,{games:true});
     view.classList.add('guide-results');page.append(view);return;

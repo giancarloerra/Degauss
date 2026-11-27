@@ -2,6 +2,17 @@ use crate::ai_guides as guides;
 const AI_RESUME: &str = "__degauss_ai_guide__";
 const AI_PICK_INFO: &str = "Why this game?";
 const AI_ASK_AGAIN: &str = "Ask again";
+const AI_UNMATCHED: &str = "Unmatched recommendations";
+fn ai_unmatched_text(g: &guides::LocalGuide) -> String {
+    let mut text = format!(
+        "{AI_UNMATCHED} ({})\nNo installed match for:",
+        g.unmatched.len()
+    );
+    for p in &g.unmatched {
+        text.push_str(&format!("\n{} · {}", p.system, p.title));
+    }
+    text
+}
 fn ai_view_place() -> ViewPlace {
     ViewPlace::Games {
         system: AI_RESUME.into(),
@@ -123,7 +134,7 @@ impl App {
                 let favorite=row_target(&p.row).is_some_and(|path|self.favorites.holds(&path));
                 let art=self.web_art(p.row.cover);
                 Some(json!({"id":id,"name":p.row.name,"system":p.system,"system_name":self.all_systems.iter().find(|s|s.def.id==p.system).map(|s|s.name()),"favorite":favorite,"genre":p.row.genre,"note":p.note,"art":art}))
-            }).collect();json!({"title":g.heading,"intro":g.intro,"games":items,"ask_again_id":g.asked.map(|q| q.id)})
+            }).collect();json!({"title":g.heading,"intro":g.intro,"games":items,"unmatched":g.unmatched,"ask_again_id":g.asked.map(|q| q.id)})
         })
         } else {
             None
@@ -173,7 +184,13 @@ impl App {
             self.ai_fail("No prompt result is available.".into());
             return;
         };
-        let no_picks = guide.games.is_empty().then(|| guide.intro.clone());
+        let no_picks = guide.games.is_empty().then(|| {
+            if guide.unmatched.is_empty() {
+                guide.intro.clone()
+            } else {
+                format!("{}\n\n{}", ai_unmatched_text(guide), guide.intro)
+            }
+        });
         let visible: Vec<_> = guide
             .games
             .iter()
@@ -653,9 +670,10 @@ impl App {
             self.ai.error = Some(error.clone());
             if !self.ai.web_only {
                 let message = match self.ai.guide.as_ref() {
-                    Some(answer) if answer.games.is_empty() => {
-                        format!("{}\n\n{error}", answer.intro)
-                    }
+                    Some(answer) if answer.games.is_empty() => format!(
+                        "{}\n\n{error}",
+                        self.message.as_deref().unwrap_or(&answer.intro)
+                    ),
                     _ => error,
                 };
                 self.ai_fail(message);

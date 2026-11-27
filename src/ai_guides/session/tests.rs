@@ -230,13 +230,24 @@ fn genuinely_missing_file_is_reuploaded_but_quota_failure_does_not_retry_or_samp
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 #[test]
-fn rejected_answer_preserves_remote_turn_but_never_becomes_replay_history() {
+fn both_providers_keep_verified_picks_without_retrying_or_replaying_unmatched_names() {
     for p in [Provider::OpenAi, Provider::Claude] {
         let (api, path, export, brief) = fixture(p);
         api.bad_title.set(true);
-        let error = exchange(&api, &path, p, &export, &brief, |_| {}).unwrap_err();
-        assert!(error.text.contains("Arcade: Not in the catalogue"));
-        assert!(load(&path).unwrap().last.is_none());
+        let answer = exchange(&api, &path, p, &export, &brief, |_| {}).unwrap();
+        assert_eq!(api.calls("answer").len(), 1, "no second paid request");
+        assert_eq!(answer.games.len(), 15);
+        assert_eq!(answer.unmatched.len(), 1);
+        assert_eq!(
+            (
+                &answer.unmatched[0].system[..],
+                &answer.unmatched[0].title[..]
+            ),
+            ("Arcade", "Not in the catalogue")
+        );
+        let history = load(&path).unwrap().last.unwrap().picks;
+        assert_eq!(history.len(), 15);
+        assert!(history.iter().all(|p| p.1 != "Not in the catalogue"));
         exchange(&api, &path, p, &export, &brief, |_| {}).unwrap();
         let a = api.calls("answer");
         assert_eq!(api.calls("upload").len(), 1);
@@ -382,6 +393,7 @@ fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games
         heading: "No matches".into(),
         intro: "No titles matched.".into(),
         games: vec![],
+        unmatched: vec![],
     };
     assert!(g.validate(&exp).is_ok());
     let pick = super::super::Pick {
@@ -389,9 +401,17 @@ fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games
         title: "Game 1".into(),
         note: "reason".into(),
     };
-    g.games.push(pick);
-    assert!(g.validate(&exp).is_err());
-    g.games[0].system = "Arcade".into();
+    g.games.push(pick.clone());
+    g.validate(&exp).unwrap();
+    assert!(
+        g.games.is_empty(),
+        "never select the same title on a different platform"
+    );
+    assert_eq!(g.unmatched[0].system, "NES");
+    g.games.push(super::super::Pick {
+        system: "Arcade".into(),
+        ..pick
+    });
     assert!(g.validate(&exp).is_ok());
     g.games.push(g.games[0].clone());
     assert!(g.validate(&exp).is_err());
@@ -414,6 +434,7 @@ fn a_platform_heading_and_unambiguous_capitalization_keep_the_real_launch_spelli
     let mut g = Guide {
         heading: "Picks".into(),
         intro: "Try these.".into(),
+        unmatched: vec![],
         games: vec![super::super::Pick {
             system: "[Arcade]".into(),
             title: "Eye of the Moon".into(),

@@ -221,6 +221,8 @@ Commands reject unknown fields.
   When the displayed answer has an `ask_again_id`, send it as the `answer_id` of
   `ai-ask-again` to repeat that question with a short request for different picks. A regular `ai-generate` sends the question unchanged, even when repeated. Both use the full catalogue and the provider chooses how many recommendations to return. An outdated answer ID is rejected, and an older saved
   answer without its original question does not offer Ask again.
+  The answer’s `games` array contains only installed matches with playable IDs. `unmatched` lists
+  provider names as `{system, title}` only; these entries have no ID, artwork or launch action.
   In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
   URLs belong to this frontend session. `ai-prompt` with null `previous` creates
   a prompt; send its existing text to edit it, or null `text` to delete it.

@@ -9916,7 +9916,13 @@ impl App {
                 .ai
                 .guide
                 .as_ref()
-                .map(|g| g.heading.clone())
+                .map(|g| {
+                    if g.unmatched.is_empty() {
+                        g.heading.clone()
+                    } else {
+                        format!("{} unmatched · {}", g.unmatched.len(), g.heading)
+                    }
+                })
                 .unwrap_or_else(|| guides::NAME.into());
         }
         if self.explore.active {

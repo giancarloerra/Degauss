@@ -498,6 +498,7 @@ impl App {
     fn explore_actions(&mut self) {
         let mut actions = vec![FILTER_GAMES.into(), SEARCH.into(), CLEAR_FILTERS.into()];
         let guide = self.ai.previous_explore.is_some();
+        if guide && self.ai.guide.as_ref().is_some_and(|g|!g.unmatched.is_empty()) {actions.insert(0,AI_UNMATCHED.into());}
         if guide && self.ai.guide.as_ref().is_some_and(|g|g.asked.is_some()) {actions.insert(0,AI_ASK_AGAIN.into());}
         if guide && self.ai_selected_pick().is_some() {actions.insert(0,AI_PICK_INFO.into());}
         if self
@@ -670,6 +671,11 @@ impl App {
                 _ => {}
             },
             ExploreMenu::Actions => match choice.as_str() {
+                AI_UNMATCHED => {
+                    self.screen = Screen::Browse;
+                    self.apply_geometry();
+                    self.message = self.ai.guide.as_ref().map(ai_unmatched_text);
+                }
                 AI_PICK_INFO => { if let Some(index)=self.ai_selected_pick(){self.ai_story(index);} },
                 AI_ASK_AGAIN => {
                     self.ai.selected=self.ai_selected_pick().unwrap_or(0);

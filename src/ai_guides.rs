@@ -230,11 +230,19 @@ pub struct Pick {
     pub title: String,
     pub note: String,
 }
+/// Provider names for display only. Unlike LocalGame, this has no launch target.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnmatchedPick {
+    pub system: String,
+    pub title: String,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Guide {
     pub heading: String,
     pub intro: String,
     pub games: Vec<Pick>,
+    #[serde(skip)]
+    unmatched: Vec<UnmatchedPick>,
 }
 fn guide_schema() -> Value {
     let text = json!({"type":"string"});
@@ -272,17 +280,21 @@ impl Guide {
             return Err("The provider returned an empty answer.".into());
         }
         let mut seen = HashSet::new();
-        for p in &mut self.games {
-            let (system, title, id) =
-                export.matched_pick(&p.system, &p.title).ok_or_else(|| {
-                    format!(
-                        "No exact installed match for {}: {}. No launch targets were accepted.",
-                        public_title(&p.system),
-                        public_title(&p.title)
-                    )
-                })?;
-            if !seen.insert(id) || p.note.trim().is_empty() {
-                return Err("The answer contains a repeated game or a missing explanation.".into());
+        for mut p in std::mem::take(&mut self.games) {
+            if p.system.trim().is_empty() || p.title.trim().is_empty() || p.note.trim().is_empty() {
+                return Err(
+                    "The answer contains a missing platform, game title or explanation.".into(),
+                );
+            }
+            let Some((system, title, id)) = export.matched_pick(&p.system, &p.title) else {
+                self.unmatched.push(UnmatchedPick {
+                    system: p.system,
+                    title: p.title,
+                });
+                continue;
+            };
+            if !seen.insert(id) {
+                return Err("The answer contains a repeated game.".into());
             }
             // History, artwork and launch resolution all use the actual catalogue spelling.
             if p.system != system {
@@ -291,6 +303,7 @@ impl Guide {
             if p.title != title {
                 p.title = title.to_owned();
             }
+            self.games.push(p);
         }
         Ok(())
     }
@@ -330,6 +343,8 @@ pub struct LocalGuide {
     pub heading: String,
     pub intro: String,
     pub games: Vec<LocalGame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched: Vec<UnmatchedPick>,
     pub recent: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<Asked>,
@@ -465,6 +480,7 @@ impl Job {
             heading: g.heading,
             intro: g.intro,
             games,
+            unmatched: g.unmatched,
             recent: vec![],
             asked: Some(ready.brief.asked),
         }))
