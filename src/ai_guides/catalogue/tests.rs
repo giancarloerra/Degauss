@@ -240,6 +240,7 @@ fn mra_board_revisions_and_timing_overrides_share_the_normal_arcade_launch() {
     let stop = AtomicBool::new(false);
     // On upgrade the same library index must not reuse the previous naming rules.
     let mut legacy = Sha256::new();
+    legacy.update(b"discovery-title-rules:2\0");
     for e in &c.entries {
         legacy.update(e.key());
         legacy.update([0]);
@@ -375,5 +376,59 @@ fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
         e.platforms["Arcade"].values().map(Vec::len).sum::<usize>(),
         13
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn physical_targets_are_stable_for_links_and_case_aliases() {
+    use std::os::unix::fs::symlink;
+    let root = testdir();
+    let games = root.join("Games");
+    fs::create_dir(&games).unwrap();
+    let game = games.join("Orbit.mra");
+    fs::write(&game, b"disk").unwrap();
+    let alias = root.join("Organised Orbit.mra");
+    symlink(&game, &alias).unwrap();
+    let directory_alias = root.join("Organised");
+    symlink(&games, &directory_alias).unwrap();
+    let other_case = games.join("oRBiT.mra");
+    let case_distinct = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&other_case)
+    {
+        Ok(_) => true,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+        Err(e) => panic!("{e}"),
+    };
+    let hard = games.join("Linked.mra");
+    fs::write(&hard, b"another disk").unwrap();
+    let second = root.join("Other hardlink name.mra");
+    fs::hard_link(&hard, &second).unwrap();
+    let paths = [
+        game.clone(),
+        alias.clone(),
+        directory_alias.join("Orbit.mra"),
+        other_case.clone(),
+        hard.clone(),
+        second.clone(),
+    ];
+    let cancelled = AtomicBool::new(false);
+    let first = resolve(paths.iter().cloned().collect(), &cancelled).unwrap();
+    let second_read = resolve(paths.iter().rev().cloned().collect(), &cancelled).unwrap();
+    // MiSTer's exFAT directory iterator can emit a new inode on every read of an
+    // unchanged ordinary file. Never use those numbers to identify the launch.
+    assert!(matches!(first[&game].id, FileId::Path(_)));
+    assert!(
+        first[&alias].id == first[&game].id
+            && first[&directory_alias.join("Orbit.mra")].id == first[&game].id
+    );
+    assert!(first[&alias].link && !first[&game].link);
+    assert_eq!(first[&other_case].id != first[&game].id, case_distinct);
+    assert!(first[&hard].id == first[&second].id && first[&hard].id != first[&game].id);
+    for p in paths {
+        assert!(first[&p].id == second_read[&p].id);
+    }
     fs::remove_dir_all(root).unwrap();
 }

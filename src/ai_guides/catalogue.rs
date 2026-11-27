@@ -93,7 +93,7 @@ impl ExportCache {
         let path = dir.join("ai-catalogue-v1.bin");
         let mut h = Sha256::new();
         // Naming changes invalidate the export without forcing a library-index rebuild.
-        h.update(b"discovery-title-rules:2\0");
+        h.update(b"discovery-title-rules:3\0");
         for (s, sig) in &catalogue.signatures {
             h.update(s);
             h.update([0]);
@@ -160,7 +160,7 @@ fn missing(e: &std::io::Error) -> bool {
 enum FileId {
     #[cfg(unix)]
     Inode(u64, u64),
-    Path(PathBuf),
+    Path(Arc<Path>),
 }
 #[derive(Clone)]
 struct Target {
@@ -172,12 +172,23 @@ fn stem(p: &Path) -> String {
     clean_title(&p.file_stem().unwrap_or_default().to_string_lossy())
 }
 
-fn metadata_target(p: &Path, link: bool) -> Result<Option<Target>> {
-    let real = match fs::canonicalize(p) {
-        Ok(v) => v,
-        Err(e) if missing(&e) => return Ok(None),
-        Err(e) => return Err(format!("Cannot resolve indexed game: {e}")),
-    };
+// Directory-entry inode numbers are not file identities on exFAT. Use the real
+// pathname for a single-link file. Only genuine hard links use stat's inode as their identity.
+// A case-insensitive mount may accept two spellings of the same canonical path.
+// Compare those live files rather than merging distinct names on case-sensitive media.
+type Spellings = HashMap<String, Vec<Arc<Path>>>;
+fn physical_target(real: PathBuf, link: bool, spellings: &mut Spellings) -> Result<Option<Target>> {
+    let stem = stem(&real);
+    let paths = spellings
+        .entry(real.to_string_lossy().to_lowercase())
+        .or_default();
+    if let Some(path) = paths.iter().find(|p| p.as_ref() == real) {
+        return Ok(Some(Target {
+            id: FileId::Path(path.clone()),
+            stem,
+            link,
+        }));
+    }
     let m = match fs::metadata(&real) {
         Ok(v) => v,
         Err(e) if missing(&e) => return Ok(None),
@@ -187,21 +198,45 @@ fn metadata_target(p: &Path, link: bool) -> Result<Option<Target>> {
         return Ok(None);
     }
     #[cfg(unix)]
-    let id = {
+    {
         use std::os::unix::fs::MetadataExt;
-        if m.ino() != 0 {
-            FileId::Inode(m.dev(), m.ino())
-        } else {
-            FileId::Path(real.clone())
+        if m.nlink() > 1 && m.ino() != 0 {
+            return Ok(Some(Target {
+                id: FileId::Inode(m.dev(), m.ino()),
+                stem,
+                link,
+            }));
         }
-    };
-    #[cfg(not(unix))]
-    let id = FileId::Path(real.clone());
+        for path in paths.iter() {
+            let original = match fs::metadata(path) {
+                Ok(v) => v,
+                Err(e) if missing(&e) => continue,
+                Err(e) => return Err(format!("Cannot inspect indexed game: {e}")),
+            };
+            if m.ino() != 0 && (original.dev(), original.ino()) == (m.dev(), m.ino()) {
+                return Ok(Some(Target {
+                    id: FileId::Path(path.clone()),
+                    stem,
+                    link,
+                }));
+            }
+        }
+    }
+    let path: Arc<Path> = real.into();
+    paths.push(path.clone());
     Ok(Some(Target {
-        id,
-        stem: stem(&real),
+        id: FileId::Path(path),
+        stem,
         link,
     }))
+}
+fn metadata_target(p: &Path, link: bool, spellings: &mut Spellings) -> Result<Option<Target>> {
+    let real = match fs::canonicalize(p) {
+        Ok(v) => v,
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(format!("Cannot resolve indexed game: {e}")),
+    };
+    physical_target(real, link, spellings)
 }
 fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf, Target>> {
     let mut dirs: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
@@ -211,6 +246,7 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
         }
     }
     let mut out = HashMap::new();
+    let mut spellings = Spellings::new();
     for (d, mut wanted) in dirs {
         if stop.load(Ordering::Relaxed) {
             return Err("Request cancelled.".into());
@@ -220,12 +256,8 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
             Err(e) if missing(&e) => continue,
             Err(e) => return Err(format!("Cannot read game directory: {e}")),
         };
-        #[cfg(unix)]
-        use std::os::unix::fs::{DirEntryExt, MetadataExt};
-        #[cfg(unix)]
-        let dev = fs::metadata(&d)
-            .map_err(|e| format!("Cannot identify game storage: {e}"))?
-            .dev();
+        let real_dir =
+            fs::canonicalize(&d).map_err(|e| format!("Cannot resolve game directory: {e}"))?;
         for de in ls {
             if wanted.is_empty() {
                 break;
@@ -244,27 +276,15 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
                 Err(e) => return Err(format!("Cannot identify installed game: {e}")),
             };
             if ty.is_symlink() {
-                if let Some(t) = metadata_target(&p, true)? {
+                if let Some(t) = metadata_target(&p, true, &mut spellings)? {
                     out.insert(p, t);
                 }
             } else if ty.is_file() {
-                #[cfg(unix)]
-                let id = if de.ino() != 0 {
-                    FileId::Inode(dev, de.ino())
-                } else {
-                    FileId::Path(p.clone())
-                };
-                #[cfg(not(unix))]
-                let id = FileId::Path(p.clone());
-                let n = stem(&p);
-                out.insert(
-                    p,
-                    Target {
-                        id,
-                        stem: n,
-                        link: false,
-                    },
-                );
+                if let Some(t) =
+                    physical_target(real_dir.join(de.file_name()), false, &mut spellings)?
+                {
+                    out.insert(p, t);
+                }
             }
         }
         // A saved path may use different casing on a case-insensitive card or share.
@@ -273,7 +293,7 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
                 return Err("Request cancelled.".into());
             }
             let p = d.join(n);
-            if let Some(t) = metadata_target(&p, true)? {
+            if let Some(t) = metadata_target(&p, true, &mut spellings)? {
                 out.insert(p, t);
             }
         }
