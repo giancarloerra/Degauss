@@ -1,5 +1,23 @@
 use super::*;
 use std::{cell::RefCell, collections::BTreeMap};
+#[test]
+fn claude_reports_its_low_credit_400_without_echoing_the_raw_response() {
+    let billing = json!({"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Extra account-specific details."});
+    let failure = credit_balance_failure(Provider::Claude, 400, &billing).unwrap();
+    assert_eq!(
+        (failure.status, failure.code.as_str()),
+        (400, "insufficient_quota")
+    );
+    assert!(failure.text.contains("Plans & Billing") && !failure.text.contains("account-specific"));
+    assert!(credit_balance_failure(Provider::OpenAi, 400, &billing).is_none());
+    assert!(credit_balance_failure(Provider::Claude, 401, &billing).is_none());
+    assert!(credit_balance_failure(
+        Provider::Claude,
+        400,
+        &json!({"type":"invalid_request_error","message":"invalid request parameter"})
+    )
+    .is_none());
+}
 struct Probe {
     p: Provider,
     seen: RefCell<Vec<(String, Value)>>,

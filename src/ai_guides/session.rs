@@ -94,6 +94,9 @@ impl Api for Client<'_> {
             return Ok(v);
         }
         let e = &v["error"];
+        if let Some(failure) = credit_balance_failure(self.p, r.status, e) {
+            return Err(failure);
+        }
         let code = [&e["details"]["error_code"], &e["code"], &e["type"]]
             .iter()
             .find_map(|c| c.as_str())
@@ -156,6 +159,22 @@ impl Api for Client<'_> {
             text: format!("{}: {why} (HTTP {}).", self.p.label(), r.status),
         })
     }
+}
+// Anthropic returns this billing refusal as HTTP 400 with no specific error code.
+// Keep it distinct from an invalid request, and never display the raw provider message.
+fn credit_balance_failure(provider: Provider, status: u16, error: &Value) -> Option<Failure> {
+    (provider == Provider::Claude
+        && status == 400
+        && error["type"] == "invalid_request_error"
+        && error["message"]
+            .as_str()?
+            .starts_with("Your credit balance is too low to access the Anthropic API"))
+    .then(|| Failure {
+        status,
+        code: "insufficient_quota".into(),
+        text: "Claude: API credit balance is too low. Add credit in Plans & Billing (HTTP 400)."
+            .into(),
+    })
 }
 fn ref_id(v: &Value) -> Remote<String> {
     v["id"]
