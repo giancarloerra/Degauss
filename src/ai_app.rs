@@ -543,7 +543,7 @@ impl App {
         if let Some(e) = &self.ai.error {
             crate::note(&format!("Explore with AI: {e}"));
         }
-        self.ai.progress = "Reading indexed games".into();
+        self.ai.progress = "Preparing the request".into();
         if !web {
             self.ai_menu(AiPage::Working);
         }

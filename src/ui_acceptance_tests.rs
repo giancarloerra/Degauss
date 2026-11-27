@@ -868,6 +868,8 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .unwrap()
         .contains("saved answer"));
     app.ai_start("Whole-library guide".into(), false).unwrap();
+    assert_eq!(app.web_ai_guides().unwrap()["progress"],"Preparing the request",
+        "a warm request must not claim that a system index is being read before the worker reports one");
     // The preflight worker can queue confirmation, but Cancel must always win and
     // must not overwrite the last saved guide, even if a terminal event is waiting.
     app.ai_cancel();
