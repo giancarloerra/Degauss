@@ -3413,7 +3413,7 @@ Degauss asks before uploading the full catalogue for the first time, or when its
 The file contains one system heading and one line per title, not ROMs, paths or artwork.
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
-The provider decides which games to recommend and how many. Degauss checks each returned
+The catalogue tells the provider what is installed. It uses its own game knowledge for recommendations, gameplay comparisons and history; you do not need scraped descriptions or genre tags. The provider decides which games to recommend and how many. Degauss checks each returned
 system and title against this catalogue before offering to launch it. If the catalogue does
 not fit the model’s context or the account’s limits, Degauss reports that rather than sending a sample.
 

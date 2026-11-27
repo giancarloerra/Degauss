@@ -435,7 +435,7 @@ fn exchange(
                     s.conversation = Some(id);
                 }
                 s.attached = true;
-                let answer = read_answer(p, &v).and_then(|a| {
+                let answer = read_answer(p, &v).and_then(|mut a| {
                     a.validate(export)?;
                     Ok(a)
                 });

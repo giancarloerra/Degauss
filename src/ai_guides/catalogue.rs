@@ -65,6 +65,27 @@ impl Export {
     pub fn lookup(&self, system: &str, title: &str) -> Option<usize> {
         self.platforms.get(system)?.get(title)?.first().copied()
     }
+    pub(super) fn matched_pick(&self, system: &str, title: &str) -> Option<(&str, &str, usize)> {
+        // Prefer literal spelling. A case-only variation is safe only when the
+        // complete name identifies one entry; never remove title punctuation or a variant.
+        fn spelling<'a, V>(
+            map: &'a BTreeMap<String, V>,
+            text: &str,
+        ) -> Option<(&'a String, &'a V)> {
+            if let Some(exact) = map.get_key_value(text) {
+                return Some(exact);
+            }
+            let mut possible = map.iter().filter(|(key, _)| key.eq_ignore_ascii_case(text));
+            let only = possible.next()?;
+            possible.next().is_none().then_some(only)
+        }
+        let (platform, titles) = spelling(&self.platforms, system).or_else(|| {
+            let heading = system.strip_prefix('[')?.strip_suffix(']')?;
+            spelling(&self.platforms, heading)
+        })?;
+        let (name, ids) = spelling(titles, title)?;
+        Some((platform, name, *ids.first()?))
+    }
 }
 
 type Last = Option<(Weak<Catalogue>, Arc<Export>)>;

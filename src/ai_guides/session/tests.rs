@@ -126,6 +126,17 @@ fn regular_clicks_are_identical_again_is_explicit_and_both_share_a_single_file()
             assert_eq!(g.games.len(), 16, "no ten-pick cap");
         }
         let turns = api.calls("answer");
+        let instruction = turns[0][if p == Provider::OpenAi {
+            "instructions"
+        } else {
+            "system"
+        }]
+        .as_str()
+        .unwrap();
+        assert!(
+            instruction.contains("own knowledge of games")
+                && instruction.contains("do not need genre tags")
+        );
         assert_eq!(api.calls("upload"), [json!(exp.text)]);
         assert_eq!(api.calls("count").len(), 1);
         assert_eq!(latest_question(&turns[0], p), b.asked.question);
@@ -367,4 +378,49 @@ fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games
     g.games.push(g.games[0].clone());
     assert!(g.validate(&exp).is_err());
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_platform_heading_and_unambiguous_capitalization_keep_the_real_launch_spelling() {
+    let export = Export::new(BTreeMap::from([(
+        "Arcade".into(),
+        BTreeMap::from([
+            ("Eye Of The Moon".into(), vec![0]),
+            ("Vs. Orbit".into(), vec![1]),
+            ("[Prototype]".into(), vec![2]),
+            ("Rally".into(), vec![3]),
+            ("RALLY".into(), vec![4]),
+        ]),
+    )]))
+    .unwrap();
+    let mut g = Guide {
+        heading: "Picks".into(),
+        intro: "Try these.".into(),
+        games: vec![super::super::Pick {
+            system: "[Arcade]".into(),
+            title: "Eye of the Moon".into(),
+            note: "Reason.".into(),
+        }],
+    };
+    g.validate(&export).unwrap();
+    assert_eq!(
+        (&g.games[0].system[..], &g.games[0].title[..]),
+        ("Arcade", "Eye Of The Moon")
+    );
+    assert_eq!(
+        export.lookup(&g.games[0].system, &g.games[0].title),
+        Some(0)
+    );
+    assert_eq!(
+        export.matched_pick("arcade", "[Prototype]"),
+        Some(("Arcade", "[Prototype]", 2))
+    );
+    assert_eq!(
+        export.matched_pick("Arcade", "Rally"),
+        Some(("Arcade", "Rally", 3))
+    );
+    assert!(export.matched_pick("Arcade", "rally").is_none()); // Two real case variants.
+    assert!(export.matched_pick("Arcade", "Orbit").is_none()); // Not the title Vs. Orbit.
+    assert!(export.matched_pick("Arcade", "Prototype").is_none()); // Title brackets are literal.
+    assert!(export.matched_pick("NES", "Eye Of The Moon").is_none()); // Never switch platforms.
 }
