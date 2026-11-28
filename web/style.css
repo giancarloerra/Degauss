@@ -16,7 +16,7 @@ body,input,button,select,textarea{font-family:var(--interface-font,Degauss),sans
 
 /* Browser-only treatment, shared with the public site's media styling. */
 .web-view-control{max-width:24rem;margin-bottom:var(--space-lg)}
-.browser-view{min-width:0}.browser-details .row.selected{background:var(--accent)}
+.browser-view{min-width:0}.browser-details .row.selected{background:var(--accent);color:var(--accent-text)}.browser-details .row.selected>.open{color:var(--text)}
 .selection-navigation{display:flex;align-items:center;justify-content:center;gap:1rem;margin-top:1rem}
 .browser-details{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:var(--space-lg);align-items:start}
 .browser-details>.rows{max-height:70dvh;overflow:auto}.browser-details>.selected-entry{position:sticky;top:1rem;min-width:0}
