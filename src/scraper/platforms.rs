@@ -269,6 +269,7 @@ mod tests {
             "PocketStation",
             "QL",
             "RX78",
+            "SC3000",
             "Specialist",
             "SonySMC777",
             "SharpMZ2500",
