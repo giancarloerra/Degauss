@@ -592,7 +592,9 @@ impl App {
 
     fn explore_menu_value(&self, at: usize) -> String {
         match &self.explore.menu {
-            ExploreMenu::Fields if at == crate::explore::Facet::ALL.len() => self.explore.query.play_history.label().into(),
+            ExploreMenu::Fields if at == crate::explore::Facet::ALL.len() => {
+                self.explore.query.play_history.label().into()
+            },
             ExploreMenu::Fields => crate::explore::Facet::ALL
                 .get(at)
                 .map(|facet| self.explore.query.label(*facet))
@@ -613,9 +615,11 @@ impl App {
         match self.explore.menu.clone() {
             ExploreMenu::Fields => {
                 if at == crate::explore::Facet::ALL.len() {
-                    let choices=crate::explore::PlayHistory::VALUES;
-                    self.explore_menu(ExploreMenu::PlayHistory, choices.iter().map(|v|v.label().into()).collect());
-                    if let Some(i)=choices.iter().position(|v|*v==self.explore.query.play_history) {self.menu_list.select(i);}
+                    let choices = crate::explore::PlayHistory::VALUES;
+                    self.explore_menu(ExploreMenu::PlayHistory, choices.iter().map(|v| v.label().into()).collect());
+                    if let Some(i) = choices.iter().position(|v| *v == self.explore.query.play_history) {
+                        self.menu_list.select(i);
+                    }
                     return true;
                 }
                 let Some(facet) = crate::explore::Facet::ALL.get(at).copied() else {
@@ -651,10 +655,12 @@ impl App {
                 self.explore_menu(ExploreMenu::Values(facet), rows);
             }
             ExploreMenu::PlayHistory => {
-                if let Some(value)=crate::explore::PlayHistory::VALUES.get(at) {
-                    self.explore.query.play_history=*value; self.filter_explore(false);
+                if let Some(value) = crate::explore::PlayHistory::VALUES.get(at) {
+                    self.explore.query.play_history = *value;
+                    self.filter_explore(false);
                 }
-                self.explore_fields();self.menu_list.select(crate::explore::Facet::ALL.len());
+                self.explore_fields();
+                self.menu_list.select(crate::explore::Facet::ALL.len());
             }
             ExploreMenu::Values(facet) => {
                 if let Some(choice) = self.explore.choices.get(at) {
