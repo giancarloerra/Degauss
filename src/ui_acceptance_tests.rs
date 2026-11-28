@@ -742,12 +742,13 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
     app.ai_open(AiPage::Prompts);
     assert_eq!(app.menu[0], guides::LUCKY);
-    assert_eq!(app.menu[1], "Last Prompt");
+    assert_eq!(&app.menu[1..3], &[guides::QUICK, "Last Prompt"]);
     assert_eq!(
         guides::PROMPTS.iter().map(|p| p.0).collect::<Vec<_>>(),
         ["Hidden gems", "Quick sessions"]
     );
     assert!(app.menu.iter().all(|s| s == guides::LUCKY
+        || s == guides::QUICK
         || s == "Last Prompt"
         || guides::PROMPTS.iter().any(|p| p.0 == s)
         || s == "My guide"));
@@ -757,6 +758,22 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(app.menu, ["Manage custom prompts", "AI settings"]);
     app.handle(Action::Quit);
     app.menu_list.select(1);
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::NameKeyboard);
+    let unchanged = std::fs::read(app.ai_user_file()).unwrap();
+    app.ai_finish_input(String::new());
+    assert!(app.message.take().unwrap().contains("1–2000") && app.ai.job.is_none());
+    app.handle(Action::Quit);
+    assert!(app.ai.page == Some(AiPage::Prompts));
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
+    app.ai_choose(AiPage::Prompts, 1).unwrap();
+    app.name_keyboard_draft = "Which games have unusual controls?".into();
+    app.finish_name_keyboard();
+    assert!(app.ai.job.is_some() && app.ai.page == Some(AiPage::Working));
+    app.ai_cancel();
+    assert_eq!(std::fs::read(app.ai_user_file()).unwrap(), unchanged);
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
+    app.menu_list.select(2);
     app.handle(Action::Accept);
     assert_eq!(app.screen, Screen::Browse);
     assert_eq!(app.current_view_place(), Some(ai_view_place()));
@@ -983,7 +1000,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         initial_key
     );
     let visibility = WebHomeEdit::Visibility {
-        key: crate::home::category_key(guides::NAME),
+        key: crate::home::category_key(guides::HOME_CATEGORY),
         visible: false,
     };
     assert!(app.web_edit_home(visibility).is_err());

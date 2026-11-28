@@ -36,7 +36,7 @@ impl App {
                     .ok_or_else(|| web_error("Refresh the target folder first."))?;
                 match &target.target {
                     crate::home::Target::Category { category } => match category.as_str() {
-                        guides::NAME => ai_view_place(),
+                        guides::HOME_CATEGORY => ai_view_place(),
                         crate::explore::NAME => ViewPlace::Games {
                             system: crate::explore::STATE_ID.into(),
                             place: "explore".into(),

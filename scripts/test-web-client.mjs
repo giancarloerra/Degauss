@@ -530,6 +530,7 @@ test('guide status failures retain Cancel, retry a read once, and never regenera
 
 test('Home suppresses sidebar destinations, never same-named games or folders or an intentionally filed link', () => {
   const html=readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
+  assert.match(html,/data-home-category="Explore with AI"[^>]*>Discover with AI<\/a>/,'the visible rename must keep the original category identity for saved shortcuts');
   const nav=[...html.matchAll(/<a[^>]*href="(#[^"]+)"[^>]*data-home-category="([^"]+)"[^>]*>/g)]
     .map(([,hash,homeCategory])=>({hash,dataset:{homeCategory}}));
   const ctx=vm.createContext({$:()=>({querySelectorAll:()=>nav})});
@@ -616,7 +617,24 @@ test('only verified AI picks enter the game browser; unmatched names are read-on
   }
 });
 
-test('custom prompt edits live in their own attached menu; Last Prompt sits beside Lucky and reopens without a provider request', async () => {
+test('quick questions use the existing generation action once without naming or saving a prompt', async () => {
+  const calls=[],buttons=new Map(); let dialog;
+  const ctx=vm.createContext({state:{epoch:1},$:()=>({append(){}}),header(){},el:(tag,attrs)=>({tag,attrs,append(){}}),
+    field:(label,control)=>({label,control}),button:(name,run)=>{buttons.set(name,run);return {};},
+    formModal:(title,fields,send,label)=>{dialog={title,fields,send,label};},
+    aiGuideAction:(_r,_e,action,args)=>calls.push([action,args])});
+  vm.runInContext(section('async function aiGuidesPage(', '\nasync function aiGuideAction('),ctx);
+  await ctx.aiGuidesPage({},1,{enabled:true,prompts:[],builtins:[]});
+  buttons.get('Ask quick question')();
+  assert.equal(dialog.label,'Send');assert.equal(dialog.fields.length,1);
+  const {control}=dialog.fields[0]; assert.equal(control.tag,'textarea'); assert.ok(control.attrs.required);
+  assert.deepEqual(calls,[],'opening or dismissing the form must not generate anything');
+  control.value='Find short Arcade games.';await dialog.send();
+  assert.equal(calls.length,1);assert.equal(calls[0][0],'ai-generate');
+  assert.deepEqual(Object.keys(calls[0][1]),['question']);assert.equal(calls[0][1].question,control.value);
+});
+
+test('custom prompt edits live in their own attached menu; Last Prompt reopens without a provider request', async () => {
   const buttons=[], page={children:[],append(...part){this.children.push(...part);}}, nav=[], dialogs=[], calls=[];
   const el=(tag,attrs,...children)=>({tag,attrs,children:children.flat(),append(...xs){this.children.push(...xs);},setAttribute(k,v){this.attrs[k]=v;}});
   const ctx=vm.createContext({state:{epoch:1},location:{hash:'#ai-guides'},$:()=>page,header(){},notice(){},field(){},select:()=>({value:'search'}),el,
@@ -626,8 +644,8 @@ test('custom prompt edits live in their own attached menu; Last Prompt sits besi
   const model={enabled:true,guide:{title:'Picks'},builtins:[['Hidden gems','q1'],['Quick sessions','q2']],prompts:[['My request','custom question']]};
   await ctx.aiGuidesPage({},1,model);
   const primary=page.children.find(e=>e?.attrs?.class==='actions prompt-primary');
-  assert.deepEqual(primary.children.map(x=>x.label),['I’m Feeling Lucky','Last Prompt']);
-  primary.children[1].run();assert.equal(nav[0][0],'ai-guides');assert.equal(nav[0][1].results,true);assert.equal(calls.length,0);
+  assert.deepEqual(primary.children.map(x=>x.label),['I’m Feeling Lucky','Ask quick question','Last Prompt']);
+  primary.children[2].run();assert.equal(nav[0][0],'ai-guides');assert.equal(nav[0][1].results,true);assert.equal(calls.length,0);
   assert.ok(!buttons.some(b=>['Edit prompt','Delete prompt'].includes(b.label)));
   const menu=buttons.find(b=>b.attrs['aria-label']==='Options for My request');
   assert.ok(menu);menu.run();assert.equal(dialogs[0].title,'My request');

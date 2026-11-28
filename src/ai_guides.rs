@@ -12,7 +12,17 @@ use std::sync::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const NAME: &str = "Explore with AI";
+pub const NAME: &str = "Discover with AI";
+// This is a persisted Home category, not its display label.
+pub const HOME_CATEGORY: &str = "Explore with AI";
+pub fn category_label(category: &str) -> &str {
+    if category == HOME_CATEGORY {
+        NAME
+    } else {
+        category
+    }
+}
+pub const QUICK: &str = "Ask quick question";
 pub const LUCKY: &str = "I’m Feeling Lucky";
 pub const LUCKY_PROMPT: &str = "Pick games from my library worth trying. Say what you actually do in each game and one specific reason to play it. Vary the picks; stick to the games and don’t force a connection.";
 pub const PROMPTS: &[(&str, &str)] = &[
@@ -280,22 +290,28 @@ impl Guide {
             return Err("The provider returned an empty answer.".into());
         }
         let mut seen = HashSet::new();
+        let mut unmatched_names = HashSet::new();
         for mut p in std::mem::take(&mut self.games) {
+            let matched = export.matched_pick(&p.system, &p.title);
+            if let Some((_, _, id)) = matched {
+                if !seen.insert(id) {
+                    continue;
+                }
+            } else if !unmatched_names.insert((p.system.clone(), p.title.clone())) {
+                continue;
+            }
             if p.system.trim().is_empty() || p.title.trim().is_empty() || p.note.trim().is_empty() {
                 return Err(
                     "The answer contains a missing platform, game title or explanation.".into(),
                 );
             }
-            let Some((system, title, id)) = export.matched_pick(&p.system, &p.title) else {
+            let Some((system, title, _)) = matched else {
                 self.unmatched.push(UnmatchedPick {
                     system: p.system,
                     title: p.title,
                 });
                 continue;
             };
-            if !seen.insert(id) {
-                return Err("The answer contains a repeated game.".into());
-            }
             // History, artwork and launch resolution all use the actual catalogue spelling.
             if p.system != system {
                 p.system = system.to_owned();

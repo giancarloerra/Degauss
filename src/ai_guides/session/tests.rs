@@ -82,6 +82,10 @@ impl Api for Probe {
                 let mut games:Vec<_>=(0..16).map(|i|json!({"system":"Arcade","title":format!("Game {i}"),"note":"A reason"})).collect();
                 if self.bad_title.replace(false) {
                     games[0]["title"] = json!("Not in the catalogue");
+                    games.push(json!({"system":"Arcade","title":"Not in the catalogue","note":"Second mention"}));
+                    games.push(
+                        json!({"system":"[Arcade]","title":"game 2","note":"Second mention"}),
+                    );
                 }
                 let text =
                     json!({"heading":"Picks","intro":"Installed picks","games":games}).to_string();
@@ -237,6 +241,8 @@ fn both_providers_keep_verified_picks_without_retrying_or_replaying_unmatched_na
         let answer = exchange(&api, &path, p, &export, &brief, |_| {}).unwrap();
         assert_eq!(api.calls("answer").len(), 1, "no second paid request");
         assert_eq!(answer.games.len(), 15);
+        assert_eq!(answer.games[1].title, "Game 2");
+        assert_eq!(answer.games[1].note, "A reason");
         assert_eq!(answer.unmatched.len(), 1);
         assert_eq!(
             (
@@ -414,7 +420,18 @@ fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games
     });
     assert!(g.validate(&exp).is_ok());
     g.games.push(g.games[0].clone());
-    assert!(g.validate(&exp).is_err());
+    g.games[1].note.clear();
+    g.validate(&exp).unwrap();
+    assert_eq!(g.games.len(), 1);
+    assert_eq!(
+        (&g.games[0].title[..], &g.games[0].note[..]),
+        ("Game 1", "reason")
+    );
+    g.games[0].note.clear();
+    assert!(
+        g.validate(&exp).is_err(),
+        "a genuinely malformed unique pick is still reported"
+    );
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 

@@ -550,7 +550,7 @@ async function renderRoute() {
   try {
     const route = currentRoute(); state.route = route; $('navigation').classList.remove('open'); $('nav-toggle').setAttribute('aria-expanded', 'false');
     $('web-view-control').hidden = !['home','library','browse','explore','collections','history','updates','cores','scripts'].includes(route.page) || Boolean(route.edit);
-    const name = route.page === 'ai-guides' ? 'Explore with AI' : pageNames[route.page] || 'Page';
+    const name = route.page === 'ai-guides' ? 'Discover with AI' : pageNames[route.page] || 'Page';
     header(name); breadcrumbs(route.page === 'home' ? [] : [{ name, page: route.page }]);
     $('page-loading').textContent = 'Loading ' + name + '…'; $('page-loading').hidden = false; $('page').setAttribute('aria-busy', 'true');
     document.querySelectorAll('nav a').forEach(a => { if (a.hash.slice(1) === route.page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
@@ -946,7 +946,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
   if (route.setup || !data.enabled) {
     const provider = select([['OpenAi','OpenAI'],['Claude','Claude']], data.provider);
     const enabled = select([['off','Off'],['on','On']], data.enabled ? 'on' : 'off');
-    header('Explore with AI / Setup');
+    header('Discover with AI / Setup');
     page.append(field('Show on Home', enabled), field('Provider', provider),
       button('Save settings', () => action('ai-setup', { revision: data.revision, enabled: enabled.value === 'on', provider: provider.value })),
       notice((data.provider === 'OpenAi' ? 'OpenAI' : 'Claude') + (data.configured ? ': a key is saved.' : ': no key saved.')));
@@ -967,7 +967,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
     if (data.enabled) page.append(button('Open prompts', () => go('ai-guides')));
     return;
   }
-  header('Explore with AI', button('Settings', () => go('ai-guides', { setup:true })));
+  header('Discover with AI', button('Settings', () => go('ai-guides', { setup:true })));
   if (data.busy) {
     const status = notice(data.progress || 'Reading library…'), hash = location.hash;
     status.setAttribute('role','status');
@@ -1007,11 +1007,11 @@ async function aiGuidesPage(route, epoch, statusReply) {
   if (data.error) page.append(notice(data.error));
   if (route.results) {
     const back=button('Back to prompts',()=>go('ai-guides'));
-    if(!data.guide){header('Explore with AI',back);if(!data.error) page.append(notice('No saved prompt result yet.'));return;}
+    if(!data.guide){header('Discover with AI',back);if(!data.error) page.append(notice('No saved prompt result yet.'));return;}
     const g=data.guide;
     const onlyUnmatched=!g.games.length && Boolean(g.unmatched?.length);
     header(g.title, g.ask_again_id ? button('Ask again',()=>action('ai-ask-again',{answer_id:g.ask_again_id}),true) : null,back,onlyUnmatched ? null : button('Change MiSTer layout',()=>chooseView('ai-guides')));
-    breadcrumbs([{name:'Explore with AI',page:'ai-guides'},{name:g.title,page:'ai-guides',data:{results:true}}]);
+    breadcrumbs([{name:'Discover with AI',page:'ai-guides'},{name:g.title,page:'ai-guides',data:{results:true}}]);
     if (data.error && !data.unsaved) page.append(notice('Previously saved result: '+g.title));
     page.append(el('p',{},g.intro));
     if (g.unmatched?.length) {
@@ -1027,9 +1027,13 @@ async function aiGuidesPage(route, epoch, statusReply) {
     view.classList.add('guide-results');page.append(view);return;
   }
   const generate = question => action('ai-generate', { question });
+  const quick=button('Ask quick question',()=>{
+    const question=el('textarea',{required:true,maxlength:2000});
+    return formModal('Ask quick question',[field('Question',question)],()=>generate(question.value),'Send');
+  });
   const last=button('Last Prompt',()=>go('ai-guides',{results:true}));last.disabled=!data.guide;
   if (last.disabled) last.title='No saved prompt result yet';
-  page.append(el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),last));
+  page.append(el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),quick,last));
   page.append(el('h2',{class:'prompt-heading'},'Examples'),el('div',{class:'actions'},data.builtins.map(([name,question])=>button(name,()=>generate(question)))));
   const prompts = el('div',{class:'actions'});
   const editor = (oldName = '',previous = null) => {

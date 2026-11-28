@@ -3100,6 +3100,7 @@ enum NamePurpose {
     AiKey,
     AiPromptName,
     AiPromptText,
+    AiQuickQuestion,
     WebPassword,
     WebPort,
     UnlockKiosk,
@@ -5713,7 +5714,11 @@ impl App {
         {
             "B Searches the Pack"
         } else if self.screen == Screen::NameKeyboard && self.name_keyboard_controls() {
-            "Select Save or Cancel"
+            if self.name_keyboard_purpose == NamePurpose::AiQuickQuestion {
+                "Select Send or Cancel"
+            } else {
+                "Select Save or Cancel"
+            }
         } else if self.screen == Screen::NameKeyboard {
             "B Uses This Name"
         } else if self.screen == Screen::Find && self.find_mode == FindMode::Search {
@@ -12710,7 +12715,7 @@ impl App {
                     categories.push((crate::explore::NAME.to_string(), 0));
                 }
                 if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
-                    categories.push((crate::ai_guides::NAME.to_string(), 0));
+                    categories.push((crate::ai_guides::HOME_CATEGORY.to_string(), 0));
                 }
                 continue;
             }
@@ -12945,7 +12950,7 @@ impl App {
         if self.kiosk_locked && !self.kiosk_category_allowed(&name) {
             return;
         }
-        if name == crate::ai_guides::NAME {
+        if name == crate::ai_guides::HOME_CATEGORY {
             if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
                 self.ai_open(AiPage::Prompts);
             }
@@ -14457,8 +14462,10 @@ impl App {
             OptionId::StartFolder => self
                 .settings
                 .start_folder
-                .clone()
-                .unwrap_or_else(|| "Home".to_string()),
+                .as_deref()
+                .map(guides::category_label)
+                .unwrap_or("Home")
+                .to_string(),
             OptionId::ResetCustomViews => match self.settings.custom_views.len() {
                 0 => "None".to_string(),
                 count => format!("{count} set"),
@@ -16027,7 +16034,7 @@ impl App {
         let limit = match self.name_keyboard_purpose {
             NamePurpose::AiKey => guides::KEY_LIMIT,
             NamePurpose::AiPromptName => guides::PROMPT_NAME_LIMIT,
-            NamePurpose::AiPromptText => guides::PROMPT_TEXT_LIMIT,
+            NamePurpose::AiPromptText | NamePurpose::AiQuickQuestion => guides::PROMPT_TEXT_LIMIT,
             _ => 255,
         };
         match key {
@@ -16055,9 +16062,10 @@ impl App {
     fn finish_name_keyboard(&mut self) {
         let draft = self.name_keyboard_draft.clone();
         match self.name_keyboard_purpose.clone() {
-            NamePurpose::AiKey | NamePurpose::AiPromptName | NamePurpose::AiPromptText => {
-                self.ai_finish_input(draft)
-            }
+            NamePurpose::AiKey
+            | NamePurpose::AiPromptName
+            | NamePurpose::AiPromptText
+            | NamePurpose::AiQuickQuestion => self.ai_finish_input(draft),
             NamePurpose::WebPassword => self.finish_web_password(&draft),
             NamePurpose::WebPort => self.finish_web_port(&draft),
             NamePurpose::UnlockKiosk => {
@@ -22583,7 +22591,13 @@ impl App {
                 for key in
                     name_keyboard::keys(self.name_keyboard_page, self.name_keyboard_controls())
                 {
-                    rows.push(plain_row(&key.label(), ""));
+                    if key == NameKey::Save
+                        && self.name_keyboard_purpose == NamePurpose::AiQuickQuestion
+                    {
+                        rows.push(plain_row("Send", ""));
+                    } else {
+                        rows.push(plain_row(&key.label(), ""));
+                    }
                 }
             }
             Screen::ScraperKeyboard => {
@@ -23399,6 +23413,7 @@ impl App {
                     NamePurpose::AiKey => format!("{} API key", self.ai_provider().label()),
                     NamePurpose::AiPromptName => "Prompt name".into(),
                     NamePurpose::AiPromptText => "Prompt text".into(),
+                    NamePurpose::AiQuickQuestion => guides::QUICK.into(),
                     NamePurpose::WebPort => "Set Web Port".to_string(),
                     NamePurpose::SaveView => "Save Custom View".to_string(),
                     NamePurpose::RenameView(_) => "Rename Custom View".to_string(),
@@ -24513,7 +24528,7 @@ impl App {
             }
             return crate::state::State::record(
                 AI_RESUME,
-                crate::ai_guides::NAME,
+                crate::ai_guides::HOME_CATEGORY,
                 &[],
                 self.ai_selected_pick().unwrap_or(self.ai.selected),
                 &self.left_at,

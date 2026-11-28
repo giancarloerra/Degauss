@@ -828,7 +828,7 @@ impl App {
                 self.web_check_revision(&revision)?;
                 self.ai_setup_idle().map_err(web_error)?;
                 let mut next=self.settings.clone();next.ai_provider=Some(provider);next.ai_enabled=Some(enabled);
-                let key=crate::home::category_key(guides::NAME);if enabled{next.home.hidden.remove(&key);}else{next.home.hidden.insert(key);}
+                let key=crate::home::category_key(guides::HOME_CATEGORY);if enabled{next.home.hidden.remove(&key);}else{next.home.hidden.insert(key);}
                 self.web_save(next)?;self.rebuild_system_list();json!({"revision":self.web_revision()})
             }
             WebCommand::AiKey{revision,provider,key,accept_card_storage}=>{
@@ -851,7 +851,7 @@ impl App {
             }
             WebCommand::AiConfirm{estimate_id}=>{
                 if !self.ai.web_only{return Err(web_error("Confirm this request on MiSTer."));}
-                if self.ai.ready.is_none() || estimate_id != self.ai.generation{return Err(web_error("This estimate has changed. Reopen Explore with AI to see the current estimate."));}
+                if self.ai.ready.is_none() || estimate_id != self.ai.generation{return Err(web_error("This estimate has changed. Reopen Discover with AI to see the current estimate."));}
                 self.ai_confirm().map_err(web_error)?;json!({"started":true})
             }
             WebCommand::AiCancel{operation_id}=>{
@@ -1003,13 +1003,13 @@ impl App {
                     .get(id)
                     .ok_or_else(|| web_error("Home contains a missing entry."))?;
                 (
-                    entry.name.clone(),
+                    entry.display_name().to_owned(),
                     entry.target.clone(),
                     entry.image.clone(),
                 )
             } else if let Some(category) = key.strip_prefix("category:") {
                 (
-                    category.to_string(),
+                    guides::category_label(category).to_string(),
                     crate::home::Target::Category {
                         category: category.into(),
                     },
@@ -1185,7 +1185,7 @@ impl App {
                 if key == crate::home::category_key(crate::explore::NAME) {
                     settings.show_explore = Some(visible);
                 }
-                if key==crate::home::category_key(guides::NAME){
+                if key==crate::home::category_key(guides::HOME_CATEGORY){
                     if visible!=settings.ai_enabled.unwrap_or(false){self.ai_setup_idle().map_err(web_error)?;}
                     settings.ai_enabled=Some(visible);
                 }

@@ -183,7 +183,7 @@ Commands reject unknown fields.
 | Area | Commands and additional fields |
 | --- | --- |
 | State | `state`, `systems`, `options` |
-| Explore with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
+| Discover with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
 | System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered `catalogue_revision` as `revision`); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
@@ -207,7 +207,7 @@ Commands reject unknown fields.
 
 ### Native data contracts
 
-- **Explore with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
+- **Discover with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
   `guide`. The first upload or a changed catalogue stops at `confirm`; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
   from that exact estimate. Pass the displayed `operation_id` to cancel. An old
@@ -218,10 +218,13 @@ Commands reject unknown fields.
   when AI is enabled and kiosk mode is unlocked. To request recommendations like
   that game, send the supplied text as `question` in `ai-generate` after selection.
   Reading `game` does not start generation.
+  **Ask quick question** uses `ai-generate` directly; it does not call `ai-prompt`
+  or add a saved prompt. A successful answer becomes Last Prompt and can be repeated.
   When the displayed answer has an `ask_again_id`, send it as the `answer_id` of
   `ai-ask-again` to repeat that question with a short request for different picks. A regular `ai-generate` sends the question unchanged, even when repeated. Both use the full catalogue and the provider chooses how many recommendations to return. An outdated answer ID is rejected, and an older saved
   answer without its original question does not offer Ask again.
-  The answer’s `games` array contains only installed matches with playable IDs. `unmatched` lists
+  The answer’s `games` array contains only installed matches with playable IDs; repeat
+  mentions of the same game are omitted after the first. `unmatched` lists
   provider names as `{system, title}` only; these entries have no ID, artwork or launch action.
   In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
   URLs belong to this frontend session. `ai-prompt` with null `previous` creates

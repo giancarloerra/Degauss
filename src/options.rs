@@ -423,7 +423,7 @@ impl OptionId {
             OptionId::ShowUnstable => "Show Unstable Folder",
             OptionId::ShowScripts => "Show Scripts Folder",
             OptionId::ShowExplore => "Show Explore Games",
-            OptionId::AiGuides => "Explore with AI",
+            OptionId::AiGuides => crate::ai_guides::NAME,
             OptionId::CatalogueUpdate => "Check for System Catalogue Updates",
             OptionId::CorePreference => "Core Preference",
             OptionId::AutomaticDataSource => "Automatic Data Source",

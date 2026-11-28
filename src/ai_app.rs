@@ -111,7 +111,7 @@ impl App {
     }
     fn web_ai_guides(&mut self) -> std::result::Result<JsonValue, WebError> {
         if self.kiosk_locked {
-            return Err(web_error("Explore with AI is locked."));
+            return Err(web_error("Discover with AI is locked."));
         }
         let provider = self.ai_provider();
         let enabled = self.settings.ai_enabled.unwrap_or(false);
@@ -348,7 +348,7 @@ impl App {
                 "Set API key".into(),
                 "Clear saved key".into(),
             ],
-            AiPage::Prompts => [guides::LUCKY.to_string(), s("Last Prompt")]
+            AiPage::Prompts => [s(guides::LUCKY), s(guides::QUICK), s("Last Prompt")]
                 .into_iter()
                 .chain(guides::PROMPTS.iter().map(|p| s(p.0)))
                 .chain(self.ai.custom.iter().map(|p| p.0.clone()))
@@ -373,10 +373,13 @@ impl App {
         match self.ai.page {
             Some(AiPage::Prompts) => (guides::NAME.into(), "A Select   X Options   B Back".into()),
             Some(AiPage::Options) => (
-                "Explore with AI / Options".into(),
+                "Discover with AI / Options".into(),
                 "A Select   B Back".into(),
             ),
-            Some(AiPage::Setup) => ("Explore with AI / Setup".into(), "A Change   B Back".into()),
+            Some(AiPage::Setup) => (
+                "Discover with AI / Setup".into(),
+                "A Change   B Back".into(),
+            ),
             Some(AiPage::SaveKey) => (
                 format!(
                     "Save {} key?",
@@ -509,7 +512,7 @@ impl App {
         previous: Vec<(String, String)>,
     ) -> std::result::Result<(), String> {
         if self.kiosk_locked || !self.settings.ai_enabled.unwrap_or(false) {
-            return Err("Explore with AI is off or locked.".into());
+            return Err("Discover with AI is off or locked.".into());
         }
         if self.ai.job.is_some() || self.ai.ready.is_some() {
             return Err("A request is already in progress.".into());
@@ -526,7 +529,7 @@ impl App {
         let key = guides::key(self.ai_dir(), provider)?;
         if key.is_empty() {
             return Err(format!(
-                "Set the {} API key in Explore with AI settings.",
+                "Set the {} API key in Discover with AI settings.",
                 provider.label()
             ));
         }
@@ -558,7 +561,7 @@ impl App {
         self.ai.web_only = web;
         self.ai.error = history_error;
         if let Some(e) = &self.ai.error {
-            crate::note(&format!("Explore with AI: {e}"));
+            crate::note(&format!("Discover with AI: {e}"));
         }
         self.ai.progress = "Preparing the request".into();
         if !web {
@@ -568,7 +571,7 @@ impl App {
     }
     fn ai_confirm(&mut self) -> std::result::Result<(), String> {
         if self.kiosk_locked || !self.settings.ai_enabled.unwrap_or(false) {
-            return Err("Explore with AI is off or locked.".into());
+            return Err("Discover with AI is off or locked.".into());
         }
         let provider = self.ai_provider();
         let key = guides::key(self.ai_dir(), provider)?;
@@ -683,7 +686,10 @@ impl App {
     fn ai_keyboard_action(&mut self, action: Action) -> bool {
         if !matches!(
             self.name_keyboard_purpose,
-            NamePurpose::AiKey | NamePurpose::AiPromptName | NamePurpose::AiPromptText
+            NamePurpose::AiKey
+                | NamePurpose::AiPromptName
+                | NamePurpose::AiPromptText
+                | NamePurpose::AiQuickQuestion
         ) {
             return false;
         }
@@ -695,10 +701,10 @@ impl App {
             if self.name_keyboard_purpose == NamePurpose::AiKey {
                 self.ai.key_provider = None;
             }
-            self.ai_menu(if self.name_keyboard_purpose == NamePurpose::AiKey {
-                AiPage::Setup
-            } else {
-                AiPage::Manage
+            self.ai_menu(match self.name_keyboard_purpose {
+                NamePurpose::AiKey => AiPage::Setup,
+                NamePurpose::AiQuickQuestion => AiPage::Prompts,
+                _ => AiPage::Manage,
             });
             return true;
         }
@@ -709,6 +715,13 @@ impl App {
         false
     }
     fn ai_finish_input(&mut self, draft: String) {
+        if self.name_keyboard_purpose == NamePurpose::AiQuickQuestion {
+            match self.ai_start(draft, false) {
+                Ok(()) => self.name_keyboard_draft.clear(),
+                Err(error) => self.ai_fail(error),
+            }
+            return;
+        }
         self.name_keyboard_draft.clear();
         match self.name_keyboard_purpose {
             NamePurpose::AiKey => {
@@ -844,7 +857,7 @@ impl App {
                     let on = !self.settings.ai_enabled.unwrap_or(false);
                     let mut next = self.settings.clone();
                     next.ai_enabled = Some(on);
-                    let key = crate::home::category_key(guides::NAME);
+                    let key = crate::home::category_key(guides::HOME_CATEGORY);
                     if on {
                         next.home.hidden.remove(&key);
                     } else {
@@ -874,10 +887,12 @@ impl App {
                 }
             },
             AiPage::Prompts => {
-                let base = 2 + guides::PROMPTS.len();
+                let base = 3 + guides::PROMPTS.len();
                 if at == 0 {
                     self.ai_start(guides::LUCKY_PROMPT.into(), false)?;
                 } else if at == 1 {
+                    self.open_name_keyboard(NamePurpose::AiQuickQuestion, String::new());
+                } else if at == 2 {
                     if self.ai.job.is_some() || self.ai.ready.is_some() {
                         return Err("A new request is in progress.".into());
                     }
@@ -888,7 +903,7 @@ impl App {
                         return Err("No saved prompt result yet.".into());
                     }
                 } else if at < base {
-                    self.ai_start(guides::PROMPTS[at - 2].1.into(), false)?;
+                    self.ai_start(guides::PROMPTS[at - 3].1.into(), false)?;
                 } else if let Some((_, prompt)) = self.ai.custom.get(at - base) {
                     self.ai_start(prompt.clone(), false)?;
                 }

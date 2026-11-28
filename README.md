@@ -27,7 +27,7 @@ Degauss plays nice with the standard MiSTer setup, folders and scripts, instead 
 11. **Custom Folders & Collections** group games, systems and folders your way, keeping filtered searches as reusable collections, with names and custom images.
 12. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
 13. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
-14. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks. [Explore with AI](#explore-with-ai-create-and-add-an-api-key) uses your own OpenAI or Claude key to answer questions about installed games, with artwork and one-click launches.
+14. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks. [Discover with AI](#discover-with-ai-create-and-add-an-api-key) uses your own OpenAI or Claude key to answer questions about installed games, with artwork and one-click launches.
 15. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
 16. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
 17. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
@@ -115,7 +115,7 @@ Click the image to watch Degauss on YouTube.
 
 - [Using it](#using-it)
   - [Explore Games and saved collections](#explore-games-and-saved-collections)
-  - [Explore with AI: create and add an API key](#explore-with-ai-create-and-add-an-api-key)
+  - [Discover with AI: create and add an API key](#discover-with-ai-create-and-add-an-api-key)
   - [Personal Home](#personal-home)
   - [Running MiSTer scripts](#running-mister-scripts)
   - [Browsing core updates](#browsing-core-updates)
@@ -1821,7 +1821,7 @@ cover_size = 400
 
 Do not copy all defaults into the user file. UI preferences remain in
 `settings.toml`; edit and save colours through **Options → Appearance → Theme
-→ press A**. Saving or deleting a [custom AI prompt](#explore-with-ai-create-and-add-an-api-key) edits only
+→ press A**. Saving or deleting a [custom AI prompt](#discover-with-ai-create-and-add-an-api-key) edits only
 `[ai_prompts]` in the user file. Ordinary Options changes do not rewrite it. An unreadable or
 invalid user file is ignored for that run, with its path and underlying cause
 in `/tmp/degauss.log`; the base configuration, UI preferences and themes still
@@ -3368,15 +3368,17 @@ are embedded in the executable; the credentials file is never copied into
 `deploy/`.
 
 The repository ignores both that file and the local `screenscraper.toml`
-account file. The scraper, Explore with AI and manual catalogue updater use the
+account file. The scraper, Discover with AI and manual catalogue updater use the
 card’s `curl` for HTTPS. Normal game browsing needs no provider account or internet connection.
 
 `MiSTer_Degauss` is built from its own repository, which carries the script
 that does it. That one is C++ and does need a cross-compiler.
 
-## Explore with AI: create and add an API key
+<a id="explore-with-ai-create-and-add-an-api-key"></a>
 
-**Explore with AI** is optional. Answers use GPT-6 Luna with OpenAI or Haiku 5.5
+## Discover with AI: create and add an API key
+
+**Discover with AI** is optional. Answers use GPT-6 Luna with OpenAI or Haiku 5.5
 with Claude. Choose one provider:
 
 - **OpenAI:** Sign in to [OpenAI API Keys](https://platform.openai.com/api-keys).
@@ -3386,20 +3388,21 @@ with Claude. Choose one provider:
   Choose **Create key**, name it `Degauss`, select your account and workspace,
   choose an expiration, create it and copy the secret.
 
-On MiSTer, open **Options → Library → Explore with AI**. Choose your **Provider**,
+On MiSTer, open **Options → Library → Discover with AI**. Choose your **Provider**,
 select **Set API key**, enter the key and confirm **Save key on this card**.
 To paste a long key instead, open Degauss Web Access over **HTTPS**, then
-**Settings → Library → Explore with AI**. Anyone who can read the card can
+**Settings → Library → Discover with AI**. Anyone who can read the card can
 read a saved key. **Clear saved key** removes it from Degauss; revoke it in
 the provider’s console if needed. Requests use your provider's API balance.
 If Degauss reports that its key file is invalid, rename
 `/media/fat/Scripts/.config/degauss/ai-keys.toml` to a backup, then re-enter
 your keys. Degauss does not overwrite an unreadable key file.
 
-Turn **Show on Home** on, then open **Explore with AI** on MiSTer Home or
+Turn **Show on Home** on, then open **Discover with AI** on MiSTer Home or
 directly below **Explore Games** in the web navigation. Choose **I’m Feeling
 Lucky** for varied picks, what you do in each game and why to try it, or select
-a built-in topic. For your own questions,
+a built-in topic. Choose **Ask quick question**, type your question and select **Send**
+to ask once without adding it to your saved prompts. To keep a question for later,
 press **X (Options) → Manage custom prompts** on MiSTer or choose **New custom prompt** in Web Access.
 Save a name and question, then select that name to run it. Both interfaces share
 the same saved prompts. You can also edit them in `degauss-user.toml`:
@@ -3414,7 +3417,8 @@ The file contains one system heading and one line per title, not ROMs, paths or 
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
 The catalogue tells the provider what is installed. It uses its own game knowledge for recommendations, gameplay comparisons and history; you do not need scraped descriptions or genre tags. The provider decides which games to recommend and how many. Degauss checks each returned
-system and title against this catalogue before offering to launch it. If a name has
+system and title against this catalogue before offering to launch it. Repeated
+recommendations for the same installed game appear once, in their original order. If a name has
 no installed match, the other games remain playable. Open **Unmatched recommendations**
 in the web result or in **X Actions** on MiSTer to see those names. If none match, the
 list opens automatically. Viewing it does not make another paid request. If the catalogue does
@@ -3428,8 +3432,8 @@ Claude also needs the catalogue text for its initial token count. After a count 
 
 Selecting a prompt sends its saved text unchanged, even if you select it twice. Only
 **Ask again** (beside **Back to prompts** on the web, or in **X Actions** on MiSTer results)
-appends a short note that you would likely prefer a different answer. **Last Prompt**,
-next to **I’m Feeling Lucky**, reopens the saved answer without another paid request.
+appends a short note that you would likely prefer a different answer. **Last Prompt**
+reopens the latest answer, including a quick question, without another paid request.
 Older saved answers without a recorded question still open; select the original prompt to run it again.
 
 Artwork and launches stay on MiSTer. Results use the normal game browser: choose
