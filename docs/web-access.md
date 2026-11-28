@@ -183,7 +183,7 @@ Commands reject unknown fields.
 | Area | Commands and additional fields |
 | --- | --- |
 | State | `state`, `systems`, `options` |
-| Discover with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
+| Discover with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `unplayed?`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
 | System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered `catalogue_revision` as `revision`); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
@@ -218,6 +218,7 @@ Commands reject unknown fields.
   when AI is enabled and kiosk mode is unlocked. To request recommendations like
   that game, send the supplied text as `question` in `ai-generate` after selection.
   Reading `game` does not start generation.
+  Set `query.unplayed: true` in Explore (and saved collections) or `unplayed: true` in `ai-generate` to select only games with no recorded Degauss launch. AI requests keep using the same catalogue file. Only filtered questions send played title/platform pairs; Degauss also checks the returned matches locally. Ask again keeps the original filter.
   **Ask quick question** uses `ai-generate` directly; it does not call `ai-prompt`
   or add a saved prompt. A successful answer becomes Last Prompt and can be repeated.
   When the displayed answer has an `ask_again_id`, send it as the `answer_id` of

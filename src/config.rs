@@ -307,6 +307,15 @@ impl SystemConfig {
             return false;
         };
         let ext = ext.to_ascii_lowercase();
+        if self.is_sc3000()
+            && path.file_name().is_some_and(|name| {
+                ["boot0.rom", "boot1.rom", "blank_tape_15min.bit"]
+                    .iter()
+                    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            })
+        {
+            return false;
+        }
         if ext == "bin" && self.is_pasopia7() && Self::is_blank_rampac(path) {
             return false;
         }
@@ -339,6 +348,10 @@ impl SystemConfig {
             }
         }
         self.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext))
+    }
+
+    pub(crate) fn is_sc3000(&self) -> bool {
+        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Computer/SC3000")
     }
 
     pub(crate) fn is_svi328(&self) -> bool {

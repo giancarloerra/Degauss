@@ -837,6 +837,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         id: "displayed-result".into(),
         question: "Which games use unusual controls?".into(),
         whole: true,
+        unplayed: false,
     });
     std::fs::write(
         app.ai_guide_file(),
@@ -4603,12 +4604,17 @@ fn run_last_played_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     select_row_named(&mut app, "Current First");
     let Some(Outcome::Launch {
         history,
+        played,
         active_game,
         ..
     }) = app.confirm_launch()
     else {
         panic!("the ordinary fixture game launches: {:?}", app.message);
     };
+    assert!(
+        played.is_some(),
+        "disabling Last Played must not make a successfully launched game unplayed"
+    );
     assert!(history.is_none());
     assert_eq!(active_game, Some(first.clone()));
     assert!(!crate::history::path_beside(&app.settings_path).exists());

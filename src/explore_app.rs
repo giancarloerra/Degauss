@@ -389,6 +389,15 @@ impl App {
             self.explore.selection = 0;
         }
         self.explore.up_level = None;
+        if self.explore.query.unplayed {
+            if let Some(error) = self.explore.catalogue.as_ref().and_then(|c| c.played_error.clone()) {
+                self.message = Some(error);
+                self.explore.matches.clear();
+                self.game_list = ListState::new(0, self.geometry.visible);
+                self.touch_selection();
+                return;
+            }
+        }
         self.explore.matches = self
             .explore
             .catalogue
@@ -563,6 +572,7 @@ impl App {
             crate::explore::Facet::ALL
                 .into_iter()
                 .map(|facet| facet.label().into())
+                .chain(std::iter::once("Unplayed only".into()))
                 .collect(),
         );
     }
@@ -580,6 +590,7 @@ impl App {
 
     fn explore_menu_value(&self, at: usize) -> String {
         match &self.explore.menu {
+            ExploreMenu::Fields if at == crate::explore::Facet::ALL.len() => (if self.explore.query.unplayed {"On"} else {"Off"}).into(),
             ExploreMenu::Fields => crate::explore::Facet::ALL
                 .get(at)
                 .map(|facet| self.explore.query.label(*facet))
@@ -599,6 +610,13 @@ impl App {
         let choice = self.menu.get(at).cloned().unwrap_or_default();
         match self.explore.menu.clone() {
             ExploreMenu::Fields => {
+                if at == crate::explore::Facet::ALL.len() {
+                    self.explore.query.unplayed = !self.explore.query.unplayed;
+                    self.filter_explore(false);
+                    self.explore_fields();
+                    self.menu_list.select(at);
+                    return true;
+                }
                 let Some(facet) = crate::explore::Facet::ALL.get(at).copied() else {
                     return true;
                 };

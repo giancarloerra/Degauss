@@ -34,6 +34,8 @@ pub struct Resume {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Query {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplayed: bool,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -127,6 +129,7 @@ fn normalise(text: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Entry {
+    pub played: bool,
     pub system: String,
     pub system_name: String,
     pub category: String,
@@ -157,6 +160,7 @@ impl Entry {
 
 #[derive(Clone, Default)]
 pub struct Catalogue {
+    pub played_error: Option<String>,
     pub entries: Vec<Entry>,
     /// Indexed source, folder and missing-game notices shown in the coverage report.
     pub omitted: Vec<String>,
@@ -175,6 +179,7 @@ impl Catalogue {
     pub fn ranked_games(rows: impl Iterator<Item = (String, String, String, Row)>) -> Self {
         let entries = rows
             .map(|(system, system_name, category, row)| Entry {
+                played: false,
                 system,
                 system_name,
                 category,
@@ -307,6 +312,9 @@ impl Query {
     }
 
     fn matches_except(&self, entry: &Entry, except: Option<Facet>, title: &str) -> bool {
+        if self.unplayed && entry.played {
+            return false;
+        }
         if !title
             .split_whitespace()
             .all(|word| entry.search_title.contains(word))
@@ -682,8 +690,8 @@ fn deduplicate(
         Kind::Play(Launch::File(path)) => (path.components().count(), entry.key()),
         _ => (0, entry.key()),
     });
-    let mut identities = HashSet::new();
-    let mut games = Vec::with_capacity(entries.len());
+    let mut identities = std::collections::HashMap::new();
+    let mut games: Vec<Entry> = Vec::with_capacity(entries.len());
     for entry in entries {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
@@ -752,12 +760,18 @@ fn deduplicate(
             Kind::Play(Launch::AmigaVision { title, .. }) => format!("amiga:{title}"),
             Kind::Enter(place) => place.key(),
         };
-        if identities.insert((
+        match identities.entry((
             entry.system.clone(),
             normalise(&entry.original_name),
             launch,
         )) {
-            games.push(entry);
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(games.len());
+                games.push(entry);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                games[*slot.get()].played |= entry.played;
+            }
         }
     }
     Ok(Some(games))
@@ -883,7 +897,10 @@ fn load_indexed(
         }
         return Ok(Some(previous));
     }
+    let played =
+        crate::history::Played::load(&request.cache_dir.with_file_name("last-played.toml"));
     let mut catalogue = Catalogue {
+        played_error: played.as_ref().err().map(ToString::to_string),
         rebuilt: true,
         ..Default::default()
     };
@@ -978,6 +995,7 @@ fn load_indexed(
                             .to_lowercase()
                             .replace(' ', "");
                         let entry = Entry {
+                            played: played.as_ref().is_ok_and(|marks| matches!(&row.kind, Kind::Play(launch) if marks.contains(&source.id, launch))),
                             system: source.id.clone(),
                             system_name: source.name.clone(),
                             category: source.category.clone(),
@@ -1059,6 +1077,7 @@ mod tests {
 
     fn entry(system: &str, title: &str, genre: Option<&str>, developer: &str, year: &str) -> Entry {
         Entry {
+            played: false,
             system: system.into(),
             system_name: system.into(),
             category: "Console".into(),
@@ -1313,15 +1332,32 @@ mod tests {
             std::fs::write(&path, b"<misterromdescription/>").unwrap();
             let mut game = entry("Arcade", "1941", None, "", "");
             game.row.kind = Kind::Play(Launch::File(path));
+            game.played = folder == "Organised";
             entries.push(game);
         }
+        let rows = deduplicate(entries, &AtomicBool::new(false), &mut Vec::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            deduplicate(entries, &AtomicBool::new(false), &mut Vec::new())
-                .unwrap()
-                .unwrap()
-                .len(),
+            rows.len(),
             2,
-            "copies in organised directories are one game, different MRA names are variants"
+            "copies in organised directories are one game, different MRAs are variants"
+        );
+        let cat = Catalogue {
+            entries: rows,
+            ..Default::default()
+        };
+        assert_eq!(Query::default().matching(&cat).len(), 2);
+        let query = Query {
+            unplayed: true,
+            ..Default::default()
+        };
+        let unplayed = query.matching(&cat);
+        assert_eq!(unplayed.len(), 1);
+        assert!(cat.entries[unplayed[0]].key().contains("1941 (Japan).mra"));
+        assert_eq!(
+            toml::from_str::<Query>(&toml::to_string(&query).unwrap()).unwrap(),
+            query
         );
     }
 

@@ -489,6 +489,7 @@ impl App {
                             plan: Box::new(plan),
                             name: entry.name,
                             history: None,
+                            played: None,
                             active_game: None,
                         })
                     }

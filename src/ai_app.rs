@@ -36,6 +36,7 @@ enum AiPage {
 }
 #[derive(Default)]
 struct AiBrowser {
+    unplayed: bool,
     page: Option<AiPage>,
     custom: Vec<(String, String)>,
     selected: usize,
@@ -353,7 +354,14 @@ impl App {
                 .chain(guides::PROMPTS.iter().map(|p| s(p.0)))
                 .chain(self.ai.custom.iter().map(|p| p.0.clone()))
                 .collect(),
-            AiPage::Options => vec![s("Manage custom prompts"), s("AI settings")],
+            AiPage::Options => vec![
+                s("Manage custom prompts"),
+                s("AI settings"),
+                format!(
+                    "Unplayed only: {}",
+                    if self.ai.unplayed { "On" } else { "Off" }
+                ),
+            ],
             AiPage::Manage => std::iter::once(s("New prompt"))
                 .chain(self.ai.custom.iter().map(|p| p.0.clone()))
                 .collect(),
@@ -474,7 +482,7 @@ impl App {
         )
     }
     fn ai_start(&mut self, question: String, web: bool) -> std::result::Result<(), String> {
-        self.ai_start_scoped(question, false, web, vec![])
+        self.ai_start_scoped(question, false, web, self.ai.unplayed, vec![])
     }
     fn ai_ask_again(
         &mut self,
@@ -502,13 +510,14 @@ impl App {
                 _ => None,
             })
             .collect();
-        self.ai_start_scoped(asked.question.clone(), true, web, previous)
+        self.ai_start_scoped(asked.question.clone(), true, web, asked.unplayed, previous)
     }
     fn ai_start_scoped(
         &mut self,
         question: String,
         again: bool,
         web: bool,
+        unplayed: bool,
         previous: Vec<(String, String)>,
     ) -> std::result::Result<(), String> {
         if self.kiosk_locked || !self.settings.ai_enabled.unwrap_or(false) {
@@ -545,9 +554,11 @@ impl App {
                 id: generation.clone(),
                 question,
                 whole: true,
+                unplayed,
             },
             again,
             previous,
+            played: Default::default(),
         };
         self.ai.job = Some(guides::Job::start(
             self.indexed_library_request(false),
@@ -911,9 +922,13 @@ impl App {
             AiPage::Options => {
                 if at == 0 {
                     self.ai_menu(AiPage::Manage);
-                } else {
+                } else if at == 1 {
                     self.ai.from_settings = false;
                     self.ai_menu(AiPage::Setup);
+                } else if at == 2 {
+                    self.ai.unplayed = !self.ai.unplayed;
+                    self.ai_menu(AiPage::Options);
+                    self.menu_list.select(at);
                 }
             }
             AiPage::Manage => {

@@ -243,6 +243,42 @@ fn companion_for(rule: &LaunchRule, game: &Path) -> Result<Option<PathBuf>> {
     Ok(found.into_iter().next())
 }
 
+fn media_companion(
+    system: &SystemConfig,
+    rule: &LaunchRule,
+    game: &Path,
+) -> Result<Option<PathBuf>> {
+    if system.is_sc3000()
+        && rule.index == 2
+        && game
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("bit"))
+    {
+        let mut roots: Vec<_> = std::iter::once(&system.path)
+            .chain(&system.extra_paths)
+            .map(Path::new)
+            .collect();
+        roots.sort_by_key(|root| !game.starts_with(root));
+        for root in roots {
+            let basic = root.join("BASIC.rom");
+            match std::fs::metadata(&basic) {
+                Ok(meta) if meta.is_file() => return Ok(Some(basic)),
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(DegaussError::io(
+                        "reading SC-3000 BASIC cartridge",
+                        &basic,
+                        e,
+                    ))
+                }
+            }
+        }
+        return Err(DegaussError::unsupported("SC-3000 tape", "Put your BASIC cartridge in games/SC3000 as BASIC.rom, or use an MGL that mounts both the cartridge and tape."));
+    }
+    companion_for(rule, game)
+}
+
 /// Encode text back to ISO-8859-1, the way AmigaVision wrote it.
 ///
 /// The listings are Latin-1 and are read by mapping each byte to the code
@@ -707,7 +743,7 @@ pub fn favorite_mgl(system: &SystemConfig, game: &Path) -> Result<Option<String>
         )
     })?;
     let mut items = Vec::new();
-    if let Some(companion) = companion_for(rule, game)? {
+    if let Some(companion) = media_companion(system, rule, game)? {
         if let Some(path) = companion.to_str() {
             let mut extra = MglItem::new(rule, path)?;
             extra.index = rule.companion_index.unwrap_or(rule.index);
@@ -1576,7 +1612,7 @@ pub fn plan(system: &SystemConfig, game: &Path, mgl_path: &Path) -> Result<Launc
     let mut items = Vec::new();
     // The companion is mounted first, so the disk the game boots from is
     // the last thing handed over.
-    if let Some(companion) = companion_for(rule, game)? {
+    if let Some(companion) = media_companion(system, rule, game)? {
         let path = companion.to_str().ok_or_else(|| {
             DegaussError::unsupported(
                 "companion path",
@@ -1668,6 +1704,77 @@ pub fn publish_active_game(game: Option<&Path>, target: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sc3000_mounts_real_media_types_without_listing_firmware_or_changing_sg1000() {
+        let dir = std::env::temp_dir().join(format!(
+            "degauss-sc3000-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let system = shipped_system("SC3000", vec![dir.to_owned()]);
+        for support in [
+            "BOOT0.ROM",
+            "boot1.rom",
+            "blank_tape_15min.bit",
+            "printer.prn",
+            "printer.txt",
+        ] {
+            assert!(!system.accepts(&dir.join(support)), "{support}");
+        }
+        let mgl = dir.join("launch.mgl");
+        for (extension, kind, slot) in [
+            ("sg", "f", 1),
+            ("sc", "f", 1),
+            ("bin", "f", 1),
+            ("rom", "f", 1),
+            ("sms", "f", 1),
+            ("sf7", "s", 0),
+        ] {
+            let path = dir.join(format!("Program.{extension}"));
+            assert!(system.accepts(&path));
+            let launch = plan(&system, &path, &mgl).unwrap();
+            assert!(
+                launch
+                    .mgl
+                    .contains(&format!("type=\"{kind}\" index=\"{slot}\"")),
+                "{}",
+                launch.mgl
+            );
+        }
+        let tape = dir.join("Program.wav");
+        assert!(plan(&system, &tape, &mgl)
+            .unwrap_err()
+            .to_string()
+            .contains("BASIC.rom"));
+        assert!(favorite_mgl(&system, &tape).is_err());
+        std::fs::write(dir.join("BASIC.rom"), b"cartridge").unwrap();
+        for extension in ["bit", "wav"] {
+            let tape = dir.join(format!("Program.{extension}"));
+            for xml in [
+                plan(&system, &tape, &mgl).unwrap().mgl,
+                favorite_mgl(&system, &tape).unwrap().unwrap(),
+            ] {
+                assert!(
+                    xml.find("BASIC.rom").unwrap()
+                        < xml.find(&format!("Program.{extension}")).unwrap()
+                );
+                assert!(
+                    xml.contains("type=\"f\" index=\"1\"")
+                        && xml.contains("type=\"f\" index=\"2\""),
+                    "{xml}"
+                );
+            }
+        }
+        let sg = shipped_system("SG1000", vec![dir.to_owned()]);
+        assert!(plan(&sg, &dir.join("Game.sg"), &mgl)
+            .unwrap()
+            .mgl
+            .contains("index=\"0\""));
+        let explicit = dir.join("Tape.mgl");
+        assert!(plan(&system, &explicit, &mgl).unwrap().mgl.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn new_computer_launches_preserve_private_fm8_status_and_correct_media_slots() {

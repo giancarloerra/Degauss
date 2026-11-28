@@ -2,7 +2,7 @@
 mod catalogue;
 mod session;
 pub(crate) use catalogue::ExportCache;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -268,12 +268,15 @@ pub struct Asked {
     // Keep previously saved Last Prompt results readable.
     #[serde(default)]
     pub whole: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplayed: bool,
 }
 pub struct Brief {
     pub asked: Asked,
     pub again: bool,
     // Only used to restore the relevant prior picks when a provider thread is gone.
     pub previous: Vec<(String, String)>,
+    pub played: BTreeMap<String, Vec<String>>,
 }
 impl Brief {
     fn wire_question(&self) -> String {
@@ -408,7 +411,7 @@ impl Job {
         source: crate::explore::Request,
         shared: crate::explore::SharedCatalogue,
         cache: ExportCache,
-        brief: Brief,
+        mut brief: Brief,
         provider: Provider,
         key: String,
     ) -> Result<Self> {
@@ -429,6 +432,28 @@ impl Job {
             let export = cache.get(&catalogue, &dir, &stop, || {
                 let _ = tx.send(Event::Progress("Preparing the catalogue".into()));
             })?;
+            if brief.asked.unplayed {
+                if let Some(error) = &catalogue.played_error {
+                    return Err(error.clone());
+                }
+                for (system, titles) in &export.platforms {
+                    for (title, ids) in titles {
+                        if stop.load(Ordering::Relaxed) {
+                            return Err("Request cancelled.".into());
+                        }
+                        if ids.iter().any(|&id| catalogue.entries[id].played) {
+                            brief
+                                .played
+                                .entry(system.clone())
+                                .or_default()
+                                .push(title.clone());
+                        }
+                    }
+                }
+                if brief.played.values().map(Vec::len).sum::<usize>() == export.count {
+                    return Err("No unplayed games in your indexed library.".into());
+                }
+            }
             let ready = Ready {
                 catalogue,
                 brief,
@@ -480,7 +505,7 @@ impl Job {
         {
             return Ok(Event::Confirm(Box::new(ready)));
         }
-        let g = session::ask(
+        let mut g = session::ask(
             &ready.dir,
             provider,
             &key,
@@ -491,6 +516,19 @@ impl Job {
                 let _ = tx.send(Event::Progress(s.to_owned()));
             },
         )?;
+        if ready.brief.asked.unplayed {
+            let before = g.games.len();
+            g.games.retain(|game| {
+                !ready
+                    .brief
+                    .played
+                    .get(&game.system)
+                    .is_some_and(|titles| titles.binary_search(&game.title).is_ok())
+            });
+            if before > 0 && g.games.is_empty() {
+                g.intro = "None of the recommended games matched the Unplayed filter.".into();
+            }
+        }
         let games = local_games(g.games, &ready.export, &ready.catalogue)?;
         Ok(Event::Done(LocalGuide {
             heading: g.heading,
@@ -530,9 +568,11 @@ mod tests {
                 id: "test".into(),
                 question: "Which games?".into(),
                 whole: false,
+                unplayed: false,
             },
             again: false,
             previous: vec![],
+            played: BTreeMap::new(),
         };
         assert_eq!(b.wire_question(), "Which games?");
         assert_eq!(b.wire_question(), "Which games?");
@@ -564,9 +604,11 @@ mod tests {
                     id: "normal".into(),
                     question: "Which games?".into(),
                     whole: false,
+                    unplayed: false,
                 },
                 again: false,
                 previous: vec![],
+                played: BTreeMap::new(),
             },
             dir: dir.clone(),
             serial: serial.clone(),

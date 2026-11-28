@@ -666,6 +666,11 @@ impl LibraryState {
                     .map_err(error)?
                     .ok_or_else(|| Error::new("cancelled", "Operation cancelled."))?;
                 let source = Arc::downgrade(&catalogue.data);
+                if query.unplayed {
+                    if let Some(problem) = &catalogue.played_error {
+                        return Err(error(problem));
+                    }
+                }
                 if self.projection.as_ref().is_none_or(|projection| {
                     !source.ptr_eq(&projection.catalogue)
                         || projection.query != query

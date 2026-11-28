@@ -33,6 +33,8 @@ pub enum Command {
     AiGenerate {
         question: String,
         #[serde(default)]
+        unplayed: bool,
+        #[serde(default)]
         whole: bool,
     },
     AiAskAgain {

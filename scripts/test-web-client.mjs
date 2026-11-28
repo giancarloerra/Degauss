@@ -239,6 +239,15 @@ test('Single-system Home categories open games, with Favourites controls only in
   assert.equal(context.isFavorites(systems[1]), true);
   assert.equal(context.isFavorites({ category: 'Favourites' }), true);
 });
+test('Favourites art follows the real destination: custom image, then a heart for containers only', () => {
+  const c=navigationContext();c.state.systems=[{system:'Favorites',category:'Favorites'}];
+  c.image=(path,cls,optional)=>path || (optional ? null : 'No artwork');
+  for(const item of [{destination:{page:'category',category:'Favorites'}},{system:'Favorites',category:'Favorites'},{destination:{page:'browse',system:'Favorites'}},{kind:'folder',system:'Favorites'}]){
+    assert.equal(c.entryArt(item).children[0],'♥');
+    assert.equal(c.entryArt({...item,image:'/chosen-image'}),'/chosen-image');
+  }
+  for(const item of [{kind:'game',system:'Favorites',favorite:true},{kind:'folder',name:'Favorites',destination:{page:'home',folder:'abc'}},{system:'NES',category:'Console'},{kind:'game',destination:{page:'game',system:'Favorites'}}])assert.equal(c.entryArt(item),'No artwork');
+});
 test('Library progress keeps an explicit Reading label, including bare source names', () => {
   const context = navigationContext();
   assert.equal(context.progressText('NES · 420 games', 'Reading'), 'Reading: NES · 420 games');

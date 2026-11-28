@@ -2172,6 +2172,7 @@ fn run_on_framebuffer(
             plan,
             name,
             history,
+            played,
             active_game,
         } => {
             // Preserve the browse position before asking Main to replace us.
@@ -2192,6 +2193,15 @@ fn run_on_framebuffer(
                 Path::new(launch::ACTIVE_GAME_FILE),
             ) {
                 note(&format!("active game  signal not updated: {error}"));
+            }
+            if let Some(update) = played {
+                match history::Played::record(&update.path, &update.entry) {
+                    Ok(settings::SaveOutcome::Durable) => {}
+                    Ok(settings::SaveOutcome::InstalledWithWarning(error)) => {
+                        note(&format!("played games saved with warning: {error}"))
+                    }
+                    Err(error) => note(&format!("played games not saved: {error}")),
+                }
             }
             if let Some(update) = history {
                 match history::record(&update.path, update.entry) {
@@ -2779,6 +2789,7 @@ mod tests {
             }),
             name: "Test".into(),
             history: None,
+            played: None,
             active_game: None,
         });
         {

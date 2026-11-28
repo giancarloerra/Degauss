@@ -204,6 +204,19 @@ function breadcrumbs(items) {
 }
 function categorySystems(systems, category) { return systems.filter(system => system.category === category); }
 function isFavorites(system) { return /^favou?rites$/i.test(system?.category || ''); }
+function favoriteContainer(item) {
+  const dest = item.destination;
+  if (dest?.page === 'category') return isFavorites(dest);
+  if (dest?.page === 'browse' || item.kind === 'folder') {
+    const id = dest?.system || item.system;
+    return Boolean(id) && (id === 'Favorites' || isFavorites(state.systems.find(system => system.system === id)));
+  }
+  return !dest && !item.kind && Boolean(item.system) && isFavorites(item);
+}
+function entryArt(item, cls = '') {
+  if (!item.image && favoriteContainer(item)) return el('div', {class:'no-image favorite-art ' + cls, role:'img', 'aria-label':'Favourites'}, '♥');
+  return image(item.image, cls, Boolean(item.guideNote));
+}
 function detailText(details) {
   if (typeof details === 'string') return details;
   if (!details) return 'No game information in the selected data source.';
@@ -217,8 +230,8 @@ function renderTiles(items, open, more, rows = false) {
     const tile = el('article', { class: rows ? 'row' : 'tile' });
     const caption = el('span', { class: rows ? 'grow' : 'caption' }, el('span', {}, item.favorite ? '♥ ' : '', item.name), el('small', {}, [item.system_name || item.category, item.genre, item.games != null ? item.games + ' games' : null].filter(Boolean).join(' · ')), item.guideNote ? el('span',{class:'guide-note'},item.guideNote) : null);
     const primary = button('', () => open(item)); primary.className = 'open';
-    if (!rows || item.image) {
-      const art = image(item.image,'',Boolean(item.guideNote));
+    if (!rows || item.image || favoriteContainer(item)) {
+      const art = entryArt(item);
       if (art) (rows ? tile : primary).append(art);
     }
     primary.append(caption);
@@ -258,7 +271,7 @@ function renderBrowser(items, open, more, { page = null, move = null, games = fa
     const before = button('Previous', () => step(-1)), after = button('Next', () => step(1));
     before.disabled = !previous(); after.disabled = !next();
     const navigation = el('div', { class: 'selection-navigation' }, before, el('span', { role: 'status' }, ((page?.offset || 0) + selected + 1).toLocaleString() + ' / ' + (page?.total || items.length).toLocaleString()), after);
-    const panel = el('div', { class: 'selected-entry stack', tabindex: '0', 'aria-label': 'Selected entry. Left and right change selection.' }, image(item.image, 'detail-art',Boolean(item.guideNote)), el('h2', {}, item.name), el('p', { class: 'muted' }, [item.system_name || item.category, item.genre].filter(Boolean).join(' · ')), item.guideNote ? el('p',{class:'guide-note'},item.guideNote):null, controls(item));
+    const panel = el('div', { class: 'selected-entry stack', tabindex: '0', 'aria-label': 'Selected entry. Left and right change selection.' }, entryArt(item, 'detail-art'), el('h2', {}, item.name), el('p', { class: 'muted' }, [item.system_name || item.category, item.genre].filter(Boolean).join(' · ')), item.guideNote ? el('p',{class:'guide-note'},item.guideNote):null, controls(item));
     panel.addEventListener('keydown', event => {
       if (event.target.matches('input,select,textarea') || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault(); step(event.key === 'ArrowLeft' ? -1 : 1);
@@ -283,7 +296,7 @@ function renderBrowser(items, open, more, { page = null, move = null, games = fa
         if (!entry) return el('div', { class: 'carousel-neighbour' });
         const node = button('', () => step(delta)); node.className = 'carousel-neighbour';
         node.setAttribute('aria-label', (delta < 0 ? 'Previous: ' : 'Next: ') + entry.name);
-        const art=image(entry.image,'',Boolean(entry.guideNote));
+        const art=entryArt(entry);
         if (art) node.append(art);
         node.append(el('span', {}, entry.name)); return node;
       };
@@ -455,8 +468,13 @@ async function browsePage(route, epoch) {
   const move = (offset, focus = 0) => go('browse', { ...route, offset, focus });
   $('page').append(form, filterPanel(data.facets, route.filters || {}, query => go('browse', { ...route, filters: query, offset: 0 })), notices(data), renderBrowser(data.items, item => item.kind === 'folder' ? go('browse', { system: route.system, folder: item.id }) : gameDetails(item), item => item.kind === 'folder' ? folderActions(item, sys) : gameActions(item), { page: data, move, games: true }), paginate(data, move));
 }
-function filterPanel(facets, query, changed) {
+function filterPanel(facets, query, changed, explore = false) {
   const fields = el('div', { class: 'filters' });
+  if (explore) {
+    const played = select([['all','All games'],['unplayed','Unplayed only']], query.unplayed ? 'unplayed' : 'all');
+    played.onchange = () => changed({...query, unplayed:played.value === 'unplayed'});
+    fields.append(field('Play history', played));
+  }
   for (const [name, choices] of Object.entries(facets || {})) {
     const current = name === 'Category' ? query.category : name === 'System' ? query.system : name === 'Decade' ? query.decade : query.fields?.[name];
     const dropdown = select(choices.map((choice, i) => [i, choice.label + (choice.count != null ? ' (' + choice.count + ')' : '')]), Math.max(0, choices.findIndex(choice => name === 'Category' || name === 'System' ? (choice.criterion?.Known?.label ?? null) === (current ?? null) : JSON.stringify(choice.criterion) === JSON.stringify(current ?? null))));
@@ -487,7 +505,7 @@ async function explorePage(route, epoch) {
   $('page').append(field('Explore by', grouping));
   if (route.group) {
     const choices = (data.facets[route.group] || []).filter(choice => choice.criterion != null && choice.count > 0);
-    $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 })), notices(data), el('div', { class: 'rows' }, choices.map(choice => {
+    $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 }), true), notices(data), el('div', { class: 'rows' }, choices.map(choice => {
       return button(choice.label + ' (' + choice.count + ')', () => {
         const next = structuredClone(query), name = route.group;
         if (name === 'Category' || name === 'System') next[name.toLowerCase()] = choice.criterion.Known.label;
@@ -499,7 +517,7 @@ async function explorePage(route, epoch) {
     return;
   }
   const move = (offset, focus = 0) => go('explore', { ...route, query, offset, focus });
-  $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 })), notices(data), renderBrowser(data.items, gameDetails, gameActions, { page: data, move, games: true }), paginate(data, move));
+  $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 }), true), notices(data), renderBrowser(data.items, gameDetails, gameActions, { page: data, move, games: true }), paginate(data, move));
 }
 async function collectionsPage(epoch) {
   const data = await command('collections'); if (epoch !== state.epoch) return;
@@ -1026,7 +1044,10 @@ async function aiGuidesPage(route, epoch, statusReply) {
     const view=renderBrowser(rows,gameDetails,gameActions,{games:true});
     view.classList.add('guide-results');page.append(view);return;
   }
-  const generate = question => action('ai-generate', { question });
+  const playFilter = el('input',{type:'checkbox',checked:Boolean(state.aiUnplayed)});
+  playFilter.onchange = () => { state.aiUnplayed = playFilter.checked; };
+  page.append(el('label',{class:'play-history-filter'},playFilter,'Unplayed only'));
+  const generate = question => action('ai-generate', state.aiUnplayed ? { question, unplayed:true } : { question });
   const quick=button('Ask quick question',()=>{
     const question=el('textarea',{required:true,maxlength:2000});
     return formModal('Ask quick question',[field('Question',question)],()=>generate(question.value),'Send');

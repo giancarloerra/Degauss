@@ -4704,6 +4704,13 @@ impl App {
             Ok(history) => (history, None),
             Err(error) => (crate::history::History::default(), Some(error.to_string())),
         };
+        match crate::history::Played::seed(&history_path, &last_played) {
+            Ok(crate::settings::SaveOutcome::Durable) => {}
+            Ok(crate::settings::SaveOutcome::InstalledWithWarning(error)) => {
+                crate::note(&format!("played games seeded with warning: {error}"))
+            }
+            Err(error) => crate::note(&format!("played games not seeded: {error}")),
+        }
         let Loaded {
             catalogue_location,
             config,
@@ -10448,26 +10455,28 @@ impl App {
                 )
             }
         };
-        let history = if (self.settings.last_played.unwrap_or(0) > 0
-            || self.settings.start_last_game_on_boot.unwrap_or(false))
-            && self.last_played_problem.is_none()
-        {
-            history_system.map(|system| HistoryUpdate {
-                path: crate::history::path_beside(&self.settings_path),
-                entry: crate::history::Entry {
-                    system,
-                    launch: history_launch,
-                    name: name.clone(),
-                },
+        let played = history_system.map(|system| HistoryUpdate {
+            path: crate::history::path_beside(&self.settings_path),
+            entry: crate::history::Entry {
+                system,
+                launch: history_launch,
+                name: name.clone(),
+            },
+        });
+        let history = played
+            .as_ref()
+            .filter(|_| {
+                (self.settings.last_played.unwrap_or(0) > 0
+                    || self.settings.start_last_game_on_boot.unwrap_or(false))
+                    && self.last_played_problem.is_none()
             })
-        } else {
-            None
-        };
+            .cloned();
         match plan {
             Ok(plan) => Some(Outcome::Launch {
                 plan: Box::new(plan),
                 name,
                 history,
+                played,
                 active_game: match override_launch {
                     browse::Launch::File(path)
                         if path.is_absolute() && crate::zip::split_member_path(&path).is_none() =>
@@ -10495,6 +10504,7 @@ impl App {
                 plan: Box::new(plan),
                 name: row.name.clone(),
                 history: None,
+                played: None,
                 active_game: None,
             }),
             Err(error) => {
@@ -12524,6 +12534,7 @@ impl App {
                 plan: Box::new(plan),
                 name,
                 history: None,
+                played: None,
                 active_game: None,
             }),
             Err(error) => {
@@ -23964,6 +23975,7 @@ impl App {
                         plan: Box::new(plan),
                         name: "Physical Disc".to_string(),
                         history: None,
+                        played: None,
                         active_game: None,
                     }),
                     Err(error) => {
@@ -25379,6 +25391,7 @@ pub enum Outcome {
         plan: Box<crate::launch::LaunchPlan>,
         name: String,
         history: Option<HistoryUpdate>,
+        played: Option<HistoryUpdate>,
         active_game: Option<PathBuf>,
     },
 }
@@ -26727,9 +26740,14 @@ pub(crate) fn test_library_launch_flow(window: Rc<MinimalSoftwareWindow>) {
             plan,
             name,
             history,
+            played,
             active_game,
         } => {
             assert_eq!(name, "Physical Disc");
+            assert!(
+                played.is_none(),
+                "booting a core is not playing an indexed game"
+            );
             assert_eq!(
                 plan.command,
                 format!(

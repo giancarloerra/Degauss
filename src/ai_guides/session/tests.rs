@@ -118,11 +118,34 @@ fn fixture(p: Provider) -> (Probe, PathBuf, Export, Brief) {
             id: "local".into(),
             question: "Sixteen games?".into(),
             whole: true,
+            unplayed: false,
         },
         again: false,
         previous: vec![],
+        played: Default::default(),
     };
     (Probe::new(p), path(&dir, p, "example-key"), cat, brief)
+}
+#[test]
+fn unplayed_supplies_title_exclusions_only_for_this_turn_without_changing_the_question() {
+    for p in [Provider::OpenAi, Provider::Claude] {
+        let (_, _, _, mut brief) = fixture(p);
+        let original = inputs(p, None, &brief, None);
+        brief.asked.unplayed = true;
+        brief.played.insert("Arcade".into(), vec!["Game 3".into()]);
+        let request = inputs(p, None, &brief, None);
+        let content = request[0]["content"].as_array().unwrap();
+        assert_eq!(
+            content.last(),
+            original[0]["content"].as_array().unwrap().last()
+        );
+        assert_eq!(content.len(), 2);
+        assert!(content[0]["text"].as_str().unwrap().contains("Game 3"));
+        assert!(
+            !request.to_string().contains("file_id"),
+            "played marks must not reattach the catalogue"
+        );
+    }
 }
 fn latest_question(body: &Value, p: Provider) -> &str {
     let msgs = if p == Provider::OpenAi {

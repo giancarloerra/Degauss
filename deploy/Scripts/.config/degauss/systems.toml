@@ -1623,6 +1623,33 @@ index = 0
 delay = 1
 
 [[systems]]
+name = "Sega SC-3000 / SF-7000"
+id = "SC3000"
+category = "Computer"
+folders = ["SC3000"]
+rbf = "_Computer/SC3000"
+extensions = ["sg", "sc", "bin", "rom", "sms", "wav", "bit", "sf7", "mgl"]
+
+[[systems.launch]]
+extensions = ["sg", "sc", "bin", "rom", "sms"]
+type = "f"
+index = 1
+delay = 1
+
+[[systems.launch]]
+extensions = ["wav", "bit"]
+type = "f"
+index = 2
+companion_index = 1
+delay = 1
+
+[[systems.launch]]
+extensions = ["sf7"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems]]
 name = "SG-1000"
 id = "SG1000"
 folders = ["SG1000", "Coleco", "SMS"]

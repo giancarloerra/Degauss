@@ -17,22 +17,23 @@ Degauss plays nice with the standard MiSTer setup, folders and scripts, instead 
 1. **Blazing-fast browsing** through large collections, with nothing left running while you play.
 2. **Your existing MiSTer library, as it is**, including SD, external storage and ZIP games that do not need unpacking.
 3. **Web Access** optionally brings your library, artwork, organisation, settings and launches to a phone or computer, with five independent browser views, HTTP or HTTPS, a password and a documented API.
-4. **Six built-in views**, with a different view for each system or folder if you want.
-5. **Layouts Designer** lets you choose a template, arrange list, artwork and information panels, and save your own named layouts.
-6. **Folder Options** save rotation, folder position and game-name display per library or Favourites folder, with optional custom folder images.
-7. **Artwork and full game information** from existing files and artwork packs, with a global pack-type default and per-system choices, or Degauss's built-in scrapers.
-8. **Libretro Integration** adds an optional, account-free source for game information, screenshots, box art and title screens alongside ScreenScraper.
-9. **Themes** with an on-device editor, font choices and custom system images.
-10. **Home Editor** lets you reorder Home entries and choose which ones to show or hide.
-11. **Custom Folders & Collections** group games, systems and folders your way, keeping filtered searches as reusable collections, with names and custom images.
-12. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
-13. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
-14. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks. [Discover with AI](#discover-with-ai-create-and-add-an-api-key) uses your own OpenAI or Claude key to answer questions about installed games, with artwork and one-click launches.
-15. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
-16. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
-17. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
-18. **Startup and guest controls** offer optional last-game startup with cancellation and PIN-protected kiosk mode.
-19. **Fits into MiSTer**: configured controllers work straight away, with a controller tester, optional Degauss-only mappings and a five-second controller hold to return from games. Run installed scripts through MiSTer's native terminal or use Zaparoo Core launches.
+4. **[Discover with AI](#discover-with-ai-create-and-add-an-api-key)**: ask about your installed games, find something similar to a favourite or discover games you haven’t played. Browse the answers with artwork and launch straight from MiSTer or the web.
+5. **Six built-in views**, with a different view for each system or folder if you want.
+6. **Layouts Designer** lets you choose a template, arrange list, artwork and information panels, and save your own named layouts.
+7. **Folder Options** save rotation, folder position and game-name display per library or Favourites folder, with optional custom folder images.
+8. **Artwork and full game information** from existing files and artwork packs, with a global pack-type default and per-system choices, or Degauss's built-in scrapers.
+9. **Libretro Integration** adds an optional, account-free source for game information, screenshots, box art and title screens alongside ScreenScraper.
+10. **Themes** with an on-device editor, font choices and custom system images.
+11. **Home Editor** lets you reorder Home entries and choose which ones to show or hide.
+12. **Custom Folders & Collections** group games, systems and folders your way, keeping filtered searches as reusable collections, with names and custom images.
+13. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
+14. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
+15. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks.
+16. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
+17. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
+18. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
+19. **Startup and guest controls** offer optional last-game startup with cancellation and PIN-protected kiosk mode.
+20. **Fits into MiSTer**: configured controllers work straight away, with a controller tester, optional Degauss-only mappings and a five-second controller hold to return from games. Run installed scripts through MiSTer's native terminal or use Zaparoo Core launches.
 
 Source available, written in Rust and using Slint, and licensed for non-commercial use.
 
@@ -293,6 +294,11 @@ the selected swaps. Hold rows name the effective physical controls before those
 swaps; their existing saved shortcut assignments are preserved when remapping.
 
 ### Explore Games and saved collections
+
+In **Explore Games → X Actions → Filter Games**, turn on **Unplayed only** to see
+games you haven’t launched through Degauss. On the web, choose **Filters →
+Play history → Unplayed only**. Save the search as a collection and games
+leave it as you play them. This works even with Last Played switched off.
 
 **Explore Games** on Home browses the visible games in already indexed systems.
 It does not scan ROM folders, prepare an Artwork Pack or contact a game service.
@@ -1076,6 +1082,14 @@ sets up: the two keep separate caches even when they share the folder.
 Nothing else needs resetting.
 
 ### Additional computer and disc libraries
+
+**Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
+`.sms`), tapes (`.wav`, `.bit`) and disks (`.sf7`) in `games/SC3000/`.
+Use the SC-3000 core from Update All. To open a tape, put your BASIC cartridge
+in that folder as `BASIC.rom`; Degauss mounts it before the tape. Type `LOAD`,
+then `RUN` when BASIC says it is ready. An explicit MGL can specify a different
+cartridge. SF-7000 disks require the core’s `boot0.rom` IPL. The existing
+SG-1000 console library is separate. [SC-3000 core instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/796ce7e5f06afab59fab3ff42e8ad37f39dc5f8a/docs/SC3000/README.md)
 
 Version 1.1.3 also adds **Hitachi Basic Master Level 3 / MB-S1**
 (`games/BasicMasterL3`) and **Sharp MZ-2500 / MZ-2520**
@@ -2708,6 +2722,7 @@ system resolved on your own card, which is the answer for that card.
 | MSX1 | `/media/fat/games/MSX1` |
 | MultiComp | `/media/fat/games/MultiComp` |
 | NEC PC-8001 | `/media/fat/games/PC8001` |
+| Sega SC-3000 / SF-7000 | `/media/fat/games/SC3000` |
 | Neo Geo | `/media/fat/games/NEOGEO` |
 | Neo Geo CD | `/media/fat/games/NeoGeo-CD`<br>`/media/fat/games/NEOGEO` |
 | Neo Geo MVS | `/media/fat/games/NEOGEO` |
@@ -3381,12 +3396,13 @@ that does it. That one is C++ and does need a cross-compiler.
 **Discover with AI** is optional. Answers use GPT-6 Luna with OpenAI or Haiku 5.5
 with Claude. Choose one provider:
 
-- **OpenAI:** Sign in to [OpenAI API Keys](https://platform.openai.com/api-keys).
-  Choose **Create new secret key**, select your project and name the key
-  `Degauss`. Create it and copy the secret while it is visible.
-- **Claude:** Sign in to [Claude Console API Keys](https://platform.claude.com/settings/keys).
-  Choose **Create key**, name it `Degauss`, select your account and workspace,
-  choose an expiration, create it and copy the secret.
+- **OpenAI:** Open [OpenAI API Keys](https://platform.openai.com/api-keys) in
+  your API project. Select **Create new secret key**, name it `Degauss`,
+  create it and copy the key before closing the dialog.
+- **Claude (Anthropic):** Open [Claude Console API Keys](https://platform.claude.com/settings/keys).
+  Select **Create key**, name it `Degauss`, choose an expiration and set
+  **Linked account** to yourself. Select a workspace if needed, then create
+  and copy the key.
 
 On MiSTer, open **Options → Library → Discover with AI**. Choose your **Provider**,
 select **Set API key**, enter the key and confirm **Save key on this card**.
@@ -3413,6 +3429,12 @@ the same saved prompts. You can also edit them in `degauss-user.toml`:
 ```
 
 Degauss asks before uploading the full catalogue for the first time, or when its contents change.
+For discoveries you haven’t played, turn on **X (Options) → Unplayed only**
+on MiSTer, or tick **Unplayed only** above the web prompts. Ask, for example,
+“Which unplayed arcade games have unusual controls?” Only in this mode,
+Degauss sends played platform/title pairs as exclusions and checks the
+recommendations against its local marks. Playing a game does not require
+uploading your catalogue again. **Ask again** keeps the original filter.
 The file contains one system heading and one line per title, not ROMs, paths or artwork.
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
