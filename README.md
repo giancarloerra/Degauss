@@ -101,8 +101,8 @@ your own MiSTer.
 | Web Gallery View | Web Carousel View | Web Home Editor |
 | <img src="docs/screenshots/1.2.0/08-web-layouts.jpg" alt="Web Layouts Designer" height="200"> |  |  |
 | Web Layouts Designer |  |  |
-|  | <img src="docs/screenshots/1.3.0/02-discover-answer.png" alt="Discover with AI recommendations and game artwork on MiSTer" height="200"> | <img src="docs/screenshots/1.3.0/03-web-discover.jpg" alt="Discover with AI in Web Access" height="200"> |
-|  | Discover with AI on MiSTer | Discover with AI on the web |
+| <img src="docs/screenshots/1.3.0/01-explore-play-history.png" alt="The Explore Games filter offering All games, Played and Unplayed" height="200"> | <img src="docs/screenshots/1.3.0/02-discover-answer.png" alt="Discover with AI recommendations and game artwork on MiSTer" height="200"> | <img src="docs/screenshots/1.3.0/03-web-discover.jpg" alt="Discover with AI in Web Access" height="200"> |
+| Explore Games: Played and Unplayed | Discover with AI on MiSTer | Discover with AI on the web |
 
 ## Watch Degauss in action
 
