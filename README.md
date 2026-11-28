@@ -17,7 +17,7 @@ Degauss plays nice with the standard MiSTer setup, folders and scripts, instead 
 1. **Blazing-fast browsing** through large collections, with nothing left running while you play.
 2. **Your existing MiSTer library, as it is**, including SD, external storage and ZIP games that do not need unpacking.
 3. **Web Access** optionally brings your library, artwork, organisation, settings and launches to a phone or computer, with five independent browser views, HTTP or HTTPS, a password and a documented API.
-4. **[Discover with AI](#discover-with-ai-create-and-add-an-api-key)**: ask about your installed games, find something similar to a favourite or discover games you haven’t played. Browse the answers with artwork and launch straight from MiSTer or the web.
+4. **[Discover with AI](#discover-with-ai-create-and-add-an-api-key)**: ask about your installed games, find something similar to a favourite or try an unexpected pick. Browse the answers with artwork and launch straight from MiSTer or the web.
 5. **Six built-in views**, with a different view for each system or folder if you want.
 6. **Layouts Designer** lets you choose a template, arrange list, artwork and information panels, and save your own named layouts.
 7. **Folder Options** save rotation, folder position and game-name display per library or Favourites folder, with optional custom folder images.
@@ -29,11 +29,12 @@ Degauss plays nice with the standard MiSTer setup, folders and scripts, instead 
 13. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
 14. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
 15. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks.
-16. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
-17. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
-18. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
-19. **Startup and guest controls** offer optional last-game startup with cancellation and PIN-protected kiosk mode.
-20. **Fits into MiSTer**: configured controllers work straight away, with a controller tester, optional Degauss-only mappings and a five-second controller hold to return from games. Run installed scripts through MiSTer's native terminal or use Zaparoo Core launches.
+16. **Play history** remembers the games you launch through Degauss. Filter Explore Games by Played or Unplayed, or save either search as a collection. No account is needed.
+17. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
+18. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
+19. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
+20. **Startup and guest controls** offer optional last-game startup with cancellation and PIN-protected kiosk mode.
+21. **Fits into MiSTer**: configured controllers work straight away, with a controller tester, optional Degauss-only mappings and a five-second controller hold to return from games. Run installed scripts through MiSTer's native terminal or use Zaparoo Core launches.
 
 Source available, written in Rust and using Slint, and licensed for non-commercial use.
 
@@ -100,8 +101,8 @@ your own MiSTer.
 | Web Gallery View | Web Carousel View | Web Home Editor |
 | <img src="docs/screenshots/1.2.0/08-web-layouts.jpg" alt="Web Layouts Designer" height="200"> |  |  |
 | Web Layouts Designer |  |  |
-| <img src="docs/screenshots/1.3.0/01-discover-options.png" alt="Discover with AI options with Unplayed only enabled" height="200"> | <img src="docs/screenshots/1.3.0/02-discover-answer.png" alt="Discover with AI recommendations and game artwork on MiSTer" height="200"> | <img src="docs/screenshots/1.3.0/03-web-discover.jpg" alt="Discover with AI in Web Access" height="200"> |
-| Discover with AI: Unplayed only | Discover with AI on MiSTer | Discover with AI on the web |
+|  | <img src="docs/screenshots/1.3.0/02-discover-answer.png" alt="Discover with AI recommendations and game artwork on MiSTer" height="200"> | <img src="docs/screenshots/1.3.0/03-web-discover.jpg" alt="Discover with AI in Web Access" height="200"> |
+|  | Discover with AI on MiSTer | Discover with AI on the web |
 
 ## Watch Degauss in action
 
@@ -297,10 +298,12 @@ swaps; their existing saved shortcut assignments are preserved when remapping.
 
 ### Explore Games and saved collections
 
-In **Explore Games → X Actions → Filter Games**, turn on **Unplayed only** to see
-games you haven’t launched through Degauss. On the web, choose **Filters →
-Play history → Unplayed only**. Save the search as a collection and games
-leave it as you play them. This works even with Last Played switched off.
+In **Explore Games → X Actions → Filter Games → Play history**, choose **All
+games**, **Played** or **Unplayed**. In Web Access the same choices are under
+**Explore Games → Filters → Play history**. Save the search as a collection:
+as you play, games enter a Played collection and leave an Unplayed one.
+Degauss stores one local mark per game, even when Last Played is off. No
+account or internet connection is needed for these filters.
 
 **Explore Games** on Home browses the visible games in already indexed systems.
 It does not scan ROM folders, prepare an Artwork Pack or contact a game service.
@@ -3431,12 +3434,10 @@ the same saved prompts. You can also edit them in `degauss-user.toml`:
 ```
 
 Degauss asks before uploading the full catalogue for the first time, or when its contents change.
-For discoveries you haven’t played, turn on **X (Options) → Unplayed only**
-on MiSTer, or tick **Unplayed only** above the web prompts. Ask, for example,
-“Which unplayed arcade games have unusual controls?” Only in this mode,
-Degauss sends played platform/title pairs as exclusions and checks the
-recommendations against its local marks. Playing a game does not require
-uploading your catalogue again. **Ask again** keeps the original filter.
+Questions can refer naturally to play history, for example “Which arcade games
+have I never played?” There is no AI setting for this. The conversation receives
+platform/title play marks when they change or a new conversation starts, not
+dates, session logs or card paths. Playing a game does not re-upload the catalogue.
 The file contains one system heading and one line per title, not ROMs, paths or artwork.
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.

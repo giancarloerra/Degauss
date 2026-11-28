@@ -32,10 +32,59 @@ pub struct Resume {
     pub collection_edits: Vec<CollectionEdit>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayHistory {
+    #[default]
+    All,
+    Played,
+    Unplayed,
+}
+impl PlayHistory {
+    pub const VALUES: [Self; 3] = [Self::All, Self::Played, Self::Unplayed];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All games",
+            Self::Played => "Played",
+            Self::Unplayed => "Unplayed",
+        }
+    }
+    pub fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+    pub fn includes(self, played: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Played => played,
+            Self::Unplayed => !played,
+        }
+    }
+}
+fn read_play_filter<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<PlayHistory, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Choice(PlayHistory),
+        Unplayed(bool),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Choice(choice) => choice,
+        Stored::Unplayed(true) => PlayHistory::Unplayed,
+        Stored::Unplayed(false) => PlayHistory::All,
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Query {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unplayed: bool,
+    #[serde(
+        default,
+        alias = "unplayed",
+        deserialize_with = "read_play_filter",
+        skip_serializing_if = "PlayHistory::is_all"
+    )]
+    pub play_history: PlayHistory,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -312,7 +361,7 @@ impl Query {
     }
 
     fn matches_except(&self, entry: &Entry, except: Option<Facet>, title: &str) -> bool {
-        if self.unplayed && entry.played {
+        if !self.play_history.includes(entry.played) {
             return false;
         }
         if !title
@@ -1349,12 +1398,26 @@ mod tests {
         };
         assert_eq!(Query::default().matching(&cat).len(), 2);
         let query = Query {
-            unplayed: true,
+            play_history: PlayHistory::Unplayed,
             ..Default::default()
         };
         let unplayed = query.matching(&cat);
         assert_eq!(unplayed.len(), 1);
         assert!(cat.entries[unplayed[0]].key().contains("1941 (Japan).mra"));
+        let played_query = Query {
+            play_history: PlayHistory::Played,
+            ..Default::default()
+        };
+        let played = played_query.matching(&cat);
+        assert_eq!(played.len(), 1);
+        assert_ne!(played, unplayed);
+        assert_eq!(
+            toml::from_str::<Query>("unplayed = true")
+                .unwrap()
+                .play_history,
+            PlayHistory::Unplayed
+        );
+        assert!(toml::from_str::<Query>("").unwrap().play_history.is_all());
         assert_eq!(
             toml::from_str::<Query>(&toml::to_string(&query).unwrap()).unwrap(),
             query

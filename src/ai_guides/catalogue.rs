@@ -32,6 +32,10 @@ pub(super) struct Export {
     pub digest: String,
     pub count: usize,
     pub platforms: Platforms,
+    pub(super) played: HashSet<usize>,
+    pub(super) history_error: Option<String>,
+    pub(super) history_text: String,
+    pub(super) history_digest: String,
 }
 
 impl Export {
@@ -55,12 +59,58 @@ impl Export {
             return Err("No installed indexed games to explore.".into());
         }
         let digest = super::hex(&Sha256::digest(text.as_bytes()));
+        let history_text = serde_json::json!({"played":{}}).to_string();
         Ok(Self {
             text,
             digest,
             count,
             platforms,
+            played: HashSet::new(),
+            history_error: None,
+            history_digest: super::hex(&Sha256::digest(history_text.as_bytes())),
+            history_text,
         })
+    }
+    /// Build this separately from the catalogue file. A launch changes the
+    /// marks, never the identity of the title file held by the provider.
+    fn read_history(&mut self, catalogue: &Catalogue, stop: &AtomicBool) -> Result<()> {
+        self.history_error.clone_from(&catalogue.played_error);
+        self.history_text = if self.history_error.is_some() {
+            serde_json::json!({"available":false}).to_string()
+        } else {
+            let mut played_titles = 0;
+            for titles in self.platforms.values() {
+                for ids in titles.values() {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("Request cancelled.".into());
+                    }
+                    if ids.iter().any(|&id| catalogue.entries[id].played) {
+                        self.played.insert(ids[0]);
+                        played_titles += 1;
+                    }
+                }
+            }
+            let list_played = played_titles <= self.count - played_titles;
+            let mut names = BTreeMap::<&str, Vec<&str>>::new();
+            for (system, titles) in &self.platforms {
+                for (title, ids) in titles {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("Request cancelled.".into());
+                    }
+                    if self.played.contains(&ids[0]) == list_played {
+                        names.entry(system).or_default().push(title);
+                    }
+                }
+            }
+            if list_played {
+                serde_json::json!({"played":names})
+            } else {
+                serde_json::json!({"unplayed":names})
+            }
+            .to_string()
+        };
+        self.history_digest = super::hex(&Sha256::digest(self.history_text.as_bytes()));
+        Ok(())
     }
     pub fn lookup(&self, system: &str, title: &str) -> Option<usize> {
         self.platforms.get(system)?.get(title)?.first().copied()
@@ -169,7 +219,9 @@ impl ExportCache {
                 saved.platforms
             }
         };
-        let export = Arc::new(Export::new(platforms)?);
+        let mut export = Export::new(platforms)?;
+        export.read_history(catalogue, stop)?;
+        let export = Arc::new(export);
         *last = Some((Arc::downgrade(catalogue), Arc::clone(&export)));
         Ok(export)
     }

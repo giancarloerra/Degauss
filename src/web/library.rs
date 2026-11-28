@@ -666,7 +666,7 @@ impl LibraryState {
                     .map_err(error)?
                     .ok_or_else(|| Error::new("cancelled", "Operation cancelled."))?;
                 let source = Arc::downgrade(&catalogue.data);
-                if query.unplayed {
+                if !query.play_history.is_all() {
                     if let Some(problem) = &catalogue.played_error {
                         return Err(error(problem));
                     }

@@ -755,14 +755,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(app.ai_chrome().1.contains("X Options"));
     app.handle(Action::Context);
     assert!(app.ai.page == Some(AiPage::Options));
-    assert_eq!(
-        app.menu,
-        ["Manage custom prompts", "AI settings", "Unplayed only: Off"]
-    );
-    app.ai_choose(AiPage::Options, 2).unwrap();
-    assert!(app.ai.unplayed && app.menu[2] == "Unplayed only: On");
-    app.ai_choose(AiPage::Options, 2).unwrap();
-    assert!(!app.ai.unplayed);
+    assert_eq!(app.menu, ["Manage custom prompts", "AI settings"]);
     app.handle(Action::Quit);
     app.menu_list.select(1);
     app.handle(Action::Accept);
@@ -844,7 +837,6 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         id: "displayed-result".into(),
         question: "Which games use unusual controls?".into(),
         whole: true,
-        unplayed: false,
     });
     std::fs::write(
         app.ai_guide_file(),

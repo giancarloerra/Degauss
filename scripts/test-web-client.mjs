@@ -255,6 +255,16 @@ test('Library progress keeps an explicit Reading label, including bare source na
   assert.equal(context.progressText('Saving artwork'), 'Working: Saving artwork');
   assert.equal(context.progressText('Reading library', 'Reading'), 'Reading library');
 });
+test('Play history is an Explore filter, never a Discover control, and preserves unrelated search criteria', () => {
+  let choices,sel,initial,result;
+  const ctx=vm.createContext({structuredClone,select:(o,i)=>{choices=Array.from(o,p=>Array.from(p));initial=i;return sel={value:i};},field:()=>({}),button:()=>({}),el:()=>({append(){}})});
+  vm.runInContext(section('function filterPanel(', '\nasync function explorePage('),ctx);
+  ctx.filterPanel({}, {title:'racer',unplayed:true}, x=>result=x, true);
+  assert.deepEqual(choices,[['all','All games'],['played','Played'],['unplayed','Unplayed']]);
+  assert.equal(initial,'unplayed');sel.value='played';sel.onchange();assert.equal(result.play_history,'played');assert.equal(result.title,'racer');assert.ok(!('unplayed' in result));
+  sel.value='all';sel.onchange();assert.ok(!('play_history' in result));
+  assert.doesNotMatch(section('async function aiGuidesPage(', '\nasync function aiGuideAction('),/Unplayed only|play-history-filter|aiUnplayed/);
+});
 test('Long-running progress stays visible inside an editor and returns to the page on close', () => {
   const context = navigationContext();
   vm.runInContext(section('function placeJobs(', '\nasync function formModal('), context);

@@ -471,8 +471,12 @@ async function browsePage(route, epoch) {
 function filterPanel(facets, query, changed, explore = false) {
   const fields = el('div', { class: 'filters' });
   if (explore) {
-    const played = select([['all','All games'],['unplayed','Unplayed only']], query.unplayed ? 'unplayed' : 'all');
-    played.onchange = () => changed({...query, unplayed:played.value === 'unplayed'});
+    const played = select([['all','All games'],['played','Played'],['unplayed','Unplayed']], query.play_history || (query.unplayed ? 'unplayed' : 'all'));
+    played.onchange = () => {
+      const next={...query}; delete next.unplayed; delete next.play_history;
+      if (played.value!=='all') next.play_history=played.value;
+      changed(next);
+    };
     fields.append(field('Play history', played));
   }
   for (const [name, choices] of Object.entries(facets || {})) {
@@ -1044,10 +1048,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
     const view=renderBrowser(rows,gameDetails,gameActions,{games:true});
     view.classList.add('guide-results');page.append(view);return;
   }
-  const playFilter = el('input',{type:'checkbox',checked:Boolean(state.aiUnplayed)});
-  playFilter.onchange = () => { state.aiUnplayed = playFilter.checked; };
-  page.append(el('label',{class:'play-history-filter'},playFilter,'Unplayed only'));
-  const generate = question => action('ai-generate', state.aiUnplayed ? { question, unplayed:true } : { question });
+  const generate = question => action('ai-generate', { question });
   const quick=button('Ask quick question',()=>{
     const question=el('textarea',{required:true,maxlength:2000});
     return formModal('Ask quick question',[field('Question',question)],()=>generate(question.value),'Send');

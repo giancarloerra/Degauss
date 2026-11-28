@@ -27,6 +27,7 @@ struct Probe {
     stop_reason: std::cell::Cell<Option<&'static str>>,
     count: std::cell::Cell<u64>,
     bad_title: std::cell::Cell<bool>,
+    answer_history: std::cell::Cell<crate::explore::PlayHistory>,
 }
 impl Probe {
     fn new(p: Provider) -> Self {
@@ -39,6 +40,7 @@ impl Probe {
             stop_reason: Default::default(),
             count: std::cell::Cell::new(100),
             bad_title: Default::default(),
+            answer_history: Default::default(),
         }
     }
     fn calls(&self, verb: &str) -> Vec<Value> {
@@ -88,7 +90,7 @@ impl Api for Probe {
                     );
                 }
                 let text =
-                    json!({"heading":"Picks","intro":"Installed picks","games":games}).to_string();
+                    json!({"heading":"Picks","intro":"Installed picks","play_history":self.answer_history.get(),"games":games}).to_string();
                 match self.p {
                     Provider::OpenAi => {
                         json!({"id":"resp_test","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
@@ -118,33 +120,63 @@ fn fixture(p: Provider) -> (Probe, PathBuf, Export, Brief) {
             id: "local".into(),
             question: "Sixteen games?".into(),
             whole: true,
-            unplayed: false,
         },
         again: false,
         previous: vec![],
-        played: Default::default(),
     };
     (Probe::new(p), path(&dir, p, "example-key"), cat, brief)
 }
 #[test]
-fn unplayed_supplies_title_exclusions_only_for_this_turn_without_changing_the_question() {
+fn natural_history_scope_checks_exact_ids_and_only_resends_changed_marks() {
+    use crate::explore::PlayHistory;
     for p in [Provider::OpenAi, Provider::Claude] {
-        let (_, _, _, mut brief) = fixture(p);
-        let original = inputs(p, None, &brief, None);
-        brief.asked.unplayed = true;
-        brief.played.insert("Arcade".into(), vec!["Game 3".into()]);
-        let request = inputs(p, None, &brief, None);
-        let content = request[0]["content"].as_array().unwrap();
+        let (api, path, mut exp, mut brief) = fixture(p);
+        let mark = |e: &mut Export, idx: usize| {
+            e.played.insert(idx);
+            let mut names: Vec<_> = e.played.iter().map(|id| format!("Game {id}")).collect();
+            names.sort();
+            e.history_text = json!({"played":{"Arcade":names}}).to_string();
+            e.history_digest = super::super::hex(&Sha256::digest(e.history_text.as_bytes()));
+        };
+        mark(&mut exp, 3);
+        brief.asked.question = "Suggest games I have never played".into();
+        api.answer_history.set(PlayHistory::Unplayed);
+        let unplayed = exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+        assert_eq!(unplayed.games.len(), 15);
+        assert!(!unplayed.games.iter().any(|g| g.title == "Game 3"));
+        let first = api.calls("answer");
+        assert_eq!(latest_question(&first[0], p), brief.asked.question);
+        assert!(first[0].to_string().contains("Current play history."));
+        brief.asked.question = "Which games use a paddle?".into();
+        api.answer_history.set(PlayHistory::All);
         assert_eq!(
-            content.last(),
-            original[0]["content"].as_array().unwrap().last()
+            exchange(&api, &path, p, &exp, &brief, |_| {})
+                .unwrap()
+                .games
+                .len(),
+            16
         );
-        assert_eq!(content.len(), 2);
-        assert!(content[0]["text"].as_str().unwrap().contains("Game 3"));
-        assert!(
-            !request.to_string().contains("file_id"),
-            "played marks must not reattach the catalogue"
+        assert!(!api.calls("answer")[1]
+            .to_string()
+            .contains("Current play history."));
+        mark(&mut exp, 4);
+        brief.asked.question = "Which of these have I played?".into();
+        api.answer_history.set(PlayHistory::Played);
+        let played = exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+        assert_eq!(
+            played
+                .games
+                .iter()
+                .map(|g| g.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Game 3", "Game 4"]
         );
+        assert!(api.calls("answer")[2]
+            .to_string()
+            .contains("Current play history."));
+        assert_eq!(api.calls("upload").len(), 1);
+        assert_eq!(api.calls("answer").len(), 3);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
 fn latest_question(body: &Value, p: Provider) -> &str {
@@ -419,6 +451,7 @@ fn only_a_changed_platform_and_title_catalogue_replaces_the_file_and_discussion(
 fn matching_is_local_and_does_not_require_any_minimum_or_maximum_number_of_games() {
     let (_, path, exp, _) = fixture(Provider::OpenAi);
     let mut g = Guide {
+        play_history: crate::explore::PlayHistory::All,
         heading: "No matches".into(),
         intro: "No titles matched.".into(),
         games: vec![],
@@ -472,6 +505,7 @@ fn a_platform_heading_and_unambiguous_capitalization_keep_the_real_launch_spelli
     )]))
     .unwrap();
     let mut g = Guide {
+        play_history: crate::explore::PlayHistory::All,
         heading: "Picks".into(),
         intro: "Try these.".into(),
         unmatched: vec![],

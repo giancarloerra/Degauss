@@ -21,6 +21,56 @@ fn testdir() -> PathBuf {
     d
 }
 #[test]
+fn play_marks_do_not_change_the_catalogue_file_and_send_only_the_smaller_group() {
+    let rows = ["First", "Second", "Third"].map(|name| {
+        (
+            "NES".into(),
+            "NES".into(),
+            "Console".into(),
+            row(
+                name,
+                Kind::Play(Launch::File(PathBuf::from(format!(
+                    "/private/games/{name}.nes"
+                )))),
+            ),
+        )
+    });
+    let mut cat = Catalogue::ranked_games(rows.into_iter());
+    let platforms = || {
+        BTreeMap::from([(
+            "NES".into(),
+            ["First", "Second", "Third"]
+                .map(str::to_owned)
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| (t, vec![i]))
+                .collect(),
+        )])
+    };
+    let stop = AtomicBool::new(false);
+    let mut one = Export::new(platforms()).unwrap();
+    cat.entries[0].played = true;
+    one.read_history(&cat, &stop).unwrap();
+    assert_eq!(
+        one.history_text,
+        serde_json::json!({"played":{"NES":["First"]}}).to_string()
+    );
+    let mut two = Export::new(platforms()).unwrap();
+    cat.entries[1].played = true;
+    two.read_history(&cat, &stop).unwrap();
+    assert_eq!(
+        two.history_text,
+        serde_json::json!({"unplayed":{"NES":["Third"]}}).to_string()
+    );
+    assert_eq!((one.digest, one.text), (two.digest, two.text));
+    assert_ne!(one.history_digest, two.history_digest);
+    cat.played_error = Some("private path: unreadable history".into());
+    let mut bad = Export::new(platforms()).unwrap();
+    bad.read_history(&cat, &stop).unwrap();
+    assert_eq!(bad.history_text, r#"{"available":false}"#);
+    assert!(!bad.history_text.contains("private"));
+}
+#[test]
 fn disk_targets_links_zip_members_and_disk_listings_become_titles_without_directories() {
     let root = testdir();
     let archive = root.join("Archive.zip");

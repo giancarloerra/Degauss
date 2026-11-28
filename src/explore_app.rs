@@ -40,6 +40,7 @@ enum ExploreMenu {
     #[default]
     Actions,
     Fields,
+    PlayHistory,
     Values(crate::explore::Facet),
     Collections,
     Collection(String),
@@ -389,7 +390,7 @@ impl App {
             self.explore.selection = 0;
         }
         self.explore.up_level = None;
-        if self.explore.query.unplayed {
+        if !self.explore.query.play_history.is_all() {
             if let Some(error) = self.explore.catalogue.as_ref().and_then(|c| c.played_error.clone()) {
                 self.message = Some(error);
                 self.explore.matches.clear();
@@ -474,7 +475,7 @@ impl App {
             return true;
         }
         match self.explore.menu.clone() {
-            ExploreMenu::Values(_) => self.explore_fields(),
+            ExploreMenu::Values(_) | ExploreMenu::PlayHistory => self.explore_fields(),
             ExploreMenu::Collection(_) => self.explore_collections(),
             ExploreMenu::Fields | ExploreMenu::Collections => self.explore_actions(),
             ExploreMenu::Actions => {
@@ -560,6 +561,7 @@ impl App {
         match &self.explore.menu {
             ExploreMenu::Actions => "Actions".into(),
             ExploreMenu::Fields => "Explore / Filters".into(),
+            ExploreMenu::PlayHistory => "Explore / Play history".into(),
             ExploreMenu::Values(facet) => format!("Explore / {}", facet.label()),
             ExploreMenu::Collections => "Saved Collections".into(),
             ExploreMenu::Collection(_) => "Collection Actions".into(),
@@ -572,7 +574,7 @@ impl App {
             crate::explore::Facet::ALL
                 .into_iter()
                 .map(|facet| facet.label().into())
-                .chain(std::iter::once("Unplayed only".into()))
+                .chain(std::iter::once("Play history".into()))
                 .collect(),
         );
     }
@@ -590,7 +592,7 @@ impl App {
 
     fn explore_menu_value(&self, at: usize) -> String {
         match &self.explore.menu {
-            ExploreMenu::Fields if at == crate::explore::Facet::ALL.len() => (if self.explore.query.unplayed {"On"} else {"Off"}).into(),
+            ExploreMenu::Fields if at == crate::explore::Facet::ALL.len() => self.explore.query.play_history.label().into(),
             ExploreMenu::Fields => crate::explore::Facet::ALL
                 .get(at)
                 .map(|facet| self.explore.query.label(*facet))
@@ -611,10 +613,9 @@ impl App {
         match self.explore.menu.clone() {
             ExploreMenu::Fields => {
                 if at == crate::explore::Facet::ALL.len() {
-                    self.explore.query.unplayed = !self.explore.query.unplayed;
-                    self.filter_explore(false);
-                    self.explore_fields();
-                    self.menu_list.select(at);
+                    let choices=crate::explore::PlayHistory::VALUES;
+                    self.explore_menu(ExploreMenu::PlayHistory, choices.iter().map(|v|v.label().into()).collect());
+                    if let Some(i)=choices.iter().position(|v|*v==self.explore.query.play_history) {self.menu_list.select(i);}
                     return true;
                 }
                 let Some(facet) = crate::explore::Facet::ALL.get(at).copied() else {
@@ -648,6 +649,12 @@ impl App {
                     })
                     .collect();
                 self.explore_menu(ExploreMenu::Values(facet), rows);
+            }
+            ExploreMenu::PlayHistory => {
+                if let Some(value)=crate::explore::PlayHistory::VALUES.get(at) {
+                    self.explore.query.play_history=*value; self.filter_explore(false);
+                }
+                self.explore_fields();self.menu_list.select(crate::explore::Facet::ALL.len());
             }
             ExploreMenu::Values(facet) => {
                 if let Some(choice) = self.explore.choices.get(at) {
