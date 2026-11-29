@@ -10547,6 +10547,46 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
         app.source_label("NeoGeoMVS"),
         format!("Automatic (Using: {SOURCE_GAMELIST})")
     );
+    // Automatic source errors are shared by this pair, but rebuilding Neo Geo
+    // does not repair or validate a damaged Neo Geo MVS source-state file.
+    let sibling_state = crate::cache::artwork_pack_source_path(&app.cache_dir, "NeoGeoMVS");
+    assert!(!sibling_state.exists());
+    let complete_state = std::fs::read(crate::cache::artwork_pack_source_path(
+        &app.cache_dir,
+        "NeoGeo",
+    ))
+    .unwrap();
+    let truncated = &complete_state[..1];
+    std::fs::write(&sibling_state, truncated).unwrap();
+    let resolve_pair = |app: &mut App| {
+        let result = crate::artwork_source::resolve(
+            &app.all_systems,
+            &app.settings,
+            &app.cache_dir,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        app.apply_resolution(&HashSet::from(["NeoGeo".to_owned()]), &result);
+    };
+    resolve_pair(&mut app);
+    let before = app.web_game_data("NeoGeoMVS").unwrap()["error"].clone();
+    assert!(before.as_str().is_some_and(|error| !error.is_empty()));
+    assert!(app.pack_selected("NeoGeo"));
+    app.message = None;
+    let job =
+        web_acceptance_tests::command(&mut app, json!({"action":"rebuild","system":"NeoGeo"}));
+    let done = web_acceptance_tests::completed(&mut app, job);
+    assert!(done["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read(&sibling_state).unwrap(), truncated);
+    assert_eq!(
+        app.web_game_data("NeoGeoMVS").unwrap()["error"],
+        before,
+        "a clean rebuild of another member must not mask its sibling's unresolved source"
+    );
+    std::fs::remove_file(&sibling_state).unwrap();
+    resolve_pair(&mut app);
+    assert!(app.web_game_data("NeoGeoMVS").unwrap()["error"].is_null());
     leave_system(&mut app);
     app.open_system_by_index(0);
     assert!(

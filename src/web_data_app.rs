@@ -886,7 +886,14 @@ impl App {
                         };
                         self.web_invalidate_source(&group);
                         self.store_source_providers(providers);
-                        self.artwork_source_errors.remove(&group);
+                        // A saved choice covers the entire group. A rebuild must
+                        // not clear an unresolved source error from a sibling.
+                        if inherit.is_some() || self.all_systems.iter()
+                            .filter(|found| crate::artwork_pack::source_group(&found.def.id) == Some(group.as_str()))
+                            .all(|found| caches.iter().any(|staged| staged.id == found.def.id))
+                        {
+                            self.artwork_source_errors.remove(&group);
+                        }
                         self.source_recovery_suppressed.remove(&group);
                         index_result?;
                         if self.index.is_some() && warnings.is_empty() && storage_warnings.is_empty() {
