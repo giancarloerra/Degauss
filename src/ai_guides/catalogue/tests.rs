@@ -429,6 +429,47 @@ fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn catalogue_primary_console_title_keeps_its_own_launch_over_a_generated_filename() {
+    let root = testdir();
+    let indexed = root.join("indexed");
+    fs::create_dir(&indexed).unwrap();
+    let files = [
+        root.join("Quest.nes"),
+        root.join("Quest Deluxe.nes"),
+        indexed.join("Quest Deluxe.nes"),
+    ];
+    for (i, f) in files.iter().enumerate() {
+        fs::write(f, [i as u8]).unwrap();
+    }
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let c = Catalogue::ranked_games(order.iter().map(|&i| {
+            (
+                "NES".into(),
+                "NES".into(),
+                "Console".into(),
+                row(
+                    if i == 2 { "Quest Deluxe" } else { "Quest" },
+                    Kind::Play(Launch::File(files[i].clone())),
+                ),
+            )
+        }));
+        let exported = Export::new(build(&c, &AtomicBool::new(false)).unwrap()).unwrap();
+        for (name, expected) in [
+            ("Quest", 0),
+            ("Quest Deluxe", 2),
+            ("Quest (Quest Deluxe)", 1),
+        ] {
+            assert_eq!(
+                exported.lookup("NES", name).map(|idx| order[idx]),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn physical_targets_are_stable_for_links_and_case_aliases() {

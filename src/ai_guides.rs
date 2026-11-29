@@ -401,11 +401,12 @@ pub struct Ready {
     serial: Arc<std::sync::Mutex<()>>,
 }
 impl Ready {
-    pub fn estimate(&self) -> String {
+    pub fn estimate(&self, provider: Provider) -> String {
         format!(
-            "{} titles · {} KB. Upload this catalogue? Confirm?",
+            "{} titles · {} KB. Send titles and played/unplayed status to {}. Confirm?",
             self.export.count,
-            self.export.text.len().div_ceil(1024)
+            self.export.text.len().div_ceil(1024),
+            provider.label()
         )
     }
 }
@@ -493,10 +494,11 @@ impl Job {
         if stop.load(Ordering::Relaxed) {
             return Err("Request cancelled.".into());
         }
-        if !confirmed
-            && session::load(&session::path(&ready.dir, provider, &key))?.digest
-                != ready.export.digest
-        {
+        if !session::authorize(
+            &session::path(&ready.dir, provider, &key),
+            &ready.export.digest,
+            confirmed,
+        )? {
             return Ok(Event::Confirm(Box::new(ready)));
         }
         let g = session::ask(

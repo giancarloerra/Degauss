@@ -13,7 +13,9 @@ use std::{
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct State {
-    pub digest: String,
+    digest: String,
+    #[serde(default)]
+    approved_catalogue: Option<String>,
     file: String,
     conversation: Option<String>,
     attached: bool,
@@ -52,6 +54,19 @@ fn save(p: &Path, s: &State) -> Result<()> {
         "AI session",
     )
     .map_err(|e| e.detail)
+}
+// The approval is bound to this provider/key's session and this title catalogue.
+// Old session files keep their remote references, but did not disclose play status.
+pub(super) fn authorize(path: &Path, digest: &str, confirmed: bool) -> Result<bool> {
+    let mut s = load(path)?;
+    if s.approved_catalogue.as_deref() == Some(digest) {
+        return Ok(true);
+    }
+    if confirmed {
+        s.approved_catalogue = Some(digest.to_owned());
+        save(path, &s)?;
+    }
+    Ok(confirmed)
 }
 #[derive(Debug)]
 struct Failure {
@@ -105,10 +120,7 @@ impl Api for Client<'_> {
             .unwrap_or("");
         // Don't echo provider messages: they can contain keys, prompts or catalogue data.
         let lower = e["message"].as_str().unwrap_or("").to_ascii_lowercase();
-        let reason = if lower.contains("context")
-            && (lower.contains("exceed") || lower.contains("too long") || lower.contains("maximum"))
-            || code == "context_length_exceeded"
-        {
+        let reason = if input_context_exceeded(self.p, r.status, code, &lower) {
             "context_length_exceeded"
         } else if matches!(
             code,
@@ -161,6 +173,17 @@ impl Api for Client<'_> {
             text: format!("{}: {why} (HTTP {}).", self.p.label(), r.status),
         })
     }
+}
+fn input_context_exceeded(p: Provider, status: u16, code: &str, lower: &str) -> bool {
+    code == "context_length_exceeded"
+        || (lower.contains("context")
+            && (lower.contains("exceed")
+                || lower.contains("too long")
+                || lower.contains("maximum")))
+        || (p == Provider::Claude
+            && status == 400
+            && code == "invalid_request_error"
+            && (lower == "prompt is too long" || lower.starts_with("prompt is too long:")))
 }
 // Anthropic returns this billing refusal as HTTP 400 with no specific error code.
 // Keep it distinct from an invalid request, and never display the raw provider message.
@@ -352,6 +375,7 @@ fn exchange(
         retire(api, p, &s)?;
         s = State {
             digest: export.digest.clone(),
+            approved_catalogue: s.approved_catalogue.take(),
             ..State::default()
         };
         save(path, &s)?;
@@ -501,6 +525,7 @@ fn exchange(
                     retire(api, p, &s)?;
                     s = State {
                         digest: export.digest.clone(),
+                        approved_catalogue: s.approved_catalogue.take(),
                         last: s.last.take(),
                         tokens: s.tokens,
                         ..State::default()

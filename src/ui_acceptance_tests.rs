@@ -900,6 +900,10 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(
         app.ai_estimate().ends_with("Confirm?") && !app.ai_estimate().contains("Indexed Coverage")
     );
+    let notice = app.ai_estimate();
+    assert!(notice.contains("titles and played/unplayed status"));
+    assert!(notice.contains(app.ai_provider().label()));
+    assert_eq!(app.web_ai_guides().unwrap()["confirm"], notice);
     app.handle(Action::Quit);
     assert_eq!(app.screen, Screen::Browse);
     assert_eq!(

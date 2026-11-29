@@ -209,7 +209,7 @@ Commands reject unknown fields.
 
 - **Discover with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
-  `guide`. The first upload or a changed catalogue stops at `confirm`; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
+  `guide`. The first upload, a changed title catalogue, or a session approved before the notice mentioned play status stops at `confirm`. Show the notice naming titles and played/unplayed status; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
   from that exact estimate. Pass the displayed `operation_id` to cancel. An old
   confirmation or cancellation never applies to a later request, including after a game launch and return.
   If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.

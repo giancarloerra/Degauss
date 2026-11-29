@@ -784,7 +784,8 @@ fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()
                 };
                 // Electron's .rom rule is for Plus 1 cartridges, not F0
                 // firmware in an explicit launcher for an older build.
-                if extension.eq_ignore_ascii_case("rom")
+                if name == "Acorn Electron"
+                    && extension.eq_ignore_ascii_case("rom")
                     && !(file_transfer && matches!(slot, Some(3 | 4)))
                 {
                     continue;
@@ -819,6 +820,35 @@ pub fn convert_favorite(path: &Path, core: &EffectiveCore) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_msx_rom_guard_does_not_inherit_the_electron_firmware_exception() {
+        let check = |rbf: &str, file: &str, slot: u8| {
+            super::check_media_build(
+                &format!(
+                    r#"<mistergamedescription><file type="f" index="{slot}" path="{file}"/></mistergamedescription>"#
+                ),
+                std::path::Path::new("Game.mgl"),
+                &super::EffectiveCore {
+                    rbf: rbf.into(),
+                    setname_xml: None,
+                },
+            )
+        };
+        for old in [
+            "_Computer/MSX_20260603",
+            "_Unstable/MSX_unstable_20260603_abcd",
+        ] {
+            for slot in [0, 3, 4] {
+                assert!(check(old, "Game.rom", slot)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("20261118"));
+            }
+        }
+        assert!(check("_Computer/MSX_20261118", "Game.rom", 3).is_ok());
+        assert!(check("_Computer/AcornElectron_20241111", "Firmware.rom", 0).is_ok());
+        assert!(check("_Computer/AcornElectron_20241111", "Game.rom", 3).is_err());
+    }
     #[test]
     fn sharp_mz_profiles_recognise_standard_and_unstable_build_dates() {
         let text = "<mistergamedescription><rbf>_Computer/SharpMZ</rbf><file type=\"f\" index=\"1\" path=\"Game &amp; One.mzf\"/><file type=\"f\" index=\"1\" path=\"Game & Two.mzf\"/><file type=\"s\" index=\"3\" path=\"Game.mzf\"/></mistergamedescription>";

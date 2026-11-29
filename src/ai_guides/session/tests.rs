@@ -29,6 +29,75 @@ struct Probe {
     bad_title: std::cell::Cell<bool>,
     answer_history: std::cell::Cell<crate::explore::PlayHistory>,
 }
+#[test]
+fn claude_prompt_too_long_is_an_input_limit_not_a_refusal_or_billing_error() {
+    let message = "prompt is too long: 1000001 tokens > 1000000 maximum";
+    assert!(input_context_exceeded(
+        Provider::Claude,
+        400,
+        "invalid_request_error",
+        message
+    ));
+    assert!(!input_context_exceeded(
+        Provider::OpenAi,
+        400,
+        "invalid_request_error",
+        message
+    ));
+    assert!(!input_context_exceeded(
+        Provider::Claude,
+        429,
+        "rate_limit_error",
+        message
+    ));
+    assert!(!input_context_exceeded(
+        Provider::Claude,
+        400,
+        "invalid_request_error",
+        "max_tokens is too long"
+    ));
+    let (api, path, exp, brief) = fixture(Provider::Claude);
+    exchange(&api, &path, Provider::Claude, &exp, &brief, |_| {}).unwrap();
+    *api.fail.borrow_mut() = Some(Failure {
+        status: 400,
+        code: "context_length_exceeded".into(),
+        text: String::new(),
+    });
+    exchange(&api, &path, Provider::Claude, &exp, &brief, |_| {}).unwrap();
+    let turns = api.calls("answer");
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[1]["thread"]["type"], "continue");
+    assert_eq!(turns[2]["thread"]["type"], "create");
+    assert_eq!(api.calls("upload").len(), 1);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+#[test]
+fn legacy_session_reconfirms_titles_and_play_status_once_without_reuploading() {
+    for p in [Provider::Claude, Provider::OpenAi] {
+        let (api, path, mut exp, brief) = fixture(p);
+        let legacy = json!({"digest":exp.digest,"file":"file-test","conversation":"thread_test","attached":true,"tokens":100,"history_digest":"old"});
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(!authorize(&path, &exp.digest, false).unwrap());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes,
+            "Back must not approve a session"
+        );
+        assert!(authorize(&path, &exp.digest, true).unwrap());
+        exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+        assert!(api.calls("upload").is_empty() && api.calls("create").is_empty());
+        assert!(api.calls("answer")[0]
+            .to_string()
+            .contains("Current play history"));
+        exp.history_digest = "updated".into();
+        assert!(authorize(&path, &exp.digest, false).unwrap());
+        assert!(!authorize(&path, "different-catalogue", false).unwrap());
+        let other_key = super::path(path.parent().unwrap(), p, "second-example-key");
+        assert!(!authorize(&other_key, &exp.digest, false).unwrap() && !other_key.exists());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
 impl Probe {
     fn new(p: Provider) -> Self {
         Self {

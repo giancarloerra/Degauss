@@ -647,11 +647,12 @@ fn diagnostic_launch_plan(
         Path::new(&loaded.config.menu_root),
         loaded.settings.core_preference.unwrap_or_default()
             == settings::CorePreference::RetroAchievementsFirst,
-        loaded
-            .settings
-            .core_choices
-            .get(&owner.def.id)
-            .map(String::as_str),
+        crate::game_launch_cores::inherited_version_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        ),
         crate::game_launch_cores::effective_for_media(
             &loaded.settings,
             &owner.def.id,
@@ -1310,11 +1311,12 @@ fn import_favorites(loaded: &Loaded, list: &Path) -> Result<()> {
             &identity,
             &config,
         );
-        let selected_core = loaded
-            .settings
-            .core_choices
-            .get(&owner.def.id)
-            .map(String::as_str);
+        let selected_core = crate::game_launch_cores::inherited_version_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        );
         let ra_first = loaded.settings.core_preference.unwrap_or_default()
             == settings::CorePreference::RetroAchievementsFirst;
 

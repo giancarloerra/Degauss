@@ -1871,6 +1871,44 @@ mod tests {
                     let family =
                         crate::game_launch_cores::effective_for_media(&prefs, id, &launch, &system);
                     assert_eq!(family, Some("unified-msx"));
+                    let primary_nightly = "_Unstable/MSX1_unstable_20260603_abcd.rbf";
+                    let mut pinned = prefs.clone();
+                    pinned
+                        .core_choices
+                        .insert(id.into(), primary_nightly.into());
+                    let inherited =
+                        crate::game_launch_cores::effective_version(&pinned, id, &launch, &system);
+                    let plan =
+                        plan_with_selections(&system, &path, &mgl, &root, false, inherited, family)
+                            .unwrap();
+                    assert!(plan.mgl.contains("MSX_20261118"));
+                    assert_eq!(
+                        crate::game_launch_cores::effective_version(
+                            &pinned,
+                            id,
+                            &crate::browse::Launch::File(games.join("Game.rom")),
+                            &system
+                        ),
+                        Some(primary_nightly)
+                    );
+                    let unified_nightly = "_Unstable/MSX_unstable_20261119_abcd.rbf";
+                    pinned
+                        .core_choices
+                        .insert(id.into(), unified_nightly.into());
+                    assert_eq!(
+                        crate::game_launch_cores::effective_version(&pinned, id, &launch, &system),
+                        Some(unified_nightly)
+                    );
+                    crate::game_launch_cores::set_version(
+                        &mut pinned,
+                        id,
+                        &crate::game_launch_cores::key(&launch),
+                        Some(primary_nightly),
+                    );
+                    assert_eq!(
+                        crate::game_launch_cores::effective_version(&pinned, id, &launch, &system),
+                        Some(primary_nightly)
+                    );
                     assert!(
                         plan_with_selections(&system, &path, &mgl, &root, false, None, family)
                             .is_ok()

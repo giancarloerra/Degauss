@@ -422,7 +422,7 @@ impl App {
         self.ai
             .ready
             .as_ref()
-            .map(|r| r.estimate())
+            .map(|r| r.estimate(self.ai_provider()))
             .unwrap_or_default()
     }
     fn ai_story(&mut self, index: usize) {

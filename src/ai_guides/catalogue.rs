@@ -164,7 +164,7 @@ impl ExportCache {
         let path = dir.join("ai-catalogue-v1.bin");
         let mut h = Sha256::new();
         // Naming changes invalidate the export without forcing a library-index rebuild.
-        h.update(b"discovery-title-rules:3\0");
+        h.update(b"discovery-title-rules:4\0");
         for (s, sig) in &catalogue.signatures {
             h.update(s);
             h.update([0]);
@@ -748,15 +748,7 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
                 if row.disk.eq_ignore_ascii_case(anchor) {
                     base.clone()
                 } else {
-                    let key = (base.clone(), row.disk.to_lowercase());
-                    alternates
-                        .entry(system.clone())
-                        .or_default()
-                        .entry(key)
-                        .or_insert_with(|| (row.disk, Vec::new()))
-                        .1
-                        .extend(row.ids);
-                    continue;
+                    row.disk
                 }
             } else if different && !row.disk.eq_ignore_ascii_case(&base) {
                 if row.disk.to_lowercase().contains(&base.to_lowercase()) {
@@ -771,6 +763,16 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
                 if let Some(y) = row.year {
                     label.push_str(&format!(" ({y})"));
                 }
+            }
+            if !label.eq_ignore_ascii_case(&base) {
+                alternates
+                    .entry(system.clone())
+                    .or_default()
+                    .entry((base.clone(), label.to_lowercase()))
+                    .or_insert_with(|| (label, Vec::new()))
+                    .1
+                    .extend(row.ids);
+                continue;
             }
             result
                 .entry(system.clone())
