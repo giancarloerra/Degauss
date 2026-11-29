@@ -1259,7 +1259,12 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         first_write: &first_write,
     };
     let mut presenter = Presenter::new(surface.geometry(), PresentMode::Direct);
-    for (press_frame, swap) in [(1, false), (3, false), (3, true)] {
+    for (press_frame, swap, held_on_working) in [
+        (1, false, false),
+        (3, false, false),
+        (3, true, false),
+        (3, false, true),
+    ] {
         if app.ai.previous_explore.is_some() {
             assert!(app.ai_leave_results());
         }
@@ -1270,8 +1275,18 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             (Action::Accept, crate::settings::HoldButton::A, 28)
         };
         app.ai_menu(AiPage::Working);
-        app.menu_list
-            .select(app.menu.iter().position(|s| s == "Cancel").unwrap());
+        if held_on_working {
+            app.settings
+                .set_hold_shortcut(physical, HoldShortcut::Actions);
+            app.hold_shortcuts[physical.index()] = HoldShortcut::Actions;
+            assert!(app.available_hold_shortcuts()[physical.index()].is_none());
+            // Select the progress text: a Down here neither cancels the request
+            // nor starts a browse-only hold gesture.
+            app.menu_list.select(0);
+        } else {
+            app.menu_list
+                .select(app.menu.iter().position(|s| s == "Cancel").unwrap());
+        }
         app.refresh();
         app.window.request_redraw();
         assert!(presenter.draw(&app.window, &mut surface).unwrap().is_some());
@@ -1286,40 +1301,47 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
                 || {
                     input_frame += 1;
                     let delayed = press_frame == 3 && input_frame == 2;
-                    let edges = if input_frame == press_frame || delayed {
-                        let at = if delayed {
-                            first_write
-                                .get()
-                                .expect("the answer was rendered after the previous input read")
-                        } else {
-                            std::time::SystemTime::now()
-                        };
-                        [KeyEdge::Down(accept), KeyEdge::Up(accept)]
-                            .map(|edge| {
-                                (
-                                    InputEdge {
-                                        edge,
-                                        physical_button: Some(physical),
-                                        controller: true,
-                                        source_node: None,
-                                        key_code,
-                                    },
-                                    if delayed && matches!(edge, KeyEdge::Up(_)) {
-                                        std::time::SystemTime::now()
-                                    } else {
-                                        at
-                                    },
-                                )
-                            })
-                            .into()
+                    let transitions = if held_on_working && input_frame == 1 {
+                        vec![KeyEdge::Down(accept)]
+                    } else if held_on_working && delayed {
+                        vec![KeyEdge::Up(accept)]
+                    } else if input_frame == press_frame || delayed {
+                        vec![KeyEdge::Down(accept), KeyEdge::Up(accept)]
                     } else {
                         Vec::new()
                     };
+                    let edges = transitions
+                        .into_iter()
+                        .map(|edge| {
+                            let at = if delayed
+                                && (held_on_working || matches!(edge, KeyEdge::Down(_)))
+                            {
+                                first_write
+                                    .get()
+                                    .expect("the answer was rendered after the previous input read")
+                            } else {
+                                std::time::SystemTime::now()
+                            };
+                            (
+                                InputEdge {
+                                    edge,
+                                    physical_button: Some(physical),
+                                    controller: true,
+                                    source_node: None,
+                                    key_code,
+                                },
+                                at,
+                            )
+                        })
+                        .collect();
                     (edges, false)
                 },
                 &mut presenter,
                 || {
                     owner_frames += 1;
+                    if held_on_working && owner_frames == 2 {
+                        std::thread::sleep(crate::input::SHORTCUT_HOLD);
+                    }
                     Ok(owner_frames <= press_frame)
                 },
             )
@@ -1334,6 +1356,11 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             );
             assert!(app.ai.page == Some(AiPage::Prompts));
         } else {
+            if held_on_working {
+                assert!(
+                    app.available_hold_shortcuts()[physical.index()] == Some(HoldShortcut::Actions)
+                );
+            }
             assert_eq!(
                 input_frame, 3,
                 "a queued press from before the answer was drawn must not launch it: {outcome:?}"
