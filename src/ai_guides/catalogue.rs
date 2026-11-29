@@ -745,7 +745,9 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
         // Different dated games with the same title still need their disambiguators.
         let arcade_anchor = (different && !years && rows.iter().all(|r| r.mra)).then(|| {
             rows.iter()
-                .take_while(|r| r.mra_priority == rows[0].mra_priority)
+                // Prefer normal timing, but keep an exact regional market
+                // name even when its standard-timing MRA is in _alternatives.
+                .take_while(|r| r.mra_priority.0 == rows[0].mra_priority.0)
                 .find(|r| r.disk.eq_ignore_ascii_case(&base))
                 .unwrap_or(&rows[0])
                 .disk
