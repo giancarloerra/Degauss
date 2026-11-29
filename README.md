@@ -107,13 +107,13 @@ your own MiSTer.
 ## Watch Degauss in action
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=tCB7tVyOKbo">
-    <img src="https://img.youtube.com/vi/tCB7tVyOKbo/maxresdefault.jpg"
-         alt="Degauss in motion" width="640">
+  <a href="https://www.youtube.com/watch?v=MVgZk7bK3RY">
+    <img src="https://img.youtube.com/vi/MVgZk7bK3RY/maxresdefault.jpg"
+         alt="Watch Degauss 1.3 and Discover with AI on MiSTer FPGA" width="640">
   </a>
 </p>
 
-Click the image to watch Degauss on YouTube.
+[Watch the Degauss 1.3 walkthrough on YouTube](https://www.youtube.com/watch?v=MVgZk7bK3RY).
 
 ## Table of contents
 
