@@ -18,7 +18,7 @@ working table in place; the diagnostic is in `/tmp/degauss.log`.
    installation copy. Verify the affected media actually index and launch on
    the oldest supported released frontend **and its corresponding Main**. If
    software changes are necessary, ship those in a frontend release instead.
-2. Choose a revision greater than all previously published catalogue revisions.
+2. In the [1.3.0 source tree](https://github.com/giancarloerra/Degauss/tree/v1.3.0), choose a revision greater than all previously published catalogue revisions.
    Run `python3 scripts/prepare-catalogue.py --revision NUMBER --minimum X.Y.Z
    --summary "Short description"`. This uses Cargo and the same table validator
    as the device before writing metadata. Commit the exact two systems files and
