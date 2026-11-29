@@ -426,6 +426,16 @@ pub struct Job {
     stop: Arc<AtomicBool>,
 }
 impl Job {
+    #[cfg(test)]
+    pub(crate) fn with_queued_answer(answer: LocalGuide) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Event::Done(answer))
+            .unwrap_or_else(|_| unreachable!());
+        Self {
+            rx,
+            stop: Arc::default(),
+        }
+    }
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }

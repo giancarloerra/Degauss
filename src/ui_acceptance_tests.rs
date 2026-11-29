@@ -1201,6 +1201,105 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.ui.hide().unwrap();
 }
 
+fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let root = root.join("discover-cancel-frame");
+    let games = root.join("games/NES");
+    std::fs::create_dir_all(&games).unwrap();
+    std::fs::create_dir_all(root.join("_Console")).unwrap();
+    std::fs::write(root.join("_Console/NES_20260101.rbf"), b"fixture").unwrap();
+    let mut rom = vec![0; 16 + 16384];
+    rom[..5].copy_from_slice(b"NES\x1a\x01");
+    let game = games.join("Queued Game.nes");
+    std::fs::write(games.join("Other Game.nes"), &rom).unwrap();
+    std::fs::write(&game, rom).unwrap();
+    let mut app = fixture_app(
+        &root,
+        window,
+        Settings {
+            ai_enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let row = app.here.iter().find(|row| matches!(&row.kind, browse::Kind::Play(browse::Launch::File(path)) if path == &game)).unwrap().clone();
+    let answer = guides::LocalGuide {
+        heading: "Frame result".into(),
+        intro: String::new(),
+        unmatched: vec![],
+        games: vec![guides::LocalGame {
+            system: "NES".into(),
+            note: String::new(),
+            row,
+        }],
+        recent: vec![],
+        asked: None,
+    };
+    let mut surface =
+        crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Xrgb8888);
+    let mut presenter = Presenter::new(surface.geometry(), PresentMode::Direct);
+    for press_frame in [1, 2] {
+        app.ai_menu(AiPage::Working);
+        app.menu_list
+            .select(app.menu.iter().position(|s| s == "Cancel").unwrap());
+        app.refresh();
+        app.window.request_redraw();
+        assert!(presenter.draw(&app.window, &mut surface).unwrap().is_some());
+        surface.present().unwrap();
+        app.ai.job = Some(guides::Job::with_queued_answer(answer.clone()));
+        let mut input_frame = 0;
+        let mut owner_frames = 0;
+        let outcome = app
+            .run(
+                &mut surface,
+                || {
+                    input_frame += 1;
+                    let edges = if input_frame == press_frame {
+                        let at = std::time::SystemTime::now();
+                        [KeyEdge::Down(Action::Accept), KeyEdge::Up(Action::Accept)]
+                            .map(|edge| {
+                                (
+                                    InputEdge {
+                                        edge,
+                                        physical_button: Some(crate::settings::HoldButton::A),
+                                        controller: true,
+                                        source_node: None,
+                                        key_code: 28,
+                                    },
+                                    at,
+                                )
+                            })
+                            .into()
+                    } else {
+                        Vec::new()
+                    };
+                    (edges, false)
+                },
+                &mut presenter,
+                || {
+                    owner_frames += 1;
+                    Ok(owner_frames <= press_frame)
+                },
+            )
+            .unwrap();
+        if press_frame == 1 {
+            assert!(
+                matches!(outcome, Outcome::LauncherReplaced),
+                "Cancel on the displayed Working page must not launch the unseen answer: {outcome:?}"
+            );
+            assert!(
+                app.ai.job.is_none() && app.ai.guide.is_none() && !app.ai_guide_file().exists()
+            );
+            assert!(app.ai.page == Some(AiPage::Prompts));
+        } else {
+            assert!(
+                matches!(&outcome, Outcome::Launch { name, .. } if name == &answer.games[0].row.name),
+                "a fresh A after the answer was displayed must launch its own game: {outcome:?}, {:?}",
+                app.message
+            );
+        }
+    }
+    app.ui.hide().unwrap();
+}
+
 fn run_title_strip_scrolling_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     for saved in [None, Some(false), Some(true)] {
         let mut app = fixture_app(
@@ -15400,6 +15499,7 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     run_connection_indicators_flow(&root, window.clone());
     run_about_address_layout(&root, window.clone());
     run_guide_setup_flow(&root, window.clone());
+    run_discover_cancel_frame(&root, window.clone());
     run_title_strip_scrolling_flow(&root, window.clone());
     run_additional_systems_mgl_flow(&root, window.clone());
     run_start_folder_and_game_position_flow(&root, window.clone());

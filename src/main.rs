@@ -2067,9 +2067,12 @@ fn run_on_framebuffer(
     let default = default_present_mode(framebuffer.mapping_source());
     let mode = app.initialize_presentation(default, args.present);
     let mut presenter = Presenter::with_rotation(geometry, mode, app.screen_rotation());
-    let outcome = app.run(&mut framebuffer, &mut input, &mut presenter, || {
-        session.owner_alive()
-    });
+    let outcome = app.run(
+        &mut framebuffer,
+        || (input.poll(), input.take_device_loss()),
+        &mut presenter,
+        || session.owner_alive(),
+    );
     app.stop_web();
     let mask_reset = prepare_display_mask_handoff(
         &outcome,

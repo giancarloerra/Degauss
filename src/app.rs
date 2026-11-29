@@ -44,7 +44,7 @@ use crate::game_filter::{
     Choice as GameFilterChoice, Field as GameFilterField, Filters as GameFilters,
 };
 use crate::input::{
-    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputReader, KeyEdge,
+    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputEdge, KeyEdge,
     RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
 };
 use crate::list_state::ListState;
@@ -23994,7 +23994,7 @@ impl App {
     pub fn run(
         &mut self,
         surface: &mut dyn Surface,
-        input: &mut InputReader,
+        mut poll_input: impl FnMut() -> (Vec<(InputEdge, std::time::SystemTime)>, bool),
         presenter: &mut Presenter,
         mut owner_alive: impl FnMut() -> Result<bool>,
     ) -> Result<Outcome> {
@@ -24072,7 +24072,6 @@ impl App {
                 return Ok(outcome);
             }
             self.poll_misterzine();
-            self.ai_poll();
             self.catalogue_poll();
             if let Some(outcome) = self.poll_web() {
                 if !matches!(outcome, Outcome::Script(_)) {
@@ -24097,13 +24096,13 @@ impl App {
             repeater.set_hold_context(self.selection_revision);
             repeater.set_hold_shortcuts(self.available_hold_shortcuts());
             let controller_mapping = self.controller_mapping();
-            let edges = input.poll();
+            let (edges, device_lost) = poll_input();
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
                 self.controllers.reset_input = false;
             }
-            if input.take_device_loss() {
+            if device_lost {
                 self.invalidate_controller_report();
                 ini_chord.reset_for_device_loss();
                 repeater.clear_all();
@@ -24199,6 +24198,7 @@ impl App {
             }
             // Input must act on the picture already drawn, not on a worker
             // result that has not reached the framebuffer yet.
+            self.ai_poll();
             self.poll_saver_job();
             if let Some(outcome) = self.poll_boot_launch(now) {
                 self.save_settings();
