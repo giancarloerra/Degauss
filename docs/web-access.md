@@ -108,7 +108,7 @@ images. Text, QR codes, original image files and MiSTer's display are unchanged.
 
 The browser has its own navigation. Browsing on a phone does not move the
 selection on the MiSTer display. **Remote Control** deliberately sends the native
-navigation/actions buttons. Physical controller capture/testing and visual
+navigation buttons and offers **Start Attract Mode** for the MiSTer display. Attract Mode is not a web Home tile. Physical controller capture/testing and visual
 screen calibration still use the MiSTer display and hardware.
 
 Organisation edits do not move, rename, upload or delete ROMs. There is no general
@@ -138,7 +138,7 @@ with their current progress above the content.
 ## API v1
 
 The embedded web client uses this API; native clients can use it too. The matching
-[OpenAPI specification](../web/openapi.json) is served at
+[OpenAPI specification for Degauss 1.3.0](https://github.com/giancarloerra/Degauss/blob/v1.3.0/web/openapi.json) is served at
 `/api/v1/openapi.json` after login. All API requests require a current session
 except login. The frontend's version is returned by the `state` command.
 
@@ -175,12 +175,16 @@ state before changing it again.
 
 ### Command catalogue
 
-`?` means optional or null. All settings edits below that take `revision` use the
-current revision from their editor's read response. Commands reject unknown fields.
+`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](https://github.com/giancarloerra/Degauss/blob/v1.3.0/web/openapi.json)
+allows it. The legacy boolean `whole` on `ai-generate` remains accepted; both values use the full catalogue.
+For settings edits, use the current `revision` from the editor's read response.
+Commands reject unknown fields.
 
 | Area | Commands and additional fields |
 | --- | --- |
 | State | `state`, `systems`, `options` |
+| Discover with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
+| System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered `catalogue_revision` as `revision`); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
 | Explore | `explore` (`query`, `offset?`, `limit?`); `random` (`query?`, `folder?`, `favorites_only?`) |
@@ -202,6 +206,34 @@ current revision from their editor's read response. Commands reject unknown fiel
 | Work | `rebuild` (`system?`); `job` (`id`); `cancel` (`id`) |
 
 ### Native data contracts
+
+- **Discover with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
+  `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
+  `guide`. The first upload or a changed catalogue stops at `confirm`; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
+  from that exact estimate. Pass the displayed `operation_id` to cancel. An old
+  confirmation or cancellation never applies to a later request, including after a game launch and return.
+  If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
+  `lucky_prompt` supplies the same discovery brief used by the native button;
+  a completed `game` response for a playable title also includes `similar_question`
+  when AI is enabled and kiosk mode is unlocked. To request recommendations like
+  that game, send the supplied text as `question` in `ai-generate` after selection.
+  Reading `game` does not start generation.
+  Explore and saved collections accept `query.play_history`: `all` (default), `played` or `unplayed`. These are local library filters. `ai-generate` takes the ordinary question without a play-history switch.
+  **Ask quick question** uses `ai-generate` directly; it does not call `ai-prompt`
+  or add a saved prompt. A successful answer becomes Last Prompt and can be repeated.
+  When the displayed answer has an `ask_again_id`, send it as the `answer_id` of
+  `ai-ask-again` to repeat that question with a short request for different picks. A regular `ai-generate` sends the question unchanged, even when repeated. Both use the full catalogue and the provider chooses how many recommendations to return. An outdated answer ID is rejected, and an older saved
+  answer without its original question does not offer Ask again.
+  The answer’s `games` array contains only installed matches with playable IDs; repeat
+  mentions of the same game are omitted after the first. `unmatched` lists
+  provider names as `{system, title}` only; these entries have no ID, artwork or launch action.
+  In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
+  URLs belong to this frontend session. `ai-prompt` with null `previous` creates
+  a prompt; send its existing text to edit it, or null `text` to delete it.
+  For `ai-key`, pass the `key_revision` returned by the displayed `ai-guides`
+  response as `revision`; an empty key clears the credential. A key edit does not
+  invalidate other open settings editors. Kiosk locking
+  prevents making paid requests and changing the configuration.
 
 - **Per-game core choices:** On opening a game's Actions, request
   `core-choices` with its registered system and game IDs. Show the family
