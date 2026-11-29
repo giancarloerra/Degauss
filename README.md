@@ -1292,9 +1292,13 @@ CUE or CHD. Preserve its existing PROM and EEPROM files. The newer GX colour
 option needs PROM Rev 3.0.1; Update All does not overwrite an existing
 `boot0.rom`. See the [Sun-3 instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/main/docs/Sun-3/README.md#the-cd-rom).
 
-Cray X-MP entries are MGL launchers, not separate support files. Unpack the
-official `games/Cray-XMP/Cray-XMP_COS-1.17.zip` as described in its supplied
-README, then copy [this COS 1.17 launcher](docs/launchers/Cray-XMP-COS117.mgl)
+Cray X-MP entries are MGL launchers, not separate support files. For the
+`20261126` core, use the [matching COS 1.17 bundle](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/796ce7e5f06afab59fab3ff42e8ad37f39dc5f8a/games/Cray-XMP/Cray-XMP_COS-1.17.zip).
+An older archive has the same filename, but its `cos117.ios` uses `XMPBOOT1`;
+this core requires `XMPBOOT2`. Back up existing writable disks and printer
+output before replacing files. Unpack the matching `cos117.ios`, `exp_disk.img`
+and `drives.img` together as described in the supplied README, then copy
+[this COS 1.17 launcher](docs/launchers/Cray-XMP-COS117.mgl)
 into `games/Cray-XMP`. It mounts the expander disk, drives and printer before
 loading `cos117.ios` through the core's native boot-file entry. Keep that order;
 the two `.img` files have different slots. Existing disks and printer output
