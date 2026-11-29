@@ -66,11 +66,11 @@ function promptName(title, value, save, extra = []) {
   const name = input(value); name.required = true; name.maxLength = 255;
   return formModal(title, [field('Name', name), ...extra], () => save(name.value));
 }
-function image(path, cls = '') {
-  if (!path) return el('div', { class: 'no-image ' + cls }, 'No artwork');
+function image(path, cls = '', optional = false) {
+  if (!path) return optional ? null : el('div', { class: 'no-image ' + cls }, 'No artwork');
   const node = el('img', { src: path, alt: '', loading: 'lazy', width: 320, height: 240 });
   const frame = el('span', { class: 'web-image ' + cls }, node);
-  node.addEventListener('error', () => frame.replaceWith(el('div', { class: 'no-image ' + cls }, 'Artwork could not be loaded')), { once: true });
+  node.addEventListener('error', () => optional ? frame.remove() : frame.replaceWith(el('div', { class: 'no-image ' + cls }, 'Artwork could not be loaded')), { once: true });
   return frame;
 }
 async function request(path, body, method = 'POST') {
@@ -103,7 +103,7 @@ async function operation(action, values = {}) {
     if(previous){previous.replaced=true;await previous.started; if(previous.id!==null)await command('cancel',{id:previous.id}); await previous.finished;}
     if(current.replaced){const error=new Error('This read was replaced by the next navigation.');error.code='superseded';throw error;}
     let answer; try{answer=await command(action,values);current.id=answer.job??null;}finally{started();}
-    return answer.job?await waitJob(answer.job, 'Reading'):answer;
+    return answer.job?await waitJob(answer.job, action==='game' ? 'Reading game information' : 'Reading', action==='game'):answer;
   } catch(error) {if(current.replaced&&error.code==='cancelled')error.code='superseded';throw error;}
   finally {started();release();if(state.libraryRead===current)state.libraryRead=null;}
 }
@@ -119,17 +119,20 @@ function pauseJob(signal) {
     const timer = setTimeout(finish, 500); signal.wake = finish;
   });
 }
-async function waitJob(id, verb = 'Working') {
+async function waitJob(id, verb = 'Working', showOnlyWhileRunning = false) {
   const row = el('div', { class: 'job' }), label = el('p', {}, progressText('', verb));
   const cancel = button('Cancel', () => command('cancel', { id }));
   const signal = { changed: false, wake: null }; state.jobSignals.set(id, signal);
-  row.append(label, cancel); state.jobs.set(id, row); placeJobs();
+  row.append(label, cancel);
+  const show = () => { state.jobs.set(id, row); placeJobs(); };
+  if (!showOnlyWhileRunning) show();
   try {
     for (;;) {
       signal.changed = false;
       const job = await command('job', { id });
       if (job.state === 'complete') { if (job.result?.revision) state.revision = job.result.revision; return job.result; }
       if (job.state === 'failed' || job.state === 'cancelled') {const error=new Error(job.error?.message || job.state);error.code=job.error?.code||job.state;throw error;}
+      if (!state.jobs.has(id)) show();
       label.textContent = progressText(job.message, verb);
       cancel.hidden = job.cancellable === false;
       if (job.total) label.append(el('progress', { max: job.total, value: job.done || 0 }));
@@ -145,6 +148,7 @@ function signedOut() {
 }
 function applyState(value) {
   state.revision = value.revision || state.revision; state.native = value.native || state.native; state.locked = value.locked ?? state.locked;
+  if (typeof value.ai_enabled === 'boolean') $('ai-guides-nav').hidden = !value.ai_enabled || state.locked;
   if (typeof value.crt_images === 'boolean') document.documentElement.classList.toggle('crt-images', value.crt_images);
   if (value.theme) for (const [key, color] of Object.entries(value.theme)) if (/^#[0-9a-f]{6}$/i.test(color)) document.documentElement.style.setProperty('--' + key.replaceAll('_', '-'), color);
   if (value.version) $('version').textContent = 'Degauss ' + value.version;
@@ -200,6 +204,19 @@ function breadcrumbs(items) {
 }
 function categorySystems(systems, category) { return systems.filter(system => system.category === category); }
 function isFavorites(system) { return /^favou?rites$/i.test(system?.category || ''); }
+function favoriteContainer(item) {
+  const dest = item.destination;
+  if (dest?.page === 'category') return isFavorites(dest);
+  if (dest?.page === 'browse' || item.kind === 'folder') {
+    const id = dest?.system || item.system;
+    return Boolean(id) && (id === 'Favorites' || isFavorites(state.systems.find(system => system.system === id)));
+  }
+  return !dest && !item.kind && Boolean(item.system) && isFavorites(item);
+}
+function entryArt(item, cls = '') {
+  if (!item.image && favoriteContainer(item)) return el('div', {class:'no-image favorite-art ' + cls, role:'img', 'aria-label':'Favourites'}, '♥');
+  return image(item.image, cls, Boolean(item.guideNote));
+}
 function detailText(details) {
   if (typeof details === 'string') return details;
   if (!details) return 'No game information in the selected data source.';
@@ -211,10 +228,13 @@ function renderTiles(items, open, more, rows = false) {
   const container = el('div', { class: rows ? 'rows' : 'grid' });
   for (const item of items) {
     const tile = el('article', { class: rows ? 'row' : 'tile' });
-    const caption = el('span', { class: rows ? 'grow' : 'caption' }, el('span', {}, item.favorite ? '♥ ' : '', item.name), el('small', {}, [item.system_name || item.category, item.genre, item.games != null ? item.games + ' games' : null].filter(Boolean).join(' · ')));
+    const caption = el('span', { class: rows ? 'grow' : 'caption' }, el('span', {}, item.favorite ? '♥ ' : '', item.name), el('small', {}, [item.system_name || item.category, item.genre, item.games != null ? item.games + ' games' : null].filter(Boolean).join(' · ')), item.guideNote ? el('span',{class:'guide-note'},item.guideNote) : null);
     const primary = button('', () => open(item)); primary.className = 'open';
-    primary.append(rows ? caption : [image(item.image), caption].reduce((fragment, node) => { fragment.append(node); return fragment; }, document.createDocumentFragment()));
-    if (rows && item.image) tile.append(image(item.image));
+    if (!rows || item.image || favoriteContainer(item)) {
+      const art = entryArt(item);
+      if (art) (rows ? tile : primary).append(art);
+    }
+    primary.append(caption);
     tile.append(primary);
     if (more) tile.append(el('div', { class: 'actions' }, button('Actions', () => more(item))));
     container.append(tile);
@@ -251,7 +271,7 @@ function renderBrowser(items, open, more, { page = null, move = null, games = fa
     const before = button('Previous', () => step(-1)), after = button('Next', () => step(1));
     before.disabled = !previous(); after.disabled = !next();
     const navigation = el('div', { class: 'selection-navigation' }, before, el('span', { role: 'status' }, ((page?.offset || 0) + selected + 1).toLocaleString() + ' / ' + (page?.total || items.length).toLocaleString()), after);
-    const panel = el('div', { class: 'selected-entry stack', tabindex: '0', 'aria-label': 'Selected entry. Left and right change selection.' }, image(item.image, 'detail-art'), el('h2', {}, item.name), el('p', { class: 'muted' }, [item.system_name || item.category, item.genre].filter(Boolean).join(' · ')), controls(item));
+    const panel = el('div', { class: 'selected-entry stack', tabindex: '0', 'aria-label': 'Selected entry. Left and right change selection.' }, entryArt(item, 'detail-art'), el('h2', {}, item.name), el('p', { class: 'muted' }, [item.system_name || item.category, item.genre].filter(Boolean).join(' · ')), item.guideNote ? el('p',{class:'guide-note'},item.guideNote):null, controls(item));
     panel.addEventListener('keydown', event => {
       if (event.target.matches('input,select,textarea') || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault(); step(event.key === 'ArrowLeft' ? -1 : 1);
@@ -276,24 +296,31 @@ function renderBrowser(items, open, more, { page = null, move = null, games = fa
         if (!entry) return el('div', { class: 'carousel-neighbour' });
         const node = button('', () => step(delta)); node.className = 'carousel-neighbour';
         node.setAttribute('aria-label', (delta < 0 ? 'Previous: ' : 'Next: ') + entry.name);
-        node.append(image(entry.image), el('span', {}, entry.name)); return node;
+        const art=entryArt(entry);
+        if (art) node.append(art);
+        node.append(el('span', {}, entry.name)); return node;
       };
       panel.append(button('Details', () => open(item)));
       root.append(el('div', { class: 'browser-carousel' }, neighbour(-1), panel, neighbour(1)), navigation);
       return;
     }
     const information = el('div', { class: 'selected-information' }); panel.append(information);
-    const show = data => information.replaceChildren(notices(data), el('pre', {}, detailText(data.details)));
+    const show = data => information.replaceChildren(notices(data), el('pre', {}, detailText(data.details) || (target ? detailText(null) : '')));
     if (!target) { show(item); return; }
     if (details.has(target.id)) { show(details.get(target.id)); return; }
-    information.append(el('p', { role: 'status' }, 'Reading full game information…'), el('pre', {}, detailText(item.details)));
+    if (item.details) { const preview=detailText(item.details); if (preview) information.append(el('pre', {}, preview)); }
     queueMicrotask(async () => {
       if (!root.isConnected || generation !== token || artworkPending) return;
       try {
         const data = await operation('game', { id: target.id });
         if (!root.isConnected || generation !== token) return;
         details.set(target.id, data); show(data);
-        if (data.image !== item.image) panel.firstChild.replaceWith(image(data.image, 'detail-art'));
+        if (data.image !== item.image) {
+          const previousArt=panel.querySelector(':scope > .detail-art'), nextArt=image(data.image,'detail-art',Boolean(item.guideNote));
+          if (previousArt && nextArt) previousArt.replaceWith(nextArt);
+          else if (previousArt) previousArt.remove();
+          else if (nextArt) panel.prepend(nextArt);
+        }
       } catch (error) {
         if (root.isConnected && generation === token && error.code !== 'superseded') information.replaceChildren(el('p', { class: 'notice error', role: 'alert' }, error.message));
       }
@@ -336,14 +363,21 @@ function notices(data) {
   if (!data.notices?.length && !data.warnings?.length) return document.createDocumentFragment();
   return el('details', {}, el('summary', {}, 'Library notices'), el('pre', {}, [...(data.notices || []), ...(data.warnings || [])].map(x => typeof x === 'string' ? x : JSON.stringify(x)).join('\n')));
 }
+function homeNavLink(item) {
+  if (item.destination.page !== 'category') return null;
+  return Array.from($('navigation').querySelectorAll('[data-home-category]'))
+    .find(link => link.dataset.homeCategory === item.destination.category);
+}
+function webHomeVisible(item, folder) {
+  return !item.hidden && item.available !== false && (Boolean(folder) || !homeNavLink(item));
+}
 async function openHomeItem(item) {
   const dest = item.destination;
   if (dest.page === 'launch') return launch(dest.id);
   if (dest.page === 'game') return gameDetails({ ...item, id: dest.id, system: dest.system });
   if (dest.page === 'category') {
-    const special = { 'Explore Games': 'explore', 'Last Played': 'history', 'Core Updates': 'updates', 'Cores': 'cores', 'Scripts': 'scripts' };
-    if (dest.category === 'Attract Mode') return command('attract');
-    return go(special[dest.category] || 'library', { category: dest.category });
+    const link = homeNavLink(item);
+    return link ? go(link.hash.slice(1)) : go('library', { category: dest.category });
   }
   go(dest.page, dest);
 }
@@ -355,7 +389,7 @@ async function homePage(route, epoch) {
   header(data.breadcrumbs.at(-1)?.name || 'Home', route.folder ? button('Up a level', () => go('home', { folder: data.parent })) : null, button(editMode ? 'Finish editing' : 'Edit ' + (route.folder ? 'Home Folder' : 'Home'), () => go('home', { ...route, edit: !editMode })), button('New folder', () => promptName('New personal folder', '', async name => { await edit('home-edit', { edit: { operation: 'folder', name, parent: route.folder || null } }); closeModal(); await renderRoute(); })));
   if (!route.folder) $('page-actions').append(button('Change MiSTer layout', () => chooseView('home')));
   if (!editMode) {
-    const items=data.items.filter(x => !x.hidden && x.available !== false);
+    const items=data.items.filter(x => webHomeVisible(x,route.folder));
     const artworkPending = items.some(item=>item.destination.page==='game');
     const grid=renderBrowser(items,openHomeItem,item=>homeItemEditor(item,route), { artworkPending }); $('page').append(grid);
     if (artworkPending) {
@@ -434,8 +468,17 @@ async function browsePage(route, epoch) {
   const move = (offset, focus = 0) => go('browse', { ...route, offset, focus });
   $('page').append(form, filterPanel(data.facets, route.filters || {}, query => go('browse', { ...route, filters: query, offset: 0 })), notices(data), renderBrowser(data.items, item => item.kind === 'folder' ? go('browse', { system: route.system, folder: item.id }) : gameDetails(item), item => item.kind === 'folder' ? folderActions(item, sys) : gameActions(item), { page: data, move, games: true }), paginate(data, move));
 }
-function filterPanel(facets, query, changed) {
+function filterPanel(facets, query, changed, explore = false) {
   const fields = el('div', { class: 'filters' });
+  if (explore) {
+    const played = select([['all','All games'],['played','Played'],['unplayed','Unplayed']], query.play_history || (query.unplayed ? 'unplayed' : 'all'));
+    played.onchange = () => {
+      const next={...query}; delete next.unplayed; delete next.play_history;
+      if (played.value!=='all') next.play_history=played.value;
+      changed(next);
+    };
+    fields.append(field('Play history', played));
+  }
   for (const [name, choices] of Object.entries(facets || {})) {
     const current = name === 'Category' ? query.category : name === 'System' ? query.system : name === 'Decade' ? query.decade : query.fields?.[name];
     const dropdown = select(choices.map((choice, i) => [i, choice.label + (choice.count != null ? ' (' + choice.count + ')' : '')]), Math.max(0, choices.findIndex(choice => name === 'Category' || name === 'System' ? (choice.criterion?.Known?.label ?? null) === (current ?? null) : JSON.stringify(choice.criterion) === JSON.stringify(current ?? null))));
@@ -466,7 +509,7 @@ async function explorePage(route, epoch) {
   $('page').append(field('Explore by', grouping));
   if (route.group) {
     const choices = (data.facets[route.group] || []).filter(choice => choice.criterion != null && choice.count > 0);
-    $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 })), notices(data), el('div', { class: 'rows' }, choices.map(choice => {
+    $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 }), true), notices(data), el('div', { class: 'rows' }, choices.map(choice => {
       return button(choice.label + ' (' + choice.count + ')', () => {
         const next = structuredClone(query), name = route.group;
         if (name === 'Category' || name === 'System') next[name.toLowerCase()] = choice.criterion.Known.label;
@@ -478,7 +521,7 @@ async function explorePage(route, epoch) {
     return;
   }
   const move = (offset, focus = 0) => go('explore', { ...route, query, offset, focus });
-  $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 })), notices(data), renderBrowser(data.items, gameDetails, gameActions, { page: data, move, games: true }), paginate(data, move));
+  $('page').append(searchForm, filterPanel(data.facets, query, next => go('explore', { ...route, query: next, offset: 0 }), true), notices(data), renderBrowser(data.items, gameDetails, gameActions, { page: data, move, games: true }), paginate(data, move));
 }
 async function collectionsPage(epoch) {
   const data = await command('collections'); if (epoch !== state.epoch) return;
@@ -487,14 +530,19 @@ async function collectionsPage(epoch) {
   $('page').append(items.length ? renderBrowser(items, item => go('explore', { collection: item.id }), item => modal(item.name, el('div', { class: 'actions' }, button('Open collection', () => { closeModal(); go('explore', { collection: item.id }); }), button('Add to Home', () => addHome(item)), button('Rename', () => promptName('Rename collection', item.name, async name => { await edit('collection-save', { id: item.id, name, query: item.query }); closeModal(); await renderRoute(); })), button('Delete collection', async () => { await edit('collection-delete', { id: item.id }); closeModal(); await renderRoute(); })))) : empty('Save a filtered selection in Explore Games to create a collection.'));
 }
 async function gameDetails(item) {
-  const artwork = image(item.image, 'detail-art');
-  const actions = data => el('div', { class: 'actions' }, button('Launch', () => launch(item.id), true), typeof data.favorite === 'boolean' ? button('Actions', () => gameActions({ ...item, ...data })) : null);
-  const content = el('div', { class: 'detail', 'aria-busy': 'true' }, artwork, el('div', { class: 'stack' }, el('p', { role: 'status' }, 'Reading full game information…'), el('pre', {}, detailText(item.details)), actions(item)));
+  const optionalArt=Boolean(item.guideNote), detailClass=optionalArt?'detail guide-detail':'detail';
+  const artwork = image(item.image, 'detail-art',optionalArt);
+  const actions = (data, question) => el('div', { class: 'actions' }, button('Launch', () => launch(item.id), true),
+    question ? button('Explore similar', () => aiGuideAction(state.route, state.epoch, 'ai-generate', { question })) : null,
+    typeof data.favorite === 'boolean' ? button('Actions', () => gameActions({ ...item, ...data })) : null);
+  const note=()=>item.guideNote?[el('p',{class:'guide-note'},item.guideNote)]:[];
+  const preview = item.details && detailText(item.details);
+  const content = el('div', { class: detailClass, 'aria-busy': 'true' }, artwork, el('div', { class: 'stack' }, ...note(),preview ? el('pre', {}, preview) : null, actions(item)));
   modal(item.name, content);
   try {
     const data = await operation('game', { id: item.id }); state.revision = data.revision;
     if (!$('editor').open || !$('editor-body').contains(content)) return;
-    modal(data.name, notices(data), el('div', { class: 'detail' }, data.image === item.image ? artwork : image(data.image, 'detail-art'), el('div', { class: 'stack' }, el('pre', {}, detailText(data.details)), actions(data))));
+    modal(data.name, notices(data), el('div', { class: detailClass }, data.image === item.image ? (optionalArt && !artwork?.isConnected ? null : artwork) : image(data.image, 'detail-art',optionalArt), el('div', { class: 'stack' }, ...note(),el('pre', {}, detailText(data.details) || detailText(null)), actions(data, data.similar_question))));
   } finally { content.removeAttribute('aria-busy'); }
 }
 async function gameActions(item) {
@@ -524,11 +572,12 @@ async function renderRoute() {
   try {
     const route = currentRoute(); state.route = route; $('navigation').classList.remove('open'); $('nav-toggle').setAttribute('aria-expanded', 'false');
     $('web-view-control').hidden = !['home','library','browse','explore','collections','history','updates','cores','scripts'].includes(route.page) || Boolean(route.edit);
-    const name = pageNames[route.page] || 'Page';
+    const name = route.page === 'ai-guides' ? 'Discover with AI' : pageNames[route.page] || 'Page';
     header(name); breadcrumbs(route.page === 'home' ? [] : [{ name, page: route.page }]);
     $('page-loading').textContent = 'Loading ' + name + '…'; $('page-loading').hidden = false; $('page').setAttribute('aria-busy', 'true');
     document.querySelectorAll('nav a').forEach(a => { if (a.hash.slice(1) === route.page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     const pages = { home: () => homePage(route, epoch), library: () => libraryPage(route, epoch), browse: () => browsePage(route, epoch), explore: () => explorePage(route, epoch), collections: () => collectionsPage(epoch), layouts: () => layoutsPage(epoch), themes: () => themesPage(epoch), settings: () => settingsPage(epoch), remote: remotePage, cores: () => coresPage(route, epoch), updates: () => updatesPage(route, epoch), scripts: () => scriptsPage(route, epoch), history: () => historyPage(epoch) };
+    if (route.page === 'ai-guides') return await aiGuidesPage(route, epoch);
     if (!pages[route.page]) throw new Error('Unknown page. Choose a page from the navigation.');
     await pages[route.page]();
   } catch (error) { if (epoch === state.epoch) showError(error); }
@@ -910,8 +959,160 @@ async function settingsPage(epoch) {
   }
   $('page').append(el('div', { class: 'actions' }, button('Scraper settings', scraperSettings), button('Saved controllers', controllersEditor), button('Rebuild library', async () => { await operation('rebuild', { system: null }); await renderRoute(); }), button('Reset view selections', async () => { await edit('reset', { kind: 'view-selections' }); await renderRoute(); }), button('Unhide entries', async () => { await edit('reset', { kind: 'hidden' }); await renderRoute(); })));
 }
+async function aiGuidesPage(route, epoch, statusReply) {
+  const data = statusReply ?? await command('ai-guides');
+  if (epoch !== state.epoch) return;
+  state.revision = data.revision;
+  const page = $('page');
+  const action = (name, args) => aiGuideAction(route, epoch, name, args);
+  if (route.setup || !data.enabled) {
+    const provider = select([['OpenAi','OpenAI'],['Claude','Claude']], data.provider);
+    const enabled = select([['off','Off'],['on','On']], data.enabled ? 'on' : 'off');
+    header('Discover with AI / Setup');
+    page.append(field('Show on Home', enabled), field('Provider', provider),
+      button('Save settings', () => action('ai-setup', { revision: data.revision, enabled: enabled.value === 'on', provider: provider.value })),
+      notice((data.provider === 'OpenAi' ? 'OpenAI' : 'Claude') + (data.configured ? ': a key is saved.' : ': no key saved.')));
+    if (location.protocol === 'https:') {
+      page.append(button('Set API key', () => {
+        const secret = input('', 'password'); secret.autocomplete = 'new-password'; secret.required = true;
+        const consent = input('', 'checkbox'); consent.required = true;
+        const chosenProvider = provider.value;
+        formModal('Set '+(chosenProvider === 'OpenAi' ? 'OpenAI' : 'Claude')+' API key', [field('Provider API key', secret),field('Save on the MiSTer card. Anyone who can read the card can read the key.', consent)], async () => {
+          const key = secret.value; secret.value = '';
+          await action('ai-key', { revision: data.key_revision, provider: chosenProvider, key, accept_card_storage: consent.checked });
+        });
+      }), button('Clear saved key', () => {
+        const selected = provider.value;
+        return modal('Clear the '+(selected === 'OpenAi' ? 'OpenAI' : 'Claude')+' key?', button('Clear key', () => action('ai-key', {revision:data.key_revision,provider:selected,key:'',accept_card_storage:false})));
+      }));
+    } else page.append(notice('Open Web Access over HTTPS, or enter the key on MiSTer.'));
+    if (data.enabled) page.append(button('Open prompts', () => go('ai-guides')));
+    return;
+  }
+  header('Discover with AI', button('Settings', () => go('ai-guides', { setup:true })));
+  if (data.busy || (data.confirm && data.web_controls === false)) {
+    const progress = value => value.busy ? (value.progress || 'Reading library…') : (value.confirm+' Continue on MiSTer.');
+    const status = notice(progress(data)), hash = location.hash;
+    status.setAttribute('role','status');
+    let timer, generation = 0;
+    const current = id => id === generation && !!state.csrf && epoch === state.epoch && location.hash === hash;
+    const schedule = retry => { const id=generation; timer=setTimeout(() => read(id,retry),2000); };
+    const again = button('Check status', () => { again.hidden=true; return read(++generation,true); });
+    again.hidden=true;
+    async function read(id, retry) {
+      if (!current(id)) return;
+      let next;
+      try { next=await command('ai-guides'); }
+      catch (error) {
+        if (current(id)) {
+          status.textContent='Request status unavailable: '+error.message;
+          if (retry) schedule(false); else again.hidden=false;
+        }
+        return;
+      }
+      if (!current(id)) return;
+      if ((next.busy || (next.confirm && next.web_controls === false)) && next.web_controls===data.web_controls && next.operation_id===data.operation_id) { status.textContent=progress(next); schedule(true); return; }
+      ++generation;
+      page.replaceChildren();
+      await aiGuidesPage(route,epoch,next);
+    }
+    page.append(status, ...(data.web_controls === false ? [] : [button('Cancel', async () => {
+      const id=++generation; clearTimeout(timer); again.hidden=true;
+      try { await action('ai-cancel',{operation_id:data.operation_id}); }
+      catch (error) { if (current(id)) schedule(true); throw error; }
+    })]),again);
+    schedule(true);
+    return;
+  }
+  if (data.confirm) {
+    page.append(notice(data.confirm), button('Read whole catalogue', () => action('ai-confirm',{estimate_id:data.estimate_id}), true),button('Back', () => action('ai-cancel',{operation_id:data.operation_id}))); return;
+  }
+  if (data.error) page.append(notice(data.error));
+  if (route.results) {
+    const back=button('Back to prompts',()=>go('ai-guides'));
+    if(!data.guide){header('Discover with AI',back);if(!data.error) page.append(notice('No saved prompt result yet.'));return;}
+    const g=data.guide;
+    const onlyUnmatched=!g.games.length && Boolean(g.unmatched?.length);
+    header(g.title, g.ask_again_id ? button('Ask again',()=>action('ai-ask-again',{answer_id:g.ask_again_id}),true) : null,back,onlyUnmatched ? null : button('Change MiSTer layout',()=>chooseView('ai-guides')));
+    breadcrumbs([{name:'Discover with AI',page:'ai-guides'},{name:g.title,page:'ai-guides',data:{results:true}}]);
+    if (data.error && !data.unsaved) page.append(notice('Previously saved result: '+g.title));
+    page.append(el('p',{},g.intro));
+    if (g.unmatched?.length) {
+      page.append(el('details',{open:onlyUnmatched},
+        el('summary',{},'Unmatched recommendations ('+g.unmatched.length+')'),
+        el('p',{},'No installed match for:'),
+        el('ul',{},g.unmatched.map(p=>el('li',{},p.system+' · '+p.title)))));
+    }
+    if (onlyUnmatched) return;
+    $('web-view-control').hidden=false;
+    const rows=g.games.map(game=>({...game,kind:'game',system_name:game.system_name||game.system,image:game.art,guideNote:game.note}));
+    const view=renderBrowser(rows,gameDetails,gameActions,{games:true});
+    view.classList.add('guide-results');page.append(view);return;
+  }
+  const generate = question => action('ai-generate', { question });
+  const quick=button('Ask quick question',()=>{
+    const question=el('textarea',{required:true,maxlength:2000});
+    return formModal('Ask quick question',[field('Question',question)],()=>generate(question.value),'Send');
+  });
+  const last=button('Last Prompt',()=>go('ai-guides',{results:true}));last.disabled=!data.guide;
+  if (last.disabled) last.title='No saved prompt result yet';
+  page.append(el('div',{class:'actions prompt-primary'},button('I’m Feeling Lucky', () => generate(data.lucky_prompt),true),quick,last));
+  page.append(el('h2',{class:'prompt-heading'},'Examples'),el('div',{class:'actions'},data.builtins.map(([name,question])=>button(name,()=>generate(question)))));
+  const prompts = el('div',{class:'actions'});
+  const editor = (oldName = '',previous = null) => {
+    const name = input(oldName); name.required = true; name.maxLength = 64; name.readOnly = previous !== null;
+    const question = el('textarea', {required:true,maxlength:2000}); question.value = previous || '';
+    formModal(previous === null ? 'New prompt' : 'Edit prompt',[field('Name',name),field('Prompt',question)],() => action('ai-prompt',{ name:name.value,previous,text:question.value }));
+  };
+  if (data.prompts_error) page.append(notice(data.prompts_error));
+  for (const [name,question] of data.prompts || []) {
+    const more=button('…',()=>modal(name,el('div',{class:'actions'},
+      button('Edit prompt',()=>editor(name,question)),button('Delete prompt',()=>modal('Delete '+name+'?',button('Delete prompt',()=>action('ai-prompt',{name,previous:question,text:null})))))));
+    more.setAttribute('aria-label','Options for '+name);more.title='Prompt options';
+    prompts.append(el('div',{class:'prompt-control',role:'group','aria-label':name},button(name,()=>generate(question)),more));
+  }
+  if (!data.prompts_error) prompts.append(button('New custom prompt', () => editor()));
+  page.append(el('h2',{class:'prompt-heading'},'Your prompts'),prompts);
+}
+async function aiGuideAction(route, epoch, name, args = {}) {
+  const editor = $('editor'), open = !!editor.open, hash = location.hash;
+  const owner = open ? $('editor-body').lastElementChild : null;
+  const current = () => state.epoch === epoch && location.hash === hash &&
+    !!editor.open === open && (!open || $('editor-body').lastElementChild === owner);
+  try { await command(name, args); if (name === 'ai-setup') applyState({ai_enabled:args.enabled}); }
+  catch (error) { if (current()) throw error; return; }
+  if (!current()) return;
+  if (open) closeModal();
+  if (name==='ai-ask-again' && !route.repeat) return go('ai-guides',{results:true,repeat:true});
+  if ((name==='ai-generate' || name==='ai-confirm') && !route.results) return go('ai-guides',{results:true});
+  if (name==='ai-cancel' && route.results) return go('ai-guides',route.repeat?{results:true}:{});
+  await renderRoute();
+}
+async function checkCatalogue() {
+  const body = el('div');
+  modal('System catalogue', body);
+  const ownsEditor = () => $('editor').open && body.isConnected;
+  const follow = async reply => {
+    let data = await reply;
+    while (ownsEditor()) {
+      const actions = data.busy ? [button('Cancel', async () => {
+        await command('catalogue-cancel'); if (ownsEditor()) closeModal();
+      })] : [
+        data.catalogue_revision ? button('Install', () => follow(command('catalogue-install',{revision:data.catalogue_revision_exact ?? data.catalogue_revision})), true) : null,
+        ...(data.changed || []).map(system => button('Rebuild '+system, async () => { closeModal(); await operation('rebuild',{system}); }))
+      ];
+      body.replaceChildren(notice(data.status), ...actions.filter(Boolean));
+      if (!data.busy) return;
+      await new Promise(resolve => setTimeout(resolve,1000));
+      if (!ownsEditor()) return;
+      data = await command('catalogue-status');
+    }
+  };
+  body.replaceChildren(notice('Checking GitHub…'));
+  await follow(command('catalogue-check'));
+}
 function optionEditor(id) {
-  return ({ CustomViews: () => go('layouts'), Theme: () => go('themes'), Controllers: controllersEditor, ScraperSettings: scraperSettings, RebuildCache: () => operation('rebuild', { system: null }), ScrapeAll: () => scrapeConfirm(null, 'all systems'), ResetCustomViews: async () => { await edit('reset', { kind: 'view-selections' }); await renderRoute(); }, ResetHidden: async () => { await edit('reset', { kind: 'hidden' }); await renderRoute(); }, SwitchIni: iniProfiles, Advanced: () => document.querySelector('details[data-key=advanced]')?.setAttribute('open', ''), WebMode: webSettings, WebPort: webSettings, WebPassword: webSettings, WebAddress: webSettings, WebCertificate: webSettings })[id];
+  return ({ AiGuides: () => go('ai-guides', { setup: true }), CatalogueUpdate: checkCatalogue, CustomViews: () => go('layouts'), Theme: () => go('themes'), Controllers: controllersEditor, ScraperSettings: scraperSettings, RebuildCache: () => operation('rebuild', { system: null }), ScrapeAll: () => scrapeConfirm(null, 'all systems'), ResetCustomViews: async () => { await edit('reset', { kind: 'view-selections' }); await renderRoute(); }, ResetHidden: async () => { await edit('reset', { kind: 'hidden' }); await renderRoute(); }, SwitchIni: iniProfiles, Advanced: () => document.querySelector('details[data-key=advanced]')?.setAttribute('open', ''), WebMode: webSettings, WebPort: webSettings, WebPassword: webSettings, WebAddress: webSettings, WebCertificate: webSettings })[id];
 }
 
 async function iniProfiles() {

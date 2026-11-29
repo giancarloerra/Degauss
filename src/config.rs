@@ -307,6 +307,18 @@ impl SystemConfig {
             return false;
         };
         let ext = ext.to_ascii_lowercase();
+        if self.is_sc3000()
+            && path.file_name().is_some_and(|name| {
+                ["boot0.rom", "boot1.rom", "blank_tape_15min.bit"]
+                    .iter()
+                    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            })
+        {
+            return false;
+        }
+        if ext == "bin" && self.is_pasopia7() && Self::is_blank_rampac(path) {
+            return false;
+        }
         if ext == "cas"
             && path
                 .file_name()
@@ -338,9 +350,34 @@ impl SystemConfig {
         self.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext))
     }
 
+    pub(crate) fn is_sc3000(&self) -> bool {
+        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Computer/SC3000")
+    }
+
     pub(crate) fn is_svi328(&self) -> bool {
+        Self::svi328_core(&self.rbf)
+    }
+    pub(crate) fn svi328_core(rbf: &str) -> bool {
         // A pinned build in the SV-328 family uses the same hardware geometry.
-        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Computer/Svi328")
+        crate::systems::undated_core_stem(rbf).eq_ignore_ascii_case("_Computer/Svi328")
+    }
+    pub(crate) fn is_pasopia7(&self) -> bool {
+        Self::pasopia7_core(&self.rbf)
+    }
+    pub(crate) fn pasopia7_core(rbf: &str) -> bool {
+        Path::new(crate::systems::undated_core_stem(rbf))
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Pasopia7"))
+    }
+    fn is_blank_rampac(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("RAMPAC_blank.bin"))
+    }
+    /// Old indexes may predate the Pasopia manufacturer's blank RAM-pack exclusion.
+    pub(crate) fn remove_cached_blank_rampac(&self, rows: &mut Vec<crate::browse::Row>) {
+        if self.is_pasopia7() {
+            rows.retain(|row|!matches!(&row.kind,crate::browse::Kind::Play(crate::browse::Launch::File(path)) if Self::is_blank_rampac(path)));
+        }
     }
 
     pub fn is_svi_disk(&self, path: &Path) -> bool {
@@ -556,23 +593,7 @@ impl Config {
         };
         let merged = Self::with_overrides(&text, &user_text, &user_path).and_then(|config| {
             if let Some(table) = table {
-                if !config.core_overrides.is_empty() || !config.library_folders.is_empty() {
-                    let table = crate::systems::with_core_overrides(
-                        table,
-                        &config.core_overrides,
-                        &user_path,
-                    )?;
-                    if !config.library_folders.is_empty() {
-                        let table =
-                            crate::systems::prepare_table(table, Path::new(&config.menu_root))?;
-                        crate::systems::with_library_folders(
-                            &table,
-                            &config.library_folders,
-                            Path::new(&config.menu_root),
-                            &user_path,
-                        )?;
-                    }
-                }
+                config.validate_catalogue_overrides(table, &user_path)?;
             }
             Ok(config)
         });
@@ -586,6 +607,22 @@ impl Config {
                 Ok(base)
             }
         }
+    }
+
+    pub(crate) fn validate_catalogue_overrides(
+        &self,
+        table: &[crate::systems::SystemDef],
+        origin: &Path,
+    ) -> Result<()> {
+        if !self.core_overrides.is_empty() || !self.library_folders.is_empty() {
+            let table = crate::systems::with_core_overrides(table, &self.core_overrides, origin)?;
+            if !self.library_folders.is_empty() {
+                let root = Path::new(&self.menu_root);
+                let table = crate::systems::prepare_table(table, root)?;
+                crate::systems::with_library_folders(&table, &self.library_folders, root, origin)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn with_overrides(base: &str, overrides: &str, origin: &Path) -> Result<Self> {
@@ -626,6 +663,12 @@ impl Config {
                 },
             )
         })?;
+        let mut overrides: toml::Value = overrides;
+        // Owned by the prompt editor, not a global setting. A bad prompt
+        // should be reported when opened without disabling library overrides.
+        if let Some(t) = overrides.as_table_mut() {
+            t.remove("ai_prompts");
+        }
         merge(&mut value, overrides);
         let config: Self = value
             .try_into()

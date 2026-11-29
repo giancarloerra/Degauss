@@ -43,6 +43,17 @@ pub struct Entry {
     pub image: Option<PathBuf>,
 }
 
+impl Entry {
+    pub(crate) fn display_name(&self) -> &str {
+        match &self.target {
+            Target::Category { category } if category == &self.name => {
+                crate::ai_guides::category_label(category)
+            }
+            _ => &self.name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Store {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -536,5 +547,27 @@ mod tests {
             .unwrap_err()
             .contains("cancelled"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn old_discovery_shortcuts_keep_their_identity_but_show_the_new_default_name() {
+        let previous = crate::ai_guides::HOME_CATEGORY;
+        let mut entry = Entry {
+            name: previous.into(),
+            target: Target::Category {
+                category: previous.into(),
+            },
+            image: None,
+        };
+        assert_eq!(category_key(previous), "category:Explore with AI");
+        assert_eq!(entry.display_name(), "Discover with AI");
+        entry.name = "My recommendations".into();
+        assert_eq!(entry.display_name(), "My recommendations");
+        entry.name = previous.into();
+        entry.target = Target::Folder { children: vec![] };
+        assert_eq!(
+            entry.display_name(),
+            previous,
+            "never rename someone's personal folder"
+        );
     }
 }

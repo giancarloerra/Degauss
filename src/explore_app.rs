@@ -3,7 +3,10 @@
 #[derive(Default)]
 struct ExploreBrowser {
     active: bool,
-    catalogue: Option<crate::explore::Catalogue>,
+    catalogue: Option<crate::explore::Snapshot>,
+    shared: crate::explore::SharedCatalogue,
+    source_revisions: std::collections::BTreeMap<String,u64>,
+    favorite_rows: std::collections::HashMap<usize,crate::explore::Entry>,
     job: Option<crate::explore::Job>,
     query: crate::explore::Query,
     matches: Vec<usize>,
@@ -37,6 +40,7 @@ enum ExploreMenu {
     #[default]
     Actions,
     Fields,
+    PlayHistory,
     Values(crate::explore::Facet),
     Collections,
     Collection(String),
@@ -63,6 +67,7 @@ impl App {
         matches!(
             self.name_keyboard_purpose,
             NamePurpose::WebPassword
+                | NamePurpose::AiKey | NamePurpose::AiPromptName | NamePurpose::AiPromptText | NamePurpose::AiQuickQuestion
                 | NamePurpose::WebPort
                 | NamePurpose::SaveView
                 | NamePurpose::RenameView(_)
@@ -114,7 +119,8 @@ impl App {
         }
         let index = index - usize::from(up.is_some_and(|up| up < index));
         let at = *self.explore.matches.get(index)?;
-        self.explore.catalogue.as_ref()?.entries.get(at)
+        self.explore.favorite_rows.get(&at).or_else(|| self.explore.catalogue.as_ref()?.entries.get(at))
+            .filter(|entry| self.ai.previous_explore.is_none() || self.ai_pick_visible(&entry.system,&entry.row))
     }
 
     fn explore_logo(&self, id: &str) -> Option<PathBuf> {
@@ -242,6 +248,7 @@ impl App {
                 )
                 .map(PathBuf::from),
                 error: self.source_problem(&system.def.id).map(str::to_string),
+                revision: self.explore.source_revisions.get(&system.def.id).copied().unwrap_or(0),
             })
             .collect();
         crate::explore::Request {
@@ -257,25 +264,27 @@ impl App {
             ),
             names: self.game_name_display,
             mra_filenames: self.settings.use_mra_filenames.unwrap_or(false),
+            #[cfg(test)]
             previous: None,
         }
     }
 
     fn start_explore(&mut self) {
-        if self.explore.job.is_some() {
+        if self.explore.job.is_some() || self.ai.previous_explore.is_some() {
             return;
         }
-        let mut request = self.indexed_library_request(false);
+        let request = self.indexed_library_request(false);
         self.explore.restore_selection = Some((
             self.explore_selected().map(crate::explore::Entry::key),
             self.game_list.selected(),
         ));
-        request.previous = self.explore.catalogue.take();
+        self.explore.catalogue = None;
+        self.explore.favorite_rows.clear();
         self.explore.matches.clear();
         self.explore.up_level = None;
         self.game_list = ListState::new(0, self.geometry.visible);
         self.apply_geometry();
-        match crate::explore::Job::start(request) {
+        match crate::explore::Job::start(request, self.explore.shared.clone()) {
             Ok(job) => {
                 self.explore.job = Some(job);
                 self.message = Some("Reading indexed library...".into());
@@ -324,11 +333,7 @@ impl App {
                 crate::explore::Event::Progress(name) => {
                     self.message = Some(format!("Reading indexed library\n{name}"))
                 }
-                crate::explore::Event::Ready(mut catalogue) => {
-                    for entry in &mut catalogue.entries {
-                        entry.row.favorite = row_target(&entry.row)
-                            .is_some_and(|target| self.favorites.holds(&target));
-                    }
+                crate::explore::Event::Ready(catalogue) => {
                     let summary = format!(
                         "{} games indexed for Explore; {} system/folder notices",
                         catalogue.entries.len(),
@@ -336,6 +341,7 @@ impl App {
                     );
                     crate::note(&summary);
                     self.explore.catalogue = Some(catalogue);
+                    self.refresh_explore_favourites();
                     self.explore.job = None;
                     self.message = None;
                     self.filter_explore(true);
@@ -343,7 +349,11 @@ impl App {
                     self.touch_selection();
                     if let Some(catalogue) = &self.explore.catalogue {
                         if catalogue.rebuilt && !catalogue.omitted.is_empty() {
-                            self.message = Some(format!("{} games available. {} notices about omitted indexed sources, folders or games.\n{}\nActions: Indexed Coverage for the complete report.", catalogue.entries.len(), catalogue.omitted.len(), catalogue.omitted[0]));
+                            let coverage = format!("{} games available. {} notices about omitted indexed sources, folders or games.\n{}\nActions: Indexed Coverage for the complete report.", catalogue.entries.len(), catalogue.omitted.len(), catalogue.omitted[0]);
+                            self.message = Some(match self.message.take() {
+                                Some(reason) => format!("{reason}\n\n{coverage}"),
+                                None => coverage,
+                            });
                         }
                     }
                 }
@@ -384,6 +394,15 @@ impl App {
             self.explore.selection = 0;
         }
         self.explore.up_level = None;
+        if !self.explore.query.play_history.is_all() {
+            if let Some(error) = self.explore.catalogue.as_ref().and_then(|c| c.played_error.clone()) {
+                self.message = Some(error);
+                self.explore.matches.clear();
+                self.game_list = ListState::new(0, self.geometry.visible);
+                self.touch_selection();
+                return;
+            }
+        }
         self.explore.matches = self
             .explore
             .catalogue
@@ -415,6 +434,7 @@ impl App {
     }
 
     fn leave_explore(&mut self) {
+        if self.ai_leave_results() { return; }
         if self.explore_collection_edit().is_some() {
             self.explore.collection_edits.pop();
         }
@@ -459,7 +479,7 @@ impl App {
             return true;
         }
         match self.explore.menu.clone() {
-            ExploreMenu::Values(_) => self.explore_fields(),
+            ExploreMenu::Values(_) | ExploreMenu::PlayHistory => self.explore_fields(),
             ExploreMenu::Collection(_) => self.explore_collections(),
             ExploreMenu::Fields | ExploreMenu::Collections => self.explore_actions(),
             ExploreMenu::Actions => {
@@ -491,17 +511,21 @@ impl App {
 
     fn explore_actions(&mut self) {
         let mut actions = vec![FILTER_GAMES.into(), SEARCH.into(), CLEAR_FILTERS.into()];
+        let guide = self.ai.previous_explore.is_some();
+        if guide && self.ai.guide.as_ref().is_some_and(|g|!g.unmatched.is_empty()) {actions.insert(0,AI_UNMATCHED.into());}
+        if guide && self.ai.guide.as_ref().is_some_and(|g|g.asked.is_some()) {actions.insert(0,AI_ASK_AGAIN.into());}
+        if guide && self.ai_selected_pick().is_some() {actions.insert(0,AI_PICK_INFO.into());}
         if self
             .explore_collection_edit()
             .is_some_and(|edit| edit.original_query != self.explore.query)
         {
             actions.push(UPDATE_COLLECTION.into());
         }
-        actions.extend([
+        if !guide {actions.extend([
             SAVE_COLLECTION.into(),
             OPEN_COLLECTION.into(),
             EXPLORE_COVERAGE.into(),
-        ]);
+        ]);}
         if !self.filter.is_empty() {
             actions.push(CLEAR_SEARCH.into());
         }
@@ -509,6 +533,7 @@ impl App {
             actions.push(GAME_INFORMATION.into());
         }
         actions.push(CHANGE_VIEW.into());
+        if guide && self.has_custom_view() {actions.push(USE_GLOBAL_VIEW.into());}
         actions.extend(self.custom_view_actions());
         if let Some(game) = self.selected_core_game() {
             if self.game_family_action(&game) {
@@ -531,7 +556,7 @@ impl App {
                 },
             );
         }
-        actions.extend(self.explore_pivots());
+        if !guide {actions.extend(self.explore_pivots());}
         self.context_actions = actions.clone();
         self.explore_menu(ExploreMenu::Actions, actions);
     }
@@ -540,6 +565,7 @@ impl App {
         match &self.explore.menu {
             ExploreMenu::Actions => "Actions".into(),
             ExploreMenu::Fields => "Explore / Filters".into(),
+            ExploreMenu::PlayHistory => "Explore / Play history".into(),
             ExploreMenu::Values(facet) => format!("Explore / {}", facet.label()),
             ExploreMenu::Collections => "Saved Collections".into(),
             ExploreMenu::Collection(_) => "Collection Actions".into(),
@@ -552,6 +578,7 @@ impl App {
             crate::explore::Facet::ALL
                 .into_iter()
                 .map(|facet| facet.label().into())
+                .chain(std::iter::once("Play history".into()))
                 .collect(),
         );
     }
@@ -569,6 +596,9 @@ impl App {
 
     fn explore_menu_value(&self, at: usize) -> String {
         match &self.explore.menu {
+            ExploreMenu::Fields if at == crate::explore::Facet::ALL.len() => {
+                self.explore.query.play_history.label().into()
+            },
             ExploreMenu::Fields => crate::explore::Facet::ALL
                 .get(at)
                 .map(|facet| self.explore.query.label(*facet))
@@ -588,6 +618,14 @@ impl App {
         let choice = self.menu.get(at).cloned().unwrap_or_default();
         match self.explore.menu.clone() {
             ExploreMenu::Fields => {
+                if at == crate::explore::Facet::ALL.len() {
+                    let choices = crate::explore::PlayHistory::VALUES;
+                    self.explore_menu(ExploreMenu::PlayHistory, choices.iter().map(|v| v.label().into()).collect());
+                    if let Some(i) = choices.iter().position(|v| *v == self.explore.query.play_history) {
+                        self.menu_list.select(i);
+                    }
+                    return true;
+                }
                 let Some(facet) = crate::explore::Facet::ALL.get(at).copied() else {
                     return true;
                 };
@@ -619,6 +657,14 @@ impl App {
                     })
                     .collect();
                 self.explore_menu(ExploreMenu::Values(facet), rows);
+            }
+            ExploreMenu::PlayHistory => {
+                if let Some(value) = crate::explore::PlayHistory::VALUES.get(at) {
+                    self.explore.query.play_history = *value;
+                    self.filter_explore(false);
+                }
+                self.explore_fields();
+                self.menu_list.select(crate::explore::Facet::ALL.len());
             }
             ExploreMenu::Values(facet) => {
                 if let Some(choice) = self.explore.choices.get(at) {
@@ -660,6 +706,16 @@ impl App {
                 _ => {}
             },
             ExploreMenu::Actions => match choice.as_str() {
+                AI_UNMATCHED => {
+                    self.screen = Screen::Browse;
+                    self.apply_geometry();
+                    self.message = self.ai.guide.as_ref().map(ai_unmatched_text);
+                }
+                AI_PICK_INFO => { if let Some(index)=self.ai_selected_pick(){self.ai_story(index);} },
+                AI_ASK_AGAIN => {
+                    self.ai.selected=self.ai_selected_pick().unwrap_or(0);
+                    if let Err(error)=self.ai_ask_again(None,false){self.ai_fail(error);}
+                }
                 FILTER_GAMES => self.explore_fields(),
                 SAVE_COLLECTION => {
                     self.open_name_keyboard(NamePurpose::SaveCollection, String::new())
@@ -786,10 +842,15 @@ impl App {
     }
 
     fn refresh_explore_favourites(&mut self) {
-        if let Some(catalogue) = &mut self.explore.catalogue {
-            for entry in &mut catalogue.entries {
-                entry.row.favorite =
-                    row_target(&entry.row).is_some_and(|target| self.favorites.holds(&target));
+        self.explore.favorite_rows.clear();
+        if let Some(catalogue) = &self.explore.catalogue {
+            for (index,entry) in catalogue.entries.iter().enumerate() {
+                let favorite = row_target(&entry.row).is_some_and(|target| self.favorites.holds(&target));
+                if favorite != entry.row.favorite {
+                    let mut item = entry.clone();
+                    item.row.favorite = favorite;
+                    self.explore.favorite_rows.insert(index,item);
+                }
             }
         }
     }

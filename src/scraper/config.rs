@@ -454,9 +454,33 @@ impl DeveloperCredentials {
     }
 }
 
-pub(super) fn atomic_write(path: &Path, bytes: &[u8], what: &str) -> Result<()> {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    atomic_write_with_sequence(path, bytes, what, &SEQUENCE)
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8], what: &str) -> Result<()> {
+    atomic_write_with_sequence(path, bytes, what, &WRITE_SEQUENCE, || Ok(()))
+}
+
+static WRITE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The caller edits a human-editable file. Check its original bytes after
+/// flushing the new file, immediately before committing the replacement.
+pub(crate) fn atomic_write_matching(
+    path: &Path,
+    bytes: &[u8],
+    what: &str,
+    original: Option<&[u8]>,
+) -> Result<()> {
+    atomic_write_with_sequence(path, bytes, what, &WRITE_SEQUENCE, || {
+        let matches = match std::fs::read(path) {
+            Ok(current) => original == Some(current.as_slice()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => original.is_none(),
+            Err(e) => return Err(Error::local(format!("could not recheck {what}: {e}"))),
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(Error::local(format!(
+                "{what} changed on disk. Reopen the list before saving."
+            )))
+        }
+    })
 }
 
 fn atomic_write_with_sequence(
@@ -464,6 +488,7 @@ fn atomic_write_with_sequence(
     bytes: &[u8],
     what: &str,
     sequence: &std::sync::atomic::AtomicU64,
+    precommit: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)
@@ -500,6 +525,7 @@ fn atomic_write_with_sequence(
             .map_err(|error| Error::local(format!("could not write {what}: {error}")))?;
         file.sync_all()
             .map_err(|error| Error::local(format!("could not sync {what}: {error}")))?;
+        precommit()?;
         std::fs::rename(&temp, path)
             .map_err(|error| Error::local(format!("could not install {what}: {error}")))?;
         Ok(())
@@ -521,6 +547,25 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn a_prompt_edit_never_replaces_an_external_save_seen_at_commit_time() {
+        let dir = temp("external-prompt-edit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("degauss-user.toml");
+        let original = b"art_cache=24\n";
+        std::fs::write(&path, b"art_cache=48\n").unwrap();
+        assert!(atomic_write_matching(
+            &path,
+            b"art_cache=24\n[ai_prompts]\n",
+            "custom prompts",
+            Some(original)
+        )
+        .is_err());
+        assert!(atomic_write_matching(&path, b"[ai_prompts]\n", "custom prompts", None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"art_cache=48\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn missing_settings_are_safe_defaults_and_do_not_enable_network_access() {
         let settings = ScraperSettings::load(Path::new("/not/here/screenscraper.toml")).unwrap();
@@ -614,8 +659,14 @@ mod tests {
         for number in 0..2 {
             std::fs::write(part(number), b"unfinished previous write").unwrap();
         }
-        atomic_write_with_sequence(&path, b"complete database", "Libretro database", &sequence)
-            .unwrap();
+        atomic_write_with_sequence(
+            &path,
+            b"complete database",
+            "Libretro database",
+            &sequence,
+            || Ok(()),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"complete database");
         for number in 0..2 {
             assert_eq!(
@@ -628,9 +679,14 @@ mod tests {
         for number in 100..116 {
             std::fs::write(part(number), b"another write").unwrap();
         }
-        let error =
-            atomic_write_with_sequence(&path, b"not installed", "Libretro database", &exhausted)
-                .unwrap_err();
+        let error = atomic_write_with_sequence(
+            &path,
+            b"not installed",
+            "Libretro database",
+            &exhausted,
+            || Ok(()),
+        )
+        .unwrap_err();
         assert!(error
             .to_string()
             .contains("could not create Libretro database"));

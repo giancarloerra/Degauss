@@ -184,7 +184,7 @@ Commands reject unknown fields.
 | --- | --- |
 | State | `state`, `systems`, `options` |
 | Discover with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
-| System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered `catalogue_revision` as `revision`); `catalogue-cancel` |
+| System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered numeric `catalogue_revision` as `revision`; if `catalogue_revision_exact` is also present, JavaScript clients should send that decimal string instead to avoid rounding); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
 | Explore | `explore` (`query`, `offset?`, `limit?`); `random` (`query?`, `folder?`, `favorites_only?`) |
@@ -209,8 +209,8 @@ Commands reject unknown fields.
 
 - **Discover with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
-  `guide`. The first upload or a changed catalogue stops at `confirm`; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
-  from that exact estimate. Pass the displayed `operation_id` to cancel. An old
+  `guide`. The first upload, a changed title catalogue, or a session approved before the notice mentioned play status stops at `confirm`. Show the notice naming titles and played/unplayed status; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
+  from that exact estimate. When `web_controls` is false, a native-owned request can be watched from the browser, but must be confirmed or cancelled on MiSTer. Pass the displayed `operation_id` to cancel a browser-owned request. An old
   confirmation or cancellation never applies to a later request, including after a game launch and return.
   If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
   `lucky_prompt` supplies the same discovery brief used by the native button;

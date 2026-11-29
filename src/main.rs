@@ -8,12 +8,14 @@
 
 slint::include_modules!();
 
+mod ai_guides;
 mod app;
 mod arcade_roms;
 mod artwork_pack;
 mod artwork_source;
 mod browse;
 mod cache;
+mod catalogue_update;
 mod category_images;
 mod config;
 mod controller;
@@ -100,6 +102,7 @@ degauss - a fast game browser for MiSTer FPGA
   --systems <path>    systems table (default: systems.toml beside the binary)
   --system <id>       open this system directly, e.g. C64
   --list-systems      print the systems found on this machine and exit
+  --validate-catalogue <file>  check a catalogue for publication without loading a library
   --report            read one system, print what was found, and exit
   --audit             read every system and print a table of games and
                       artwork, so nothing has to be checked by hand
@@ -185,6 +188,7 @@ fn main() -> ExitCode {
 
 struct Args {
     version: bool,
+    validate_catalogue: Option<PathBuf>,
     config: Option<PathBuf>,
     systems: Option<PathBuf>,
     system: Option<String>,
@@ -218,6 +222,7 @@ impl Default for Args {
     fn default() -> Self {
         Args {
             version: false,
+            validate_catalogue: None,
             config: None,
             systems: None,
             system: None,
@@ -275,6 +280,10 @@ fn parse_from<I: Iterator<Item = String>>(argv: I) -> std::result::Result<Option
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--version" | "-V" => args.version = true,
+            "--validate-catalogue" => {
+                args.validate_catalogue =
+                    Some(PathBuf::from(next(&mut argv, "--validate-catalogue")?))
+            }
             "--report" => args.report = true,
             "--audit" => args.audit = true,
             "--check-install" => args.check_install = true,
@@ -427,7 +436,8 @@ fn load_everything(args: &Args) -> Result<Loaded> {
         .systems
         .clone()
         .unwrap_or_else(|| beside_binary("systems.toml"));
-    let table = systems::load_table(&systems_path)?;
+    let mut catalogue_location = catalogue_update::Location::new(&systems_path, &config_path);
+    let table = catalogue_location.open()?;
     let config = Config::load_for_systems(&config_path, &table)?;
 
     let settings_path = config_path
@@ -519,6 +529,7 @@ fn load_everything(args: &Args) -> Result<Loaded> {
     let names = browse::DisplayNames::read(&Path::new(&config.menu_root).join("names.txt"));
 
     Ok(Loaded {
+        catalogue_location: Some(catalogue_location),
         config,
         settings,
         settings_path,
@@ -628,19 +639,26 @@ fn diagnostic_launch_plan(
                 .map(|reference| browse::Launch::File(reference.owner_target.clone()))
         })
         .unwrap_or_else(|| browse::Launch::File(path.to_path_buf()));
+    let config = owner.to_config();
     launch::plan_with_selections(
-        &owner.to_config(),
+        &config,
         path,
         mgl,
         Path::new(&loaded.config.menu_root),
         loaded.settings.core_preference.unwrap_or_default()
             == settings::CorePreference::RetroAchievementsFirst,
-        loaded
-            .settings
-            .core_choices
-            .get(&owner.def.id)
-            .map(String::as_str),
-        crate::game_launch_cores::effective(&loaded.settings, &owner.def.id, &identity),
+        crate::game_launch_cores::inherited_version_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        ),
+        crate::game_launch_cores::effective_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        ),
     )
 }
 
@@ -713,8 +731,10 @@ fn check_install(config_path: &Path, selected_systems: Option<&Path>) -> Result<
     let systems_path = selected_systems
         .map(Path::to_path_buf)
         .unwrap_or_else(|| dir.join("systems.toml"));
-    match std::fs::read_to_string(&systems_path) {
-        Ok(text) => match systems::parse_table(&text, &systems_path) {
+    match std::fs::metadata(&systems_path) {
+        Ok(_) => match catalogue_update::Location::new(&systems_path, config_path).open_reporting(
+            |reason| problems.push(format!("installed catalogue rejected: {reason}")),
+        ) {
             Ok(table) => {
                 println!("systems.toml present, parses, {} systems", table.len());
                 if let Some((config, origin)) = &checked_config {
@@ -957,6 +977,10 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(path) = &args.validate_catalogue {
+        return catalogue_update::validate_file(path)
+            .map_err(|e| DegaussError::malformed("system catalogue", path, e));
+    }
     if args.check_install {
         // Deliberately before anything is loaded: this flag exists for
         // the installation that does NOT come up, so it must not depend
@@ -1283,13 +1307,18 @@ fn import_favorites(loaded: &Loaded, list: &Path) -> Result<()> {
                 title: title.to_string(),
             }
         };
-        let selected_family =
-            crate::game_launch_cores::effective(&loaded.settings, &owner.def.id, &identity);
-        let selected_core = loaded
-            .settings
-            .core_choices
-            .get(&owner.def.id)
-            .map(String::as_str);
+        let selected_family = crate::game_launch_cores::effective_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        );
+        let selected_core = crate::game_launch_cores::inherited_version_for_media(
+            &loaded.settings,
+            &owner.def.id,
+            &identity,
+            &config,
+        );
         let ra_first = loaded.settings.core_preference.unwrap_or_default()
             == settings::CorePreference::RetroAchievementsFirst;
 
@@ -1308,7 +1337,13 @@ fn import_favorites(loaded: &Loaded, list: &Path) -> Result<()> {
             ) {
                 Ok(Some(mgl)) => {
                     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                    favorites::add_game(&into, &stem, &mgl)
+                    launch::save_library_favorite(
+                        Path::new(&loaded.config.menu_root),
+                        &config,
+                        &into,
+                        &stem,
+                        &mgl,
+                    )
                 }
                 // A core file is linked to, not described.
                 Ok(None) => {
@@ -2032,9 +2067,12 @@ fn run_on_framebuffer(
     let default = default_present_mode(framebuffer.mapping_source());
     let mode = app.initialize_presentation(default, args.present);
     let mut presenter = Presenter::with_rotation(geometry, mode, app.screen_rotation());
-    let outcome = app.run(&mut framebuffer, &mut input, &mut presenter, || {
-        session.owner_alive()
-    });
+    let outcome = app.run(
+        &mut framebuffer,
+        || (input.poll(), input.take_device_loss()),
+        &mut presenter,
+        || session.owner_alive(),
+    );
     app.stop_web();
     let mask_reset = prepare_display_mask_handoff(
         &outcome,
@@ -2141,6 +2179,7 @@ fn run_on_framebuffer(
             plan,
             name,
             history,
+            played,
             active_game,
         } => {
             // Preserve the browse position before asking Main to replace us.
@@ -2161,6 +2200,15 @@ fn run_on_framebuffer(
                 Path::new(launch::ACTIVE_GAME_FILE),
             ) {
                 note(&format!("active game  signal not updated: {error}"));
+            }
+            if let Some(update) = played {
+                match history::Played::record(&update.path, &update.entry) {
+                    Ok(settings::SaveOutcome::Durable) => {}
+                    Ok(settings::SaveOutcome::InstalledWithWarning(error)) => {
+                        note(&format!("played games saved with warning: {error}"))
+                    }
+                    Err(error) => note(&format!("played games not saved: {error}")),
+                }
             }
             if let Some(update) = history {
                 match history::record(&update.path, update.entry) {
@@ -2614,6 +2662,23 @@ mod tests {
         assert!(check_install(&config_path, None).is_ok());
         std::fs::write(&config_path, base).unwrap();
         let user_path = root.join("degauss-user.toml");
+        let update=format!("{}\n[[systems]]\nname='Added system'\nid='AddedSystem'\nfolders=['AddedSystem']\nrbf='_Computer/AddedSystem'\nextensions=['mgl']\n",include_str!("../assets/systems.toml"));
+        let installed = root.join("catalogue-installed.json");
+        std::fs::write(&installed,serde_json::to_vec(&serde_json::json!({
+            "meta":{"revision":catalogue_update::BUNDLED+1,"format":1,"min_app":"1.3.0","bytes":update.len(),"sha256":catalogue_update::digest(update.as_bytes()),"summary":"New system"},
+            "body":update,"rescan":[]
+        })).unwrap()).unwrap();
+        std::fs::write(
+            &user_path,
+            "[core_overrides.AddedSystem]\nrbf='_Computer/Alternate'\n",
+        )
+        .unwrap();
+        assert!(
+            check_install(&config_path, None).is_ok(),
+            "an override of an active catalogued system is valid"
+        );
+        std::fs::remove_file(installed).unwrap();
+        std::fs::remove_file(&user_path).unwrap();
         for invalid in [
             "[app\n",
             "unknown_key = true\n",
@@ -2731,6 +2796,7 @@ mod tests {
             }),
             name: "Test".into(),
             history: None,
+            played: None,
             active_game: None,
         });
         {
@@ -2969,6 +3035,7 @@ category = "Favorites"
         let mut config = Config::parse("[app]\n", Path::new("fixture")).unwrap();
         config.menu_root = root.to_string_lossy().into_owned();
         let loaded = Loaded {
+            catalogue_location: None,
             config,
             settings: Settings::default(),
             settings_path: root.join("settings.toml"),

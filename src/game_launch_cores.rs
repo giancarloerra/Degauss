@@ -68,6 +68,27 @@ pub fn effective<'a>(settings: &'a Settings, system_id: &str, launch: &Launch) -
         .map(String::as_str)
 }
 
+/// The primary MSX1 core cannot load its unified family's tape or VHD media.
+/// A system-wide primary choice still applies to cartridges and other native formats.
+pub fn effective_for_media<'a>(
+    settings: &'a Settings,
+    id: &str,
+    launch: &Launch,
+    system: &crate::config::SystemConfig,
+) -> Option<&'a str> {
+    let saved = effective(settings, id, launch);
+    if matches!(saved, None | Some("primary"))
+        && matches!(launch, Launch::File(path) if crate::launch::msx1_extra_rule(system,path).is_some())
+        && !settings
+            .game_launch_cores
+            .get(id)
+            .is_some_and(|m| m.contains_key(&key(launch)))
+    {
+        return Some("unified-msx");
+    }
+    saved
+}
+
 /// Save or clear one game without leaving empty system tables behind.
 pub fn set(settings: &mut Settings, system_id: &str, launch_key: &str, profile: Option<&str>) {
     set_choice(
@@ -115,8 +136,31 @@ pub fn effective_version<'a>(
         .get(system_id)
         .and_then(|games| games.get(&key(launch)))
         .filter(|_| crate::launch::game_core_selectable(system, launch))
-        .or_else(|| settings.core_choices.get(system_id))
         .map(String::as_str)
+        .or_else(|| inherited_version_for_media(settings, system_id, launch, system))
+}
+
+pub fn inherited_version_for_media<'a>(
+    settings: &'a Settings,
+    id: &str,
+    launch: &Launch,
+    system: &crate::config::SystemConfig,
+) -> Option<&'a str> {
+    let version = settings.core_choices.get(id)?.as_str();
+    // Only the automatic MSX1 tape/VHD route changes core families. A nightly
+    // belonging to the primary family still applies to that family's media.
+    if version.starts_with("_Unstable/")
+        && matches!(effective(settings, id, launch), None | Some("primary"))
+        && effective_for_media(settings, id, launch, system) == Some("unified-msx")
+        && Path::new(version)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| crate::core_choices::nightly_matches(s, &system.rbf))
+        && crate::core_choices::is_unstable_reference(system, version)
+    {
+        return None;
+    }
+    Some(version)
 }
 
 /// Enumerate only on opening the chooser. Clearing a broken selection must
@@ -124,19 +168,16 @@ pub fn effective_version<'a>(
 pub fn version_choices(
     settings: &Settings,
     system_id: &str,
-    launch_key: &str,
+    launch: &Launch,
     system: &crate::config::SystemConfig,
     root: &Path,
 ) -> (Vec<crate::launch_cores::Choice>, Option<String>) {
     use crate::launch_cores::Choice;
-    let saved = saved_version(settings, system_id, launch_key);
-    let version = saved.or_else(|| settings.core_choices.get(system_id).map(String::as_str));
-    let family = settings
-        .game_launch_cores
-        .get(system_id)
-        .and_then(|m| m.get(launch_key))
-        .or_else(|| settings.launch_cores.get(system_id))
-        .map(String::as_str);
+    let launch_key = key(launch);
+    let saved = saved_version(settings, system_id, &launch_key);
+    let version =
+        saved.or_else(|| inherited_version_for_media(settings, system_id, launch, system));
+    let family = effective_for_media(settings, system_id, launch, system);
     let ra_first = settings.core_preference.unwrap_or_default()
         == crate::settings::CorePreference::RetroAchievementsFirst;
     let mut choices = vec![Choice {

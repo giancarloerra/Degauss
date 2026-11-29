@@ -1,6 +1,7 @@
 //! Optional, frontend-owned web access. No worker survives the frontend.
 pub mod api;
 mod auth;
+pub(crate) use auth::random_token;
 pub mod library;
 mod server;
 pub mod upload;

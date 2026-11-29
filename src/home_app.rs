@@ -37,7 +37,7 @@ const CANCEL_HOME: &str = "Cancel Changes";
 
 impl App {
     fn kiosk_category_allowed(&self, name: &str) -> bool {
-        !matches!(name, SCRIPTS_CATEGORY | CORES_CATEGORY | MISTERZINE_CATEGORY | "Other" | "Utility")
+        !matches!(name, SCRIPTS_CATEGORY | CORES_CATEGORY | MISTERZINE_CATEGORY | guides::HOME_CATEGORY | "Other" | "Utility")
     }
 
     fn kiosk_target_allowed(&self, target: &crate::home::Target) -> bool {
@@ -115,13 +115,13 @@ impl App {
 
     fn home_label(&self, key: &str) -> String {
         if let Some(category) = key.strip_prefix("category:") {
-            return category.to_string();
+            return guides::category_label(category).to_string();
         }
         key.strip_prefix("entry:")
             .and_then(|id| self.home_store().entries.get(id))
             .map(|entry| match entry.target {
                 crate::home::Target::Folder { .. } => format!("[ {} ]", entry.name),
-                _ => entry.name.clone(),
+                _ => entry.display_name().to_owned(),
             })
             .unwrap_or_else(|| "Unavailable Home entry".into())
     }
@@ -489,6 +489,7 @@ impl App {
                             plan: Box::new(plan),
                             name: entry.name,
                             history: None,
+                            played: None,
                             active_game: None,
                         })
                     }
@@ -667,7 +668,7 @@ impl App {
                 Browsing::Categories => {
                     let category = self.selected_category_name()?;
                     (
-                        category.into(),
+                        guides::category_label(category).into(),
                         Target::Category {
                             category: category.into(),
                         },
@@ -787,6 +788,7 @@ impl App {
             if !self.settings.show_explore.unwrap_or(false) {
                 store.hidden.insert(crate::home::category_key(crate::explore::NAME));
             }
+            if !self.settings.ai_enabled.unwrap_or(false) {store.hidden.insert(crate::home::category_key(crate::ai_guides::HOME_CATEGORY));}
             self.home.edit = Some(store);
         }
     }
@@ -838,6 +840,7 @@ impl App {
             "Unstable",
             LAST_PLAYED_CATEGORY,
             crate::explore::NAME,
+            crate::ai_guides::HOME_CATEGORY,
             FAVORITES_ID,
             CORES_CATEGORY,
             MISTERZINE_CATEGORY,
@@ -984,12 +987,19 @@ impl App {
             };
             let enabled = !store.hidden.contains(&crate::home::category_key(crate::explore::NAME));
             let previous = self.settings.show_explore;
+            let ai_previous=self.settings.ai_enabled;
+            let ai_enabled=!store.hidden.contains(&crate::home::category_key(crate::ai_guides::HOME_CATEGORY));
+            if ai_enabled!=ai_previous.unwrap_or(false){
+                if let Err(error)=self.ai_setup_idle(){self.message=Some(error);self.dirty=true;return;}
+                self.settings.ai_enabled=Some(ai_enabled);
+            }
             self.settings.show_explore = Some(enabled);
             if !self.save_home_store(store) {
                 self.settings.show_explore = previous;
+                self.settings.ai_enabled=ai_previous;
                 return;
             }
-            visibility_changed = previous.unwrap_or(false) != enabled;
+            visibility_changed = previous.unwrap_or(false) != enabled || ai_previous.unwrap_or(false)!=ai_enabled;
         }
         self.home.edit = None;
         self.home.image = None;

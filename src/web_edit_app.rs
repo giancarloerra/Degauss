@@ -10,6 +10,7 @@ impl App {
                 system: crate::explore::STATE_ID.into(),
                 place: "explore".into(),
             },
+            Some("ai-guides") => ai_view_place(),
             Some("history") => ViewPlace::Games {
                 system: LAST_PLAYED_SYSTEM.into(),
                 place: LAST_PLAYED_PLACE.into(),
@@ -31,13 +32,11 @@ impl App {
                 }
             }
             Some(id) => {
-                let target = self
-                    .web
-                    .targets
-                    .get(id)
+                let target = self.web_visible_target(id)
                     .ok_or_else(|| web_error("Refresh the target folder first."))?;
                 match &target.target {
                     crate::home::Target::Category { category } => match category.as_str() {
+                        guides::HOME_CATEGORY => ai_view_place(),
                         crate::explore::NAME => ViewPlace::Games {
                             system: crate::explore::STATE_ID.into(),
                             place: "explore".into(),
@@ -74,10 +73,7 @@ impl App {
         Ok(Some(place))
     }
     fn web_folder_target(&self, id: &str) -> std::result::Result<(String, String), WebError> {
-        match &self
-            .web
-            .targets
-            .get(id)
+        match &self.web_visible_target(id)
             .ok_or_else(|| web_error("Refresh the folder page first."))?
             .target
         {
@@ -185,9 +181,9 @@ impl App {
             .into_iter()
             .map(|choice| json!({"id":choice.id,"label":choice.label,"available":choice.available}))
             .collect();
-        let (versions, notice): (Vec<_>, _) = if let Some(key) = key {
+        let (versions, notice): (Vec<_>, _) = if let Some(launch) = game_launch {
             let (versions, notice) =
-                crate::game_launch_cores::version_choices(&self.settings, system, &key, &config, root);
+                crate::game_launch_cores::version_choices(&self.settings, system, launch, &config, root);
             (versions.into_iter().filter(|c| !c.id.is_empty())
                 .map(|c| json!({"id": c.id, "label": c.label, "available": c.available}))
                 .collect(), notice)
@@ -305,10 +301,7 @@ impl App {
                 hidden,
             } => {
                 self.web_check_revision(&revision)?;
-                let target = self
-                    .web
-                    .targets
-                    .get(&target)
+                let target = self.web_visible_target(&target)
                     .ok_or_else(|| web_error("Refresh the item's page first."))?;
                 let mut settings = self.settings.clone();
                 let (values, key) = match &target.target {

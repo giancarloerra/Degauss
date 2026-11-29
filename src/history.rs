@@ -5,6 +5,7 @@
 //! current cache for the name, artwork and metadata again when the collection
 //! is opened.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,82 @@ pub fn record(path: &Path, entry: Entry) -> Result<SaveOutcome> {
     history.save(path)
 }
 
+/// One logical launch identity per game. This is independent of the bounded
+/// Last Played list and stores neither timestamps nor a log of sessions.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Played {
+    games: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Played {
+    pub fn contains(&self, system: &str, launch: &Launch) -> bool {
+        self.games
+            .get(system)
+            .is_some_and(|games| games.contains(&crate::game_launch_cores::key(launch)))
+    }
+
+    fn mark(&mut self, entry: &Entry) -> bool {
+        self.games
+            .entry(entry.system.clone())
+            .or_default()
+            .insert(crate::game_launch_cores::key(&entry.launch))
+    }
+
+    pub fn seed(recent: &Path, history: &History) -> Result<SaveOutcome> {
+        let path = recent.with_file_name("played-games.toml");
+        if history.entries.is_empty()
+            || path
+                .try_exists()
+                .map_err(|e| DegaussError::io("checking played games", &path, e))?
+        {
+            return Ok(SaveOutcome::Durable);
+        }
+        let mut played = Self::default();
+        for entry in &history.entries {
+            played.mark(entry);
+        }
+        played.save(&path)
+    }
+
+    /// Seed an installation without played marks from its current Last Played
+    /// file. Never treat an unreadable existing ledger as an empty one.
+    pub fn load(recent: &Path) -> Result<Self> {
+        let path = recent.with_file_name("played-games.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text)
+                .map_err(|e| DegaussError::malformed("played games", &path, e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut played = Self::default();
+                for entry in History::load(recent)?.entries {
+                    played.mark(&entry);
+                }
+                Ok(played)
+            }
+            Err(e) => Err(DegaussError::io("reading played games", &path, e)),
+        }
+    }
+
+    pub fn record(recent: &Path, entry: &Entry) -> Result<SaveOutcome> {
+        let path = recent.with_file_name("played-games.toml");
+        let mut played = Self::load(recent)?;
+        if !played.mark(entry)
+            && path
+                .try_exists()
+                .map_err(|e| DegaussError::io("checking played games", &path, e))?
+        {
+            return Ok(SaveOutcome::Durable);
+        }
+        played.save(&path)
+    }
+
+    fn save(&self, path: &Path) -> Result<SaveOutcome> {
+        let text = toml::to_string(self)
+            .map_err(|e| DegaussError::malformed("played games", path, e.to_string()))?;
+        crate::settings::install_beside_settings(&LABELS, path, &text)
+    }
+}
+
 /// Stable within the persisted identity contract and suitable for locating a
 /// row again after a search or a return from a game. It is not shown.
 pub fn entry_key(entry: &Entry) -> String {
@@ -135,6 +212,33 @@ mod tests {
             launch: Launch::File(PathBuf::from(format!("/games/{system}/{game}"))),
             name: game.to_string(),
         }
+    }
+
+    #[test]
+    fn played_seeds_from_recent_keeps_all_games_and_does_not_touch_recent() {
+        let root = directory("played");
+        let path = root.join("last-played.toml");
+        let old = entry("NES", "One.nes");
+        record(&path, old.clone()).unwrap();
+        let recent = std::fs::read(&path).unwrap();
+        Played::seed(&path, &History::load(&path).unwrap()).unwrap();
+        assert!(path.with_file_name("played-games.toml").is_file());
+        assert!(Played::load(&path)
+            .unwrap()
+            .contains(&old.system, &old.launch));
+        for i in 0..16 {
+            Played::record(&path, &entry("NES", &format!("Game{i}.nes"))).unwrap();
+        }
+        Played::record(&path, &old).unwrap();
+        let held = Played::load(&path).unwrap();
+        assert_eq!(held.games["NES"].len(), 17);
+        assert!(!held.contains("SNES", &old.launch));
+        assert_eq!(std::fs::read(&path).unwrap(), recent);
+        let ledger = path.with_file_name("played-games.toml");
+        std::fs::write(&ledger, "broken = [").unwrap();
+        assert!(Played::record(&path, &old).is_err());
+        assert_eq!(std::fs::read(&ledger).unwrap(), b"broken = [");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -26,10 +26,7 @@ impl App {
                     .ok_or_else(|| web_error("The logos folder is unavailable."))?,
             )
         } else {
-            let selected = self
-                .web
-                .targets
-                .get(target)
+            let selected = self.web_visible_target(target)
                 .ok_or_else(|| web_error("Refresh the selected page first."))?;
             match &selected.target {
                 crate::home::Target::Game { .. } => {
@@ -185,7 +182,7 @@ impl App {
                     .find(|found| found.def.id == system)
                     .ok_or_else(|| web_error("The game's system is unavailable."))?;
                 let config = found.to_config();
-                let family = crate::game_launch_cores::effective(&self.settings, &system, &launch);
+                let family = crate::game_launch_cores::effective_for_media(&self.settings, &system, &launch,&config);
                 let version = crate::game_launch_cores::effective_version(&self.settings,&system,&launch,&config);
                 let ra = self.settings.core_preference.unwrap_or_default()
                     == crate::settings::CorePreference::RetroAchievementsFirst;
@@ -239,7 +236,7 @@ impl App {
                     ));
                 }
                 if let Some(mgl) = mgl {
-                    crate::favorites::add_game(&folder, stem, &mgl).map_err(web_error)?;
+                    crate::launch::save_library_favorite(root, &config, &folder, stem, &mgl).map_err(web_error)?;
                 } else if let Some(core) = core {
                     if needs_native_arcade_core_link(Some(found), &core) {
                         crate::favorites::ensure_arcade_cores_link(root).map_err(web_error)?;
@@ -252,10 +249,7 @@ impl App {
             }
             WebCommand::FavoriteRemove { game } => {
                 self.web_storage_idle()?;
-                let target = self
-                    .web
-                    .targets
-                    .get(&game)
+                let target = self.web_visible_target(&game)
                     .ok_or_else(|| web_error("Refresh the game list first."))?;
                 let crate::home::Target::Game { system, launch } = &target.target else {
                     return Err(web_error("Choose a favourite game."));
@@ -351,10 +345,7 @@ impl App {
                     entry.image = source;
                     self.web_save(settings)?;
                 } else {
-                    let selected = &self
-                        .web
-                        .targets
-                        .get(&target)
+                    let selected = &self.web_visible_target(&target)
                         .ok_or_else(|| web_error("Refresh the target page first."))?
                         .target;
                     let target = match selected {

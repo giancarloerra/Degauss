@@ -44,11 +44,13 @@ use crate::game_filter::{
     Choice as GameFilterChoice, Field as GameFilterField, Filters as GameFilters,
 };
 use crate::input::{
-    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputReader, KeyEdge,
+    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputEdge, KeyEdge,
     RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
 };
 use crate::list_state::ListState;
 include!("explore_app.rs");
+include!("ai_app.rs");
+include!("catalogue_app.rs");
 include!("home_app.rs");
 include!("custom_view_app.rs");
 include!("folder_options_app.rs");
@@ -315,6 +317,8 @@ enum OptionOperation {
     None,
     WebAccess(OptionId),
     OpenControllers,
+    OpenAiSettings,
+    CheckCatalogue,
     Adjust(isize),
     OpenThemeEditor,
     OpenCustomViews,
@@ -344,6 +348,14 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         OptionId::Controllers => match input {
             OptionInput::Activate => OptionOperation::OpenControllers,
             OptionInput::Previous | OptionInput::Next => OptionOperation::None,
+        },
+        OptionId::AiGuides => match input {
+            OptionInput::Activate => OptionOperation::OpenAiSettings,
+            _ => OptionOperation::None,
+        },
+        OptionId::CatalogueUpdate => match input {
+            OptionInput::Activate => OptionOperation::CheckCatalogue,
+            _ => OptionOperation::None,
         },
         OptionId::CustomViews => match input {
             OptionInput::Activate => OptionOperation::OpenCustomViews,
@@ -432,6 +444,7 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         | OptionId::ShiftY
         | OptionId::Screensaver
         | OptionId::AttractMode
+        | OptionId::AttractCoverOnly
         | OptionId::AttractModeMenu
         | OptionId::ScreensaverSpeed => OptionOperation::Adjust(input.delta()),
     }
@@ -3084,6 +3097,10 @@ enum FindMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NamePurpose {
+    AiKey,
+    AiPromptName,
+    AiPromptText,
+    AiQuickQuestion,
     WebPassword,
     WebPort,
     UnlockKiosk,
@@ -4140,6 +4157,8 @@ impl CoreUpdateGames {
 }
 
 pub struct App {
+    catalogue_update: CatalogueBrowser,
+    ai: AiBrowser,
     web: WebAccess,
     controllers: ControllerBrowser,
     kiosk_locked: bool,
@@ -4623,6 +4642,7 @@ pub struct App {
 /// Everything read from disk before the interface exists: what the user
 /// configured, what they have changed since, and what is on the card.
 pub struct Loaded {
+    pub catalogue_location: Option<crate::catalogue_update::Location>,
     pub config: Config,
     pub settings: Settings,
     pub settings_path: PathBuf,
@@ -4684,7 +4704,15 @@ impl App {
             Ok(history) => (history, None),
             Err(error) => (crate::history::History::default(), Some(error.to_string())),
         };
+        match crate::history::Played::seed(&history_path, &last_played) {
+            Ok(crate::settings::SaveOutcome::Durable) => {}
+            Ok(crate::settings::SaveOutcome::InstalledWithWarning(error)) => {
+                crate::note(&format!("played games seeded with warning: {error}"))
+            }
+            Err(error) => crate::note(&format!("played games not seeded: {error}")),
+        }
         let Loaded {
+            catalogue_location,
             config,
             mut settings,
             settings_path,
@@ -4901,6 +4929,11 @@ impl App {
             web: WebAccess::default(),
             kiosk_locked,
             explore: ExploreBrowser::default(),
+            ai: AiBrowser::default(),
+            catalogue_update: CatalogueBrowser {
+                location: catalogue_location,
+                ..Default::default()
+            },
             speed: settings
                 .speed_step
                 .unwrap_or(SPEED_START)
@@ -5688,7 +5721,11 @@ impl App {
         {
             "B Searches the Pack"
         } else if self.screen == Screen::NameKeyboard && self.name_keyboard_controls() {
-            "Select Save or Cancel"
+            if self.name_keyboard_purpose == NamePurpose::AiQuickQuestion {
+                "Select Send or Cancel"
+            } else {
+                "Select Save or Cancel"
+            }
         } else if self.screen == Screen::NameKeyboard {
             "B Uses This Name"
         } else if self.screen == Screen::Find && self.find_mode == FindMode::Search {
@@ -6791,7 +6828,7 @@ impl App {
                     self.saver_offset = 0.0;
                 }
                 self.take_from_queue();
-                if kind == SaverLoadKind::Initial {
+                if kind == SaverLoadKind::Initial && self.screen != Screen::Screensaver {
                     self.saver_return = self.screen;
                     self.screen = Screen::Screensaver;
                     self.apply_geometry();
@@ -6941,6 +6978,7 @@ impl App {
                 Some(cache) => {
                     for folder in cache.folders.values() {
                         let mut rows = folder.rows.clone();
+                        config.remove_cached_blank_rampac(&mut rows);
                         if let Some(provider) = provider.as_ref() {
                             provider.apply_prepared(&mut rows);
                         }
@@ -7695,6 +7733,10 @@ impl App {
             self.screen = Screen::Browse;
             self.apply_geometry();
         }
+        self.system_cache = self
+            .system_cache
+            .take()
+            .map(|cache| cache.without_blank_rampac(&config));
         self.opened_config = Some(config.clone());
         self.last_played_open = false;
         self.last_played_rows.clear();
@@ -7835,6 +7877,9 @@ impl App {
     fn listing(&mut self, place: &Place) -> Result<Vec<browse::Row>> {
         let mut rows = if let Some(folder) = self.system_cache.as_ref().and_then(|c| c.get(place)) {
             let mut rows = folder.rows.clone();
+            if let Some(config) = &self.opened_config {
+                config.remove_cached_blank_rampac(&mut rows);
+            }
             if !self.show_empty {
                 rows.retain(|row| row.below != Some(0));
             }
@@ -8067,6 +8112,9 @@ impl App {
         for warning in &warnings {
             crate::note(warning);
         }
+        if warnings.is_empty() {
+            self.catalogue_update.record_rebuild(id);
+        }
         self.index = Some(next_index);
         self.apply_index();
         let error = (!warnings.is_empty()).then(|| warnings.join("\n"));
@@ -8105,6 +8153,9 @@ impl App {
     /// a scraper may or may not have filled in.
     /// Identify the exact browse place under any menu currently covering it.
     fn current_view_place(&self) -> Option<ViewPlace> {
+        if self.ai.previous_explore.is_some() {
+            return Some(ai_view_place());
+        }
         if self.browsing == Browsing::Categories {
             if let Some(id) = &self.home.folder {
                 return Some(ViewPlace::Games {
@@ -8555,10 +8606,14 @@ impl App {
     }
 
     fn invalidate_artwork_provider_group(&mut self, group: &str) {
-        if let Some(catalogue) = &mut self.explore.catalogue {
-            catalogue
-                .signatures
-                .retain(|id, _| crate::artwork_pack::source_group(id) != Some(group));
+        for system in &self.all_systems {
+            if crate::artwork_pack::source_group(&system.def.id) == Some(group) {
+                *self
+                    .explore
+                    .source_revisions
+                    .entry(system.def.id.clone())
+                    .or_default() += 1;
+            }
         }
         self.invalidate_decoded_pack_group(group);
         if self.artwork_provider.as_ref().is_some_and(|provider| {
@@ -9647,11 +9702,13 @@ impl App {
         if self.explore.active {
             let selected = self.explore_selected().map(crate::explore::Entry::key);
             if let Some(catalogue) = &mut self.explore.catalogue {
-                catalogue.present_names(
+                std::sync::Arc::make_mut(&mut catalogue.data).present_names_in_order(
                     self.game_name_display,
                     self.settings.use_mra_filenames.unwrap_or(false),
+                    self.ai.previous_explore.is_none(),
                 );
             }
+            self.refresh_explore_favourites();
             self.filter_explore(false);
             if let Some(at) = self.explore.matches.iter().position(|at| {
                 self.explore
@@ -9866,6 +9923,20 @@ impl App {
 
     /// Where browsing currently is, for the title bar.
     fn here_label(&self) -> String {
+        if self.ai.previous_explore.is_some() {
+            return self
+                .ai
+                .guide
+                .as_ref()
+                .map(|g| {
+                    if g.unmatched.is_empty() {
+                        g.heading.clone()
+                    } else {
+                        format!("{} unmatched · {}", g.unmatched.len(), g.heading)
+                    }
+                })
+                .unwrap_or_else(|| guides::NAME.into());
+        }
         if self.explore.active {
             return self
                 .explore_collection_edit()
@@ -10317,7 +10388,12 @@ impl App {
             )
         });
         let selected_family = core_system.as_deref().and_then(|id| {
-            crate::game_launch_cores::effective(&self.settings, id, &override_launch)
+            crate::game_launch_cores::effective_for_media(
+                &self.settings,
+                id,
+                &override_launch,
+                &config,
+            )
         });
         let ra_first = self.settings.core_preference.unwrap_or_default()
             == crate::settings::CorePreference::RetroAchievementsFirst;
@@ -10379,26 +10455,28 @@ impl App {
                 )
             }
         };
-        let history = if (self.settings.last_played.unwrap_or(0) > 0
-            || self.settings.start_last_game_on_boot.unwrap_or(false))
-            && self.last_played_problem.is_none()
-        {
-            history_system.map(|system| HistoryUpdate {
-                path: crate::history::path_beside(&self.settings_path),
-                entry: crate::history::Entry {
-                    system,
-                    launch: history_launch,
-                    name: name.clone(),
-                },
+        let played = history_system.map(|system| HistoryUpdate {
+            path: crate::history::path_beside(&self.settings_path),
+            entry: crate::history::Entry {
+                system,
+                launch: history_launch,
+                name: name.clone(),
+            },
+        });
+        let history = played
+            .as_ref()
+            .filter(|_| {
+                (self.settings.last_played.unwrap_or(0) > 0
+                    || self.settings.start_last_game_on_boot.unwrap_or(false))
+                    && self.last_played_problem.is_none()
             })
-        } else {
-            None
-        };
+            .cloned();
         match plan {
             Ok(plan) => Some(Outcome::Launch {
                 plan: Box::new(plan),
                 name,
                 history,
+                played,
                 active_game: match override_launch {
                     browse::Launch::File(path)
                         if path.is_absolute() && crate::zip::split_member_path(&path).is_none() =>
@@ -10426,6 +10504,7 @@ impl App {
                 plan: Box::new(plan),
                 name: row.name.clone(),
                 history: None,
+                played: None,
                 active_game: None,
             }),
             Err(error) => {
@@ -11575,6 +11654,7 @@ impl App {
                     index,
                     cache,
                     mut warnings,
+                    rebuilt,
                     folders,
                     games,
                     elapsed,
@@ -11603,9 +11683,14 @@ impl App {
                         }
                     }
                     if let Some(system) = system {
-                        if let Some(catalogue) = &mut self.explore.catalogue {
-                            catalogue.signatures.remove(&system.def.id);
+                        if rebuilt && warnings.is_empty() {
+                            self.catalogue_update.record_rebuild(&system.def.id);
                         }
+                        *self
+                            .explore
+                            .source_revisions
+                            .entry(system.def.id.clone())
+                            .or_default() += 1;
                         crate::note(&format!(
                             "index {}: {:.3}s, {} games",
                             system.def.id,
@@ -12449,6 +12534,7 @@ impl App {
                 plan: Box::new(plan),
                 name,
                 history: None,
+                played: None,
                 active_game: None,
             }),
             Err(error) => {
@@ -12638,6 +12724,9 @@ impl App {
                 }
                 if self.settings.show_explore.unwrap_or(false) {
                     categories.push((crate::explore::NAME.to_string(), 0));
+                }
+                if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
+                    categories.push((crate::ai_guides::HOME_CATEGORY.to_string(), 0));
                 }
                 continue;
             }
@@ -12870,6 +12959,12 @@ impl App {
 
     fn open_category_named(&mut self, name: String) {
         if self.kiosk_locked && !self.kiosk_category_allowed(&name) {
+            return;
+        }
+        if name == crate::ai_guides::HOME_CATEGORY {
+            if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
+                self.ai_open(AiPage::Prompts);
+            }
             return;
         }
         if name == crate::explore::NAME {
@@ -13561,6 +13656,8 @@ impl App {
             OptionOperation::WebAccess(option) => self.open_web_option(option),
             OptionOperation::None => (),
             OptionOperation::OpenControllers => self.open_controllers(),
+            OptionOperation::OpenAiSettings => self.ai_open(AiPage::Setup),
+            OptionOperation::CheckCatalogue => self.catalogue_open(),
             OptionOperation::Adjust(delta) => self.adjust_option_value(option, delta),
             OptionOperation::OpenThemeEditor => self.open_theme_editor(),
             OptionOperation::OpenCustomViews => {
@@ -14055,6 +14152,10 @@ impl App {
             OptionId::AttractMode => {
                 self.settings.attract_mode = Some(!self.attract_mode());
             }
+            OptionId::AttractCoverOnly => {
+                self.settings.attract_cover_only =
+                    Some(!self.settings.attract_cover_only.unwrap_or(false));
+            }
             OptionId::AttractModeMenu => {
                 self.settings.attract_mode_menu =
                     Some(!self.settings.attract_mode_menu.unwrap_or(false));
@@ -14305,6 +14406,8 @@ impl App {
                 self.apply_geometry();
             }
             OptionId::Controllers
+            | OptionId::AiGuides
+            | OptionId::CatalogueUpdate
             | OptionId::CustomViews
             | OptionId::ResetCustomViews
             | OptionId::RebuildCache
@@ -14370,8 +14473,10 @@ impl App {
             OptionId::StartFolder => self
                 .settings
                 .start_folder
-                .clone()
-                .unwrap_or_else(|| "Home".to_string()),
+                .as_deref()
+                .map(guides::category_label)
+                .unwrap_or("Home")
+                .to_string(),
             OptionId::ResetCustomViews => match self.settings.custom_views.len() {
                 0 => "None".to_string(),
                 count => format!("{count} set"),
@@ -14448,6 +14553,8 @@ impl App {
             OptionId::ShowUnstable => on_off(self.show_unstable),
             OptionId::ShowScripts => on_off(self.settings.show_scripts.unwrap_or(true)),
             OptionId::ShowExplore => on_off(self.settings.show_explore.unwrap_or(false)),
+            OptionId::AiGuides => on_off(self.settings.ai_enabled.unwrap_or(false)),
+            OptionId::CatalogueUpdate => ">".into(),
             OptionId::CorePreference => self
                 .settings
                 .core_preference
@@ -14511,6 +14618,7 @@ impl App {
                 seconds => format!("{} minutes", seconds / 60),
             },
             OptionId::AttractMode => on_off(self.attract_mode()),
+            OptionId::AttractCoverOnly => on_off(self.settings.attract_cover_only.unwrap_or(false)),
             OptionId::AttractModeMenu => on_off(self.settings.attract_mode_menu.unwrap_or(false)),
             OptionId::ScreensaverSpeed => match self.screensaver_speed() {
                 2 => "2x".to_string(),
@@ -15547,7 +15655,7 @@ impl App {
         Some(crate::game_launch_cores::version_choices(
             &self.settings,
             &target.system_id,
-            &target.key,
+            &target.launch,
             &system.to_config(),
             Path::new(&self.config.menu_root),
         ))
@@ -15898,6 +16006,9 @@ impl App {
     }
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
+        if purpose == NamePurpose::AiKey {
+            self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
+        }
         self.name_keyboard_purpose = purpose;
         self.name_keyboard_page = if self.name_keyboard_purpose == NamePurpose::UnlockKiosk {
             NamePage::Pin
@@ -15931,14 +16042,20 @@ impl App {
         let Some(key) = keys.get(self.name_keyboard_list.selected()).copied() else {
             return;
         };
+        let limit = match self.name_keyboard_purpose {
+            NamePurpose::AiKey => guides::KEY_LIMIT,
+            NamePurpose::AiPromptName => guides::PROMPT_NAME_LIMIT,
+            NamePurpose::AiPromptText | NamePurpose::AiQuickQuestion => guides::PROMPT_TEXT_LIMIT,
+            _ => 255,
+        };
         match key {
             NameKey::Character(character) => {
-                if self.name_keyboard_draft.chars().count() < 255 {
+                if self.name_keyboard_draft.chars().count() < limit {
                     self.name_keyboard_draft.push(character);
                 }
             }
             NameKey::Space => {
-                if self.name_keyboard_draft.chars().count() < 255 {
+                if self.name_keyboard_draft.chars().count() < limit {
                     self.name_keyboard_draft.push(' ');
                 }
             }
@@ -15956,6 +16073,10 @@ impl App {
     fn finish_name_keyboard(&mut self) {
         let draft = self.name_keyboard_draft.clone();
         match self.name_keyboard_purpose.clone() {
+            NamePurpose::AiKey
+            | NamePurpose::AiPromptName
+            | NamePurpose::AiPromptText
+            | NamePurpose::AiQuickQuestion => self.ai_finish_input(draft),
             NamePurpose::WebPassword => self.finish_web_password(&draft),
             NamePurpose::WebPort => self.finish_web_port(&draft),
             NamePurpose::UnlockKiosk => {
@@ -16068,6 +16189,9 @@ impl App {
     }
 
     fn handle_name_keyboard(&mut self, action: Action) {
+        if self.ai_keyboard_action(action) {
+            return;
+        }
         if matches!(
             self.name_keyboard_purpose,
             NamePurpose::WebPassword | NamePurpose::WebPort
@@ -16715,7 +16839,12 @@ impl App {
                     })
             });
         let selected_family = origin_launch.as_ref().and_then(|launch| {
-            crate::game_launch_cores::effective(&self.settings, &origin_id, launch)
+            crate::game_launch_cores::effective_for_media(
+                &self.settings,
+                &origin_id,
+                launch,
+                &config,
+            )
         });
         let selected_core = origin_launch.as_ref().map_or_else(
             || {
@@ -16816,7 +16945,13 @@ impl App {
                 let Some(stem) = self.favorite_stem(target, &fav_name, ".mgl", renamed) else {
                     return;
                 };
-                crate::favorites::add_game(target, &stem, &mgl)
+                crate::launch::save_library_favorite(
+                    Path::new(&self.config.menu_root),
+                    &config,
+                    target,
+                    &stem,
+                    &mgl,
+                )
             }
             // A core file is linked to, not described. The link keeps the
             // real filename, not the shown name: the stock script resolves
@@ -18148,9 +18283,11 @@ impl App {
                             warnings.extend(match_warnings);
                             self.settings = *settings;
                             let provider = *provider;
-                            if let Some(catalogue) = &mut self.explore.catalogue {
-                                catalogue.signatures.remove(&provider.system_id);
-                            }
+                            *self
+                                .explore
+                                .source_revisions
+                                .entry(provider.system_id.clone())
+                                .or_default() += 1;
                             if self.open_system.as_deref() == Some(&provider.system_id) {
                                 self.artwork_provider = Some(provider.clone());
                             }
@@ -18610,6 +18747,13 @@ impl App {
             .extend(install_warnings);
 
         let staged_ids: HashSet<String> = caches.iter().map(|staged| staged.id.clone()).collect();
+        if self.source_recovery_warnings.is_empty()
+            && self.source_recovery_storage_warnings.is_empty()
+        {
+            for staged in &staged_ids {
+                self.catalogue_update.record_rebuild(staged);
+            }
+        }
         let group = self
             .source_system_id
             .as_deref()
@@ -21210,7 +21354,26 @@ impl App {
             return None;
         }
 
+        if self.catalogue_input(action) {
+            return None;
+        }
+        if let Some(outcome) = self.ai_input(action) {
+            return outcome;
+        }
         if self.screen == Screen::Information {
+            if action == Action::Accept {
+                if let Some(q) = self.ai_related_question() {
+                    match self.ai_start(q, false) {
+                        Ok(()) => {
+                            if let Some(reader) = self.information.take() {
+                                reader.job.cancel();
+                            }
+                        }
+                        Err(e) => self.ai_fail(e),
+                    }
+                    return None;
+                }
+            }
             self.handle_information(action);
             return None;
         }
@@ -21662,8 +21825,7 @@ impl App {
                         self.screen = Screen::Help;
                         self.apply_geometry();
                     } else if choice == "About" {
-                        self.screen = Screen::About;
-                        self.apply_geometry();
+                        self.open_about();
                     } else {
                         // Leaving is irreversible from the user's point of
                         // view, so it asks.
@@ -21761,6 +21923,16 @@ impl App {
     /// The picture, the words under it, whether the heart should stand in
     /// for both, and whether the picture is game artwork rather than a logo.
     fn current_art(&self) -> (Option<PathBuf>, String, bool, bool) {
+        if self.screen == Screen::Information && self.ai.page == Some(AiPage::Story) {
+            if let Some(game) = self.ai.story_game() {
+                return (
+                    game.row.cover.clone(),
+                    game.row.name.clone(),
+                    false,
+                    game.row.cover.is_some(),
+                );
+            }
+        }
         match (self.screen, self.browsing) {
             (Screen::ArtworkPackMatch, _) => self
                 .menu_list
@@ -22430,7 +22602,13 @@ impl App {
                 for key in
                     name_keyboard::keys(self.name_keyboard_page, self.name_keyboard_controls())
                 {
-                    rows.push(plain_row(&key.label(), ""));
+                    if key == NameKey::Save
+                        && self.name_keyboard_purpose == NamePurpose::AiQuickQuestion
+                    {
+                        rows.push(plain_row("Send", ""));
+                    } else {
+                        rows.push(plain_row(&key.label(), ""));
+                    }
                 }
             }
             Screen::ScraperKeyboard => {
@@ -22443,6 +22621,9 @@ impl App {
                 let cell = self.saver_cell();
                 let count = self.saver_pool.len();
                 self.ui.set_saver_launchable(false);
+                self.ui.set_saver_cover_only(
+                    self.active_attract_mode() && self.settings.attract_cover_only.unwrap_or(false),
+                );
                 if count > 0 {
                     let travelled = (self.saver_offset / cell).floor();
                     let first = travelled as usize % count;
@@ -22757,7 +22938,9 @@ impl App {
             }
             Screen::Context => {
                 for index in range {
-                    let value = if self.controllers.menu.is_some() {
+                    let value = if self.ai.page.is_some() || self.catalogue_update.open {
+                        String::new()
+                    } else if self.controllers.menu.is_some() {
                         self.controller_rows()
                             .get(index)
                             .map(|(_, value)| value.clone())
@@ -22839,7 +23022,8 @@ impl App {
                     }
                 }
             }
-            Screen::About | Screen::Splash => {
+            Screen::Splash => self.ui.set_about_ip(SharedString::default()),
+            Screen::About => {
                 // The wordmark is drawn by the interface layer; there are no
                 // rows to build.
             }
@@ -23237,6 +23421,10 @@ impl App {
             Screen::NameKeyboard => (
                 match self.name_keyboard_purpose {
                     NamePurpose::WebPassword => "Set Web Password".to_string(),
+                    NamePurpose::AiKey => format!("{} API key", self.ai_provider().label()),
+                    NamePurpose::AiPromptName => "Prompt name".into(),
+                    NamePurpose::AiPromptText => "Prompt text".into(),
+                    NamePurpose::AiQuickQuestion => guides::QUICK.into(),
                     NamePurpose::WebPort => "Set Web Port".to_string(),
                     NamePurpose::SaveView => "Save Custom View".to_string(),
                     NamePurpose::RenameView(_) => "Rename Custom View".to_string(),
@@ -23567,6 +23755,20 @@ impl App {
             }
         }
         self.ui.set_heading(SharedString::from(heading));
+        if self.catalogue_update.open && self.screen == Screen::Context {
+            self.ui.set_heading("System Catalogue".into());
+            self.ui.set_plain_scope("System Catalogue".into());
+            self.ui
+                .set_plain_help(self.control_hint(&self.catalogue_update.status).into());
+            status = self.catalogue_update.status.clone();
+        }
+        if self.ai.page.is_some() && matches!(self.screen, Screen::Context | Screen::Information) {
+            let (heading, help) = self.ai_chrome();
+            self.ui.set_heading(heading.into());
+            self.ui.set_plain_scope(crate::ai_guides::NAME.into());
+            self.ui.set_plain_help(self.control_hint(&help).into());
+            status = help;
+        }
         if self.controllers.menu.is_some() {
             let (heading, help, controls) = self.controller_heading_help();
             self.ui.set_heading(heading.into());
@@ -23588,6 +23790,11 @@ impl App {
         };
         self.ui.set_status(SharedString::from(displayed_status));
         let controls_are_mapped = matches!(self.screen.ui_index(), 1 | 4);
+        let information_explore_similar = self.screen == Screen::Information
+            && self.ai.page != Some(AiPage::Story)
+            && self.ai_related_question().is_some();
+        self.ui
+            .set_information_explore_similar(information_explore_similar);
         let bottom_controls = match self.screen.ui_index() {
             0 if self.kiosk_locked => "A Select  B Back  Y Menu".into(),
             0 if self.explore.job.is_some() => String::new(),
@@ -23611,6 +23818,10 @@ impl App {
             1 => self.ui.get_plain_help().to_string(),
             4 => self.ui.get_grid_help().to_string(),
             5 => status.clone(),
+            6 if self.ai.page == Some(AiPage::Story) => "A Play   ←→ Next   B Back".to_string(),
+            6 if information_explore_similar => {
+                "A Explore similar   ↑↓ Scroll   B Back".to_string()
+            }
             6 => "↑↓ Scroll   B Back".to_string(),
             _ => String::new(),
         };
@@ -23651,7 +23862,7 @@ impl App {
             self.ui.set_find_query(
                 if matches!(
                     self.name_keyboard_purpose,
-                    NamePurpose::UnlockKiosk | NamePurpose::WebPassword
+                    NamePurpose::UnlockKiosk | NamePurpose::WebPassword | NamePurpose::AiKey
                 ) {
                     "*".repeat(self.name_keyboard_draft.len())
                 } else {
@@ -23764,6 +23975,7 @@ impl App {
                         plan: Box::new(plan),
                         name: "Physical Disc".to_string(),
                         history: None,
+                        played: None,
                         active_game: None,
                     }),
                     Err(error) => {
@@ -23782,7 +23994,7 @@ impl App {
     pub fn run(
         &mut self,
         surface: &mut dyn Surface,
-        input: &mut InputReader,
+        mut poll_input: impl FnMut() -> (Vec<(InputEdge, std::time::SystemTime)>, bool),
         presenter: &mut Presenter,
         mut owner_alive: impl FnMut() -> Result<bool>,
     ) -> Result<Outcome> {
@@ -23792,6 +24004,16 @@ impl App {
         });
         let mut ini_chord = IniChord::default();
         let mut duplicates = DuplicateGuard::new();
+        enum DiscoverResultFrame {
+            AwaitingPaint,
+            Presented(std::time::SystemTime),
+        }
+        let mut discover_frame = None;
+        let showing_discover_results = |app: &Self| {
+            app.screen == Screen::Browse
+                && app.ai.page.is_none()
+                && app.ai.previous_explore.is_some()
+        };
         let mut first_frame_done = false;
         // Dropped for good if the device ever declines, so a framebuffer
         // without the ioctl costs one failed call rather than one per frame.
@@ -23860,6 +24082,7 @@ impl App {
                 return Ok(outcome);
             }
             self.poll_misterzine();
+            self.catalogue_poll();
             if let Some(outcome) = self.poll_web() {
                 if !matches!(outcome, Outcome::Script(_)) {
                     self.save_settings();
@@ -23883,13 +24106,16 @@ impl App {
             repeater.set_hold_context(self.selection_revision);
             repeater.set_hold_shortcuts(self.available_hold_shortcuts());
             let controller_mapping = self.controller_mapping();
-            let edges = input.poll();
+            if discover_frame.is_some() && !showing_discover_results(self) {
+                discover_frame = None;
+            }
+            let (edges, device_lost) = poll_input();
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
                 self.controllers.reset_input = false;
             }
-            if input.take_device_loss() {
+            if device_lost {
                 self.invalidate_controller_report();
                 ini_chord.reset_for_device_loss();
                 repeater.clear_all();
@@ -23907,6 +24133,31 @@ impl App {
                     })
                 {
                     continue;
+                }
+                // A Select can arrive between the previous input read and the
+                // first answer frame. Do not apply it to a game the user had
+                // not seen, or let it suppress a fresh press as a duplicate.
+                if let Some(frame) = &discover_frame {
+                    let stale = match frame {
+                        DiscoverResultFrame::AwaitingPaint => true,
+                        DiscoverResultFrame::Presented(shown) => {
+                            // evdev uses real time; a clock set back must not lock out Select.
+                            at < *shown && std::time::SystemTime::now() >= *shown
+                        }
+                    };
+                    if stale && showing_discover_results(self) {
+                        let mapped = if input_edge.controller {
+                            controller_mapping.map_edge(input_edge.edge)
+                        } else {
+                            input_edge.edge
+                        };
+                        if matches!(
+                            mapped,
+                            KeyEdge::Down(Action::Accept) | KeyEdge::Up(Action::Accept)
+                        ) {
+                            continue;
+                        }
+                    }
                 }
                 // Some controllers deliver one press as two very fast press
                 // and release pairs. The second pair is dropped here, before
@@ -23985,6 +24236,11 @@ impl App {
             }
             // Input must act on the picture already drawn, not on a worker
             // result that has not reached the framebuffer yet.
+            let was_native_working = !self.ai.web_only && self.ai.page == Some(AiPage::Working);
+            self.ai_poll();
+            if was_native_working && showing_discover_results(self) {
+                discover_frame = Some(DiscoverResultFrame::AwaitingPaint);
+            }
             self.poll_saver_job();
             if let Some(outcome) = self.poll_boot_launch(now) {
                 self.save_settings();
@@ -24095,6 +24351,10 @@ impl App {
 
             let drew = if let Some(work) = presenter.draw(&self.window, surface)? {
                 surface.present()?;
+                if matches!(discover_frame, Some(DiscoverResultFrame::AwaitingPaint)) {
+                    discover_frame =
+                        Some(DiscoverResultFrame::Presented(std::time::SystemTime::now()));
+                }
                 self.index_frame_presented();
                 if self.screen == Screen::Browse
                     && self.in_misterzine_browser()
@@ -24318,6 +24578,25 @@ impl App {
     /// Where the user is standing, in a form that can be written down.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn position(&self) -> crate::state::State {
+        if self.ai.previous_explore.is_some() {
+            if self.ai.guide_unsaved {
+                if let Some(origin) = &self.explore.origin {
+                    return origin.position.clone();
+                }
+            }
+            return crate::state::State::record(
+                AI_RESUME,
+                crate::ai_guides::HOME_CATEGORY,
+                &[],
+                if self.ai.page == Some(AiPage::Story) {
+                    self.ai.selected
+                } else {
+                    self.ai_selected_pick().unwrap_or(self.ai.selected)
+                },
+                &self.left_at,
+                &self.category_system,
+            );
+        }
         let mut saved = self.position_browse();
         saved.home = self.home.origin.clone().or_else(|| {
             (self.browsing == Browsing::Categories && self.home.folder.is_some())
@@ -24398,6 +24677,14 @@ impl App {
     /// going back would have led anyway, rather than refusing to start.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn restore_position(&mut self, saved: &crate::state::State) {
+        if saved.system == AI_RESUME {
+            if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
+                self.left_at = saved.left_at.clone();
+                self.category_system = saved.category_system.clone();
+                self.ai_restore_story(saved.selected);
+            }
+            return;
+        }
         if self.kiosk_locked {
             return;
         }
@@ -24708,8 +24995,31 @@ impl App {
         }
     }
 
+    fn open_about(&mut self) {
+        let label = match crate::web::local_addresses() {
+            Ok(addresses) => addresses
+                .into_iter()
+                .find(std::net::IpAddr::is_ipv4)
+                .map_or_else(
+                    || "IP: No address".to_string(),
+                    |address| format!("IP: {address}"),
+                ),
+            Err(error) => {
+                crate::note(&format!("about: {error}"));
+                "IP: Unavailable".to_string()
+            }
+        };
+        self.ui.set_about_ip(label.into());
+        self.screen = Screen::About;
+        self.apply_geometry();
+    }
+
     /// Open a screen directly, for the headless render path.
     pub fn set_screen(&mut self, screen: Screen) {
+        if screen == Screen::About {
+            self.open_about();
+            return;
+        }
         if screen == Screen::Scripts {
             self.open_scripts();
             return;
@@ -25131,6 +25441,7 @@ pub enum Outcome {
         plan: Box<crate::launch::LaunchPlan>,
         name: String,
         history: Option<HistoryUpdate>,
+        played: Option<HistoryUpdate>,
         active_game: Option<PathBuf>,
     },
 }
@@ -25213,6 +25524,7 @@ pub(crate) fn test_library_launch_flow(window: Rc<MinimalSoftwareWindow>) {
         menu_folder: None,
     };
     let loaded = Loaded {
+        catalogue_location: None,
         config,
         settings: Settings::default(),
         settings_path: root.join("settings.toml"),
@@ -26478,9 +26790,14 @@ pub(crate) fn test_library_launch_flow(window: Rc<MinimalSoftwareWindow>) {
             plan,
             name,
             history,
+            played,
             active_game,
         } => {
             assert_eq!(name, "Physical Disc");
+            assert!(
+                played.is_none(),
+                "booting a core is not playing an indexed game"
+            );
             assert_eq!(
                 plan.command,
                 format!(
@@ -26564,6 +26881,7 @@ fn test_network_startup_flow(window: Rc<MinimalSoftwareWindow>) {
         Duration::from_secs(2),
     );
     let loaded = Loaded {
+        catalogue_location: None,
         config,
         settings: Settings::default(),
         settings_path,
@@ -27594,6 +27912,8 @@ mod tests {
     fn option_actions_are_reachable_only_through_a() {
         let actions = [
             (OptionId::Controllers, OptionOperation::OpenControllers),
+            (OptionId::AiGuides, OptionOperation::OpenAiSettings),
+            (OptionId::CatalogueUpdate, OptionOperation::CheckCatalogue),
             (OptionId::CustomViews, OptionOperation::OpenCustomViews),
             (
                 OptionId::ResetCustomViews,
@@ -27655,6 +27975,8 @@ mod tests {
     fn every_value_uses_left_for_previous_and_right_or_a_for_next() {
         let actions = [
             OptionId::Controllers,
+            OptionId::AiGuides,
+            OptionId::CatalogueUpdate,
             OptionId::CustomViews,
             OptionId::ResetCustomViews,
             OptionId::ResetHidden,

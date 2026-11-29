@@ -14,6 +14,7 @@ use super::api::Error;
 
 pub struct Snapshot {
     pub library: explore::Request,
+    pub shared_catalogue: explore::SharedCatalogue,
     pub settings: settings::Settings,
     pub menu_root: PathBuf,
     pub history_path: PathBuf,
@@ -48,6 +49,7 @@ pub enum Operation {
         folder: Option<PathBuf>,
     },
     Game {
+        guide_id: Option<String>,
         system: String,
         launch: crate::browse::Launch,
         details_system: String,
@@ -171,13 +173,13 @@ struct SourceCache {
 
 #[derive(Default)]
 struct LibraryState {
-    catalogue: Option<explore::Catalogue>,
     source: Option<(String, SourceCache)>,
     descriptions: crate::information_job::DescriptionCache,
     projection: Option<Projection>,
 }
 
 struct Projection {
+    catalogue: std::sync::Weak<explore::Catalogue>,
     query: explore::Query,
     matches: Vec<usize>,
     facets: Value,
@@ -271,7 +273,8 @@ impl LibraryState {
             } else {
                 (
                     crate::cache::load_system_checked(&request.cache_dir, &source.id)
-                        .map_err(error)?,
+                        .map_err(error)?
+                        .map(|c| c.without_blank_rampac(&source.config)),
                     None,
                 )
             };
@@ -290,7 +293,7 @@ impl LibraryState {
 
     fn read(
         &mut self,
-        mut snapshot: Snapshot,
+        snapshot: Snapshot,
         operation: Operation,
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
@@ -330,6 +333,7 @@ impl LibraryState {
                 })
             }
             Operation::Game {
+                guide_id,
                 system,
                 launch,
                 details_system,
@@ -347,16 +351,22 @@ impl LibraryState {
                 {
                     return Err(error("This system's storage is unavailable."));
                 }
-                let cached = self.source(&snapshot.library, source)?;
-                let cache = cached
-                    .cache
-                    .as_ref()
-                    .ok_or_else(|| error("This system has no index. Rebuild its system list."))?;
-                let provider = cached.provider.clone();
-                let mut row=cache.folders.values().flat_map(|folder|&folder.rows).find(|row|matches!(&row.kind,Kind::Play(candidate) if candidate==&launch)).cloned().ok_or_else(||error("This game is no longer in the system index. Rebuild this system if it was moved."))?;
-                if let Some(provider) = &provider {
-                    provider.apply_prepared(std::slice::from_mut(&mut row));
-                }
+                let (mut row, provider) = if let Some(current) = snapshot
+                    .shared_catalogue
+                    .cached_game(&snapshot.library, source, &launch)
+                {
+                    current
+                } else {
+                    let cached = self.source(&snapshot.library, source)?;
+                    let cache = cached.cache.as_ref().ok_or_else(|| {
+                        error("This system has no index. Rebuild its system list.")
+                    })?;
+                    let mut row=cache.folders.values().flat_map(|folder|&folder.rows).find(|row|matches!(&row.kind,Kind::Play(candidate) if candidate==&launch)).cloned().ok_or_else(||error("This game is no longer in the system index. Rebuild this system if it was moved."))?;
+                    if let Some(provider) = &cached.provider {
+                        provider.apply_prepared(std::slice::from_mut(&mut row));
+                    }
+                    (row, cached.provider.clone())
+                };
                 let details_source = snapshot
                     .library
                     .sources
@@ -413,7 +423,7 @@ impl LibraryState {
                     || is_favorite(&snapshot.favorites, &row);
                 Ok(Page {
                     entries: vec![entry(&system, &source.name, row, &[])],
-                    data: json!({"single_game":true,"notices":notices}),
+                    data: json!({"single_game":true,"notices":notices,"guide_id":guide_id}),
                 })
             }
             Operation::Browse {
@@ -652,28 +662,32 @@ impl LibraryState {
                 let limit = page_limit(limit)?;
                 let names = snapshot.library.names;
                 let mra_filenames = snapshot.library.mra_filenames;
-                snapshot.library.previous = self.catalogue.take();
-                self.catalogue =
-                    explore::load(snapshot.library, cancelled, progress).map_err(error)?;
-                let catalogue = self
-                    .catalogue
-                    .as_ref()
+                let catalogue = snapshot
+                    .shared_catalogue
+                    .read(snapshot.library, cancelled, progress)
+                    .map_err(error)?
                     .ok_or_else(|| Error::new("cancelled", "Operation cancelled."))?;
-                if catalogue.rebuilt
-                    || self.projection.as_ref().is_none_or(|projection| {
-                        projection.query != query
-                            || projection.names != names
-                            || projection.mra_filenames != mra_filenames
-                    })
-                {
-                    let matches = query.matching(catalogue);
-                    let facets: BTreeMap<_,_> = explore::Facet::ALL.into_iter().map(|facet| (facet.label(),query.choices(catalogue,facet).into_iter().map(|choice| json!({"label":choice.label(),"count":choice.count,"criterion":choice.criterion})).collect::<Vec<_>>())).collect();
+                let source = Arc::downgrade(&catalogue.data);
+                if !query.play_history.is_all() {
+                    if let Some(problem) = &catalogue.played_error {
+                        return Err(error(problem));
+                    }
+                }
+                if self.projection.as_ref().is_none_or(|projection| {
+                    !source.ptr_eq(&projection.catalogue)
+                        || projection.query != query
+                        || projection.names != names
+                        || projection.mra_filenames != mra_filenames
+                }) {
+                    let matches = query.matching(&catalogue);
+                    let facets: BTreeMap<_,_> = explore::Facet::ALL.into_iter().map(|facet| (facet.label(),query.choices(&catalogue,facet).into_iter().map(|choice| json!({"label":choice.label(),"count":choice.count,"criterion":choice.criterion})).collect::<Vec<_>>())).collect();
                     let letters = letter_offsets(
                         matches
                             .iter()
                             .map(|at| catalogue.entries[*at].row.name.as_str()),
                     );
                     self.projection = Some(Projection {
+                        catalogue: source,
                         query: query.clone(),
                         matches,
                         facets: json!(facets),

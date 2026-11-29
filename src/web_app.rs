@@ -35,7 +35,8 @@ struct WebAccess {
     matches: std::collections::BTreeMap<String, (String, crate::scraper::Match)>,
     scraper_account: Option<crate::scraper::Account>,
     search_settings: Option<String>,
-    source_job: Option<(u64, String, String, bool, crate::source_cache::Job)>,
+    // A saved source choice carries its picture-type inheritance; a rebuild carries no choice.
+    source_job: Option<(u64, String, String, Option<bool>, crate::source_cache::Job)>,
     pack_job: Option<(u64, String, String, crate::provider_job::Job)>,
     pack_choices: std::collections::BTreeMap<String, (String, crate::artwork_pack::ManualMatch)>,
     pack_directories: std::collections::BTreeMap<String, PathBuf>,
@@ -178,9 +179,18 @@ impl App {
 
     fn web_save(&mut self, settings: Settings) -> std::result::Result<(), WebError> {
         let saved = settings.save(&self.settings_path).map_err(web_error)?;
+        let changed_visibility = self.ai.previous_explore.is_some()
+            && (settings.hidden != self.settings.hidden || settings.hidden_paths != self.settings.hidden_paths);
+        let guide_selection = (changed_visibility && self.screen == Screen::Browse)
+            .then(|| self.ai_selected_pick().unwrap_or(0));
         self.settings = settings;
         self.rebuild_system_list();
         self.rebuild_home_rows();
+        if let Some(at) = guide_selection { self.ai_project_results(at, true); }
+        else if changed_visibility && self.ai.page == Some(AiPage::Story)
+            && self.ai.story_game().is_some_and(|g| !self.ai_pick_visible(&g.system,&g.row)) {
+            self.ai_project_results(self.ai.selected, true);
+        }
         self.global_layout = self
             .settings
             .layout
@@ -503,7 +513,18 @@ impl App {
     }
 
     fn web_register(&mut self, target: crate::home::Target, row: Option<browse::Row>) -> String {
-        let id = web_id("target", &target);
+        self.web_register_as("target", target, row)
+    }
+
+    fn web_visible_target(&self, id: &str) -> Option<&WebTarget> {
+        self.web.targets.get(id).filter(|t| {
+            !id.starts_with("guide-game-") || matches!((&t.target, &t.row),
+                (crate::home::Target::Game { system, .. }, Some(row)) if self.ai_pick_visible(system, row))
+        })
+    }
+
+    fn web_register_as(&mut self, kind: &str, target: crate::home::Target, row: Option<browse::Row>) -> String {
+        let id = web_id(kind, &target);
         let row = row.or_else(|| {
             self.web
                 .targets
@@ -628,7 +649,7 @@ impl App {
             WebCommand::State => {
                 let palette = self.effective_palette();
                 let color = |c: ConfigColor| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
-                json!({"version":env!("CARGO_PKG_VERSION"),"revision":self.web_revision(),"locked":self.kiosk_locked,"font":self.font.label(),"text_size":self.text_size.label(),"crt_images":self.settings.web_crt_images.unwrap_or(false),"native":{"screen":format!("{:?}",self.screen),"system":self.open_system,"selected":self.browse_row(self.game_list.selected()).map(|r|&r.name)},"theme":{"background":color(palette.background),"panel":color(palette.panel),"surface":color(palette.surface),"bar":color(palette.bar),"text":color(palette.text),"text_dim":color(palette.text_dim),"accent":color(palette.accent),"accent_text":color(palette.accent_text),"state":color(palette.state),"favorite":color(palette.favorite)}})
+                json!({"version":env!("CARGO_PKG_VERSION"),"revision":self.web_revision(),"locked":self.kiosk_locked,"ai_enabled":self.settings.ai_enabled.unwrap_or(false),"font":self.font.label(),"text_size":self.text_size.label(),"crt_images":self.settings.web_crt_images.unwrap_or(false),"native":{"screen":format!("{:?}",self.screen),"system":self.open_system,"selected":self.browse_row(self.game_list.selected()).map(|r|&r.name)},"theme":{"background":color(palette.background),"panel":color(palette.panel),"surface":color(palette.surface),"bar":color(palette.bar),"text":color(palette.text),"text_dim":color(palette.text_dim),"accent":color(palette.accent),"accent_text":color(palette.accent_text),"state":color(palette.state),"favorite":color(palette.favorite)}})
             }
             WebCommand::Systems => {
                 let systems: Vec<_> = self
@@ -805,6 +826,44 @@ impl App {
                 json!({"revision":self.web_revision()})
             }
             WebCommand::Options => self.web_options(),
+            WebCommand::AiGuides => self.web_ai_guides()?,
+            WebCommand::CatalogueStatus=>self.catalogue_web_status(),
+            WebCommand::CatalogueCheck|WebCommand::CatalogueInstall{..}|WebCommand::CatalogueCancel=>self.catalogue_web_command(command)?,
+            WebCommand::AiSetup{revision,enabled,provider}=>{
+                self.web_check_revision(&revision)?;
+                self.ai_setup_idle().map_err(web_error)?;
+                let mut next=self.settings.clone();next.ai_provider=Some(provider);next.ai_enabled=Some(enabled);
+                let key=crate::home::category_key(guides::HOME_CATEGORY);if enabled{next.home.hidden.remove(&key);}else{next.home.hidden.insert(key);}
+                self.web_save(next)?;self.rebuild_system_list();json!({"revision":self.web_revision()})
+            }
+            WebCommand::AiKey{revision,provider,key,accept_card_storage}=>{
+                let settings=self.web_revision();
+                self.web_check_revision(&settings)?;
+                if revision!=self.ai_web_key_revision(&settings).map_err(web_error)?{return Err(WebError::new("conflict","Key settings changed. Reopen the key editor before saving."));}
+                if !key.is_empty()&&!accept_card_storage{return Err(web_error("Confirm saving the key on the MiSTer card."));}
+                self.ai_save_key(provider,&key).map_err(web_error)?;
+                json!({"saved":!key.is_empty()})
+            }
+            WebCommand::AiPrompt{name,previous,text}=>{
+                guides::edit_prompt(&self.ai_user_file(),&name,previous.as_deref(),text.as_deref()).map_err(web_error)?;
+                json!({"saved":true})
+            }
+            WebCommand::AiGenerate{question,whole:_}=>{
+                self.ai_start(question,true).map_err(web_error)?;json!({"started":true})
+            }
+            WebCommand::AiAskAgain{answer_id}=>{
+                self.ai_ask_again(Some(&answer_id),true).map_err(web_error)?;json!({"started":true})
+            }
+            WebCommand::AiConfirm{estimate_id}=>{
+                if !self.ai.web_only{return Err(web_error("Confirm this request on MiSTer."));}
+                if self.ai.ready.is_none() || estimate_id != self.ai.generation{return Err(web_error("This estimate has changed. Reopen Discover with AI to see the current estimate."));}
+                self.ai_confirm().map_err(web_error)?;json!({"started":true})
+            }
+            WebCommand::AiCancel{operation_id}=>{
+                if !self.ai.web_only{return Err(web_error("Cancel this request on MiSTer."));}
+                if (self.ai.job.is_none() && self.ai.ready.is_none()) || operation_id!=self.ai.generation{return Err(web_error("The active request has changed. Reopen its status."));}
+                self.ai_cancel();json!({"cancelled":true})
+            }
             WebCommand::Job { id } => {
                 let mut job = self.web.jobs.get(&id).cloned().ok_or_else(|| {
                     WebError::new(
@@ -949,13 +1008,13 @@ impl App {
                     .get(id)
                     .ok_or_else(|| web_error("Home contains a missing entry."))?;
                 (
-                    entry.name.clone(),
+                    entry.display_name().to_owned(),
                     entry.target.clone(),
                     entry.image.clone(),
                 )
             } else if let Some(category) = key.strip_prefix("category:") {
                 (
-                    category.to_string(),
+                    guides::category_label(category).to_string(),
                     crate::home::Target::Category {
                         category: category.into(),
                     },
@@ -989,6 +1048,8 @@ impl App {
                 self.web_register(target.clone(), None)
             };
             let image = image.or_else(|| match &target {
+                crate::home::Target::LibraryFolder {system, trail} if self.all_systems.iter().any(|s| &s.def.id == system && is_favorites(s.category())) =>
+                    trail.last().and_then(|place| folder_image_path(self.settings.folder_preferences.get(system), place, self.logo_dir.as_deref())),
                 crate::home::Target::System { system }
                 | crate::home::Target::LibraryFolder { system, .. }
                 | crate::home::Target::Game { system, .. } => self
@@ -1062,10 +1123,7 @@ impl App {
                 target,
                 parent,
             } => {
-                let target = self
-                    .web
-                    .targets
-                    .get(&target)
+                let target = self.web_visible_target(&target)
                     .ok_or_else(|| web_error("Refresh the target's page first."))?
                     .target
                     .clone();
@@ -1134,6 +1192,10 @@ impl App {
                 if key == crate::home::category_key(crate::explore::NAME) {
                     settings.show_explore = Some(visible);
                 }
+                if key==crate::home::category_key(guides::HOME_CATEGORY){
+                    if visible!=settings.ai_enabled.unwrap_or(false){self.ai_setup_idle().map_err(web_error)?;}
+                    settings.ai_enabled=Some(visible);
+                }
                 if visible {
                     settings.home.hidden.remove(&key);
                 } else {
@@ -1147,10 +1209,7 @@ impl App {
 
     fn web_launch(&mut self, id: &str) -> std::result::Result<JsonValue, WebError> {
         self.web_storage_idle()?;
-        let target = self
-            .web
-            .targets
-            .get(id)
+        let target = self.web_visible_target(id)
             .cloned()
             .ok_or_else(|| web_error("Refresh the game page before launching."))?;
         if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {
@@ -1204,6 +1263,7 @@ impl App {
                         .to_string_lossy()
                         .into_owned(),
                     history: None,
+                    played: None,
                     active_game: None,
                 }
             }
@@ -1284,6 +1344,7 @@ impl App {
         }
         let snapshot = crate::web::library::Snapshot {
             library: self.indexed_library_request(!explore),
+            shared_catalogue: self.explore.shared.clone(),
             settings: self.settings.clone(),
             menu_root: PathBuf::from(&self.config.menu_root),
             history_path: crate::history::path_beside(&self.settings_path),
@@ -1293,7 +1354,9 @@ impl App {
             favorites: self.favorites.clone(),
             pack_roots: self.effective_artwork_pack_roots.clone(),
         };
-        let id = self.web_new_job("Reading library");
+        let id = self.web_new_job(if matches!(operation, crate::web::library::Operation::Game { .. }) {
+            "Reading game information"
+        } else { "Reading library" });
         self.web
             .library
             .as_ref()
@@ -1540,6 +1603,14 @@ impl App {
                 })
                 .collect::<Vec<_>>());
         }
+        let single_game = value["single_game"] == true;
+        let guide_id = value.as_object_mut().expect("page").remove("guide_id").and_then(|v|v.as_str().map(str::to_owned));
+        let similar_question = if single_game && !self.kiosk_locked && self.settings.ai_enabled.unwrap_or(false) {
+            page.entries.first().and_then(|entry| entry.row.as_ref())
+                .and_then(|row| guides::similar_question(&row.name, &row.kind))
+        } else {
+            None
+        };
         let rows:Vec<_> = page.entries.into_iter().map(|entry| {
             let folder_artwork = match &entry.target {
                 Some(crate::home::Target::LibraryFolder { system, trail }) => trail.last().and_then(|place| {
@@ -1547,18 +1618,21 @@ impl App {
                 }),
                 _ => None,
             };
-            let target = entry.target.map(|target| self.web_register(target,entry.row.clone()));
+            let target = entry.target.map(|target| guide_id.clone().unwrap_or_else(|| self.web_register(target,entry.row.clone())));
             let folder = entry.folder.map(|folder| { let id=web_id("script-folder",&folder); self.web.script_folders.insert(id.clone(),folder); id });
-            let artwork = folder_artwork.or_else(|| entry.row.as_ref().and_then(|row|row.cover.clone())).or_else(||entry.system.as_ref().and_then(|id|self.all_systems.iter().find(|system|&system.def.id==id)).and_then(|system|self.system_logo(system)));
+            let artwork = folder_artwork.or_else(|| entry.row.as_ref().and_then(|row|row.cover.clone())).or_else(||entry.system.as_ref().and_then(|id|self.all_systems.iter().find(|system|&system.def.id==id)).filter(|system| !(is_favorites(system.category()) && entry.row.as_ref().is_some_and(|row|row.is_folder()))).and_then(|system|self.system_logo(system)));
             let image = self.web_art(artwork);
             json!({"id":target,"name":entry.name,"system":entry.system,"system_name":entry.system_name,"image":image,"genre":entry.row.as_ref().and_then(|row|row.genre.clone()),"details":entry.row.as_ref().map(|row|&row.details),"favorite":entry.row.as_ref().is_some_and(|row|row.favorite),"kind":if folder.is_some()||entry.row.as_ref().is_some_and(|row|row.is_folder()){"folder"}else{"game"},"script_folder":folder,"games":entry.row.as_ref().and_then(|row|row.below)})
         }).collect();
         value["items"] = json!(rows);
         value["revision"] = json!(self.web_revision());
-        if value["single_game"] == true {
+        if single_game {
             let mut game = value["items"][0].take();
             game["revision"] = value["revision"].take();
             game["notices"] = value["notices"].take();
+            if let Some(question) = similar_question {
+                game["similar_question"] = json!(question);
+            }
             return Ok(game);
         }
         Ok(value)
@@ -1624,10 +1698,7 @@ impl App {
                 }
                 let trail = match folder {
                     None => vec![],
-                    Some(id) => match &self
-                        .web
-                        .targets
-                        .get(&id)
+                    Some(id) => match &self.web_visible_target(&id)
                         .ok_or_else(|| web_error("Refresh this folder's parent first."))?
                         .target
                     {
@@ -1684,10 +1755,7 @@ impl App {
                 self.web_start_read(Operation::Scripts { folder }, false)
             }
             WebCommand::Game { id } => {
-                let target = self
-                    .web
-                    .targets
-                    .get(&id)
+                let target = self.web_visible_target(&id)
                     .cloned()
                     .ok_or_else(|| web_error("Refresh the game list first."))?;
                 if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {
@@ -1719,6 +1787,7 @@ impl App {
                 };
                 self.web_start_read(
                     Operation::Game {
+                        guide_id: id.starts_with("guide-game-").then_some(id),
                         system,
                         launch,
                         details_system,
@@ -1883,6 +1952,7 @@ impl App {
                                 crate::web::api::GameDataSource::ArtworkPack,
                                 None,
                                 kind,
+                                false,
                             );
                         } else {
                             self.rebuild_ordinary_system(&id);
@@ -1908,7 +1978,7 @@ impl App {
                 let pick = Some((next_random(&mut self.seed), favorites_only));
                 if let Some(id) = folder {
                     let target =
-                        self.web.targets.get(&id).ok_or_else(|| {
+                        self.web_visible_target(&id).ok_or_else(|| {
                             web_error("Refresh this folder before picking a game.")
                         })?;
                     if self.kiosk_locked && !self.kiosk_target_allowed(&target.target) {
