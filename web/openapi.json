@@ -42,7 +42,7 @@
         {"type":"object","required":["action","operation_id"],"additionalProperties":false,"properties":{"action":{"const":"ai-cancel"},"operation_id":{"type":"string"}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-status"}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-check"}}},
-        {"type":"object","required":["action","revision"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-install"},"revision":{"type":"integer","minimum":1}}},
+        {"type":"object","required":["action","revision"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-install"},"revision":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$","description":"Exact unsigned 64-bit decimal for clients without lossless JSON integers."}]}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"const":"catalogue-cancel"}}},
         {"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"enum":["state","web-settings","web-certificate-renew","ini-profiles","systems","collections","options","themes","controllers","scraper-settings","attract","history","favorite-folders","images"]}}},
         {"type":"object","required":["action","revision","config"],"additionalProperties":false,"properties":{"action":{"const":"web-settings-save"},"revision":{"type":"string"},"config":{"$ref":"#/components/schemas/WebConfig"},"password":{"type":["string","null"],"format":"password"}}},

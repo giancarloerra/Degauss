@@ -70,7 +70,7 @@ pub struct SystemDef {
     /// Set name for a core that presents itself as several systems, e.g.
     /// the Atari 7800 core running Atari 2600 games.
     #[serde(default)]
-    setname: Option<String>,
+    pub(crate) setname: Option<String>,
     #[serde(default)]
     same_dir: bool,
     /// Ordered core families that are compatible with the same extensions

@@ -3,7 +3,7 @@
 use super::*;
 use crate::cache;
 
-fn command(app: &mut App, value: JsonValue) -> JsonValue {
+pub(super) fn command(app: &mut App, value: JsonValue) -> JsonValue {
     let command = serde_json::from_value(value).unwrap();
     match app.web_command(command) {
         Ok(WebReply::Json(value)) => value,
@@ -15,7 +15,7 @@ fn edit(app: &mut App, mut value: JsonValue) -> JsonValue {
     value["revision"] = json!(app.web_revision());
     command(app, value)
 }
-fn completed(app: &mut App, value: JsonValue) -> JsonValue {
+pub(super) fn completed(app: &mut App, value: JsonValue) -> JsonValue {
     let Some(id) = value["job"].as_u64() else {
         return value;
     };
@@ -762,10 +762,14 @@ fn native_web_compatibility(app: &mut App, root: &Path) {
     .unwrap();
     app.web.upload_job = Some((u64::MAX, "".into(), "".into(), upload));
     let before = app.web_revision();
+    let original_key =
+        crate::ai_guides::key(app.ai_dir(), crate::ai_guides::Provider::Claude).unwrap();
     if app
         .ai_save_key(crate::ai_guides::Provider::Claude, "temporary-test-value")
         .is_ok()
         || app.web_revision() != before
+        || crate::ai_guides::key(app.ai_dir(), crate::ai_guides::Provider::Claude).unwrap()
+            != original_key
     {
         failures.push("A key edit during artwork import invalidated its settings revision");
     }

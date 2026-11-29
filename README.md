@@ -3432,6 +3432,9 @@ the same saved prompts. You can also edit them in `degauss-user.toml`:
 "Arcade to Amiga" = "Find arcade originals and their Amiga conversions and tell me what changed."
 ```
 
+Finish saving hand edits to this file before saving a prompt on MiSTer or in Web Access.
+Degauss checks for changes immediately before replacing the file; other text editors do not share that check.
+
 Degauss asks before sharing your game titles and played/unplayed status with the selected provider.
 If you previously confirmed only the title upload, it asks once more and keeps the existing
 catalogue and conversation. A change to the title list also needs confirmation.
@@ -3440,6 +3443,7 @@ have I never played?” There is no AI setting for this. The conversation receiv
 platform/title play marks when they change or a new conversation starts, not
 dates, session logs or card paths. Playing a game does not re-upload the catalogue.
 The file contains one system heading and one line per title, not ROMs, paths or artwork.
+After replacing a ZIP, rebuild that system's list to update its games in Explore and Discover. Individual prompts do not reread the archive.
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
 The catalogue tells the provider what is installed. It uses its own game knowledge for recommendations, gameplay comparisons and history; you do not need scraped descriptions or genre tags. The provider decides which games to recommend and how many. Degauss checks each returned

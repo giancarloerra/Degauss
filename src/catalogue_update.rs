@@ -170,6 +170,9 @@ impl Location {
         Ok(bytes.as_slice() == include_bytes!("../assets/systems.toml"))
     }
     fn stored(&self) -> Result<Option<Stored>> {
+        self.read_record(false)
+    }
+    fn read_record(&self, include_superseded: bool) -> Result<Option<Stored>> {
         match std::fs::metadata(&self.installed) {
             Ok(meta) if !meta.is_file() => {
                 return Err("installed catalogue record is not a regular file".into())
@@ -181,7 +184,7 @@ impl Location {
         let bytes = bounded(&self.installed, LIMIT * 6 + 4096)?;
         let stored: Stored =
             serde_json::from_slice(&bytes).map_err(|_| "invalid installed catalogue record")?;
-        if stored.meta.revision < BUNDLED || !stored.meta.compatible()? {
+        if (!include_superseded && stored.meta.revision < BUNDLED) || !stored.meta.compatible()? {
             return Ok(None);
         }
         if stored.meta.revision == BUNDLED
@@ -193,10 +196,13 @@ impl Location {
         }
         Ok(Some(stored))
     }
-    fn read_active(&self) -> crate::error::Result<(Vec<SystemDef>, u64, Vec<String>)> {
+    fn read_active(
+        &self,
+        rejected: impl FnOnce(&str),
+    ) -> crate::error::Result<(Vec<SystemDef>, u64, Vec<String>)> {
         // No network; the released startup path stays intact unless there is a local update.
         let result = (|| {
-            let Some(stored) = self.stored()? else {
+            let Some(stored) = self.read_record(true)? else {
                 return Ok(None);
             };
             if !self.stock()? {
@@ -205,6 +211,14 @@ impl Location {
             let table = stored
                 .meta
                 .verify(stored.body.as_bytes(), &self.installed)?;
+            if stored.meta.revision < BUNDLED {
+                // Carry forward unfinished rebuilds; never activate the old table.
+                let current =
+                    crate::systems::load_table(&self.shipped).map_err(|e| e.to_string())?;
+                let mut pending = stored.rescan;
+                pending.retain(|id| current.iter().any(|s| &s.id == id));
+                return Ok(Some((current, BUNDLED, pending)));
+            }
             Ok::<_, String>(Some((table, stored.meta.revision, stored.rescan)))
         })();
         match result {
@@ -212,20 +226,27 @@ impl Location {
             other => {
                 if let Err(e) = other {
                     crate::note(&format!("catalogue: using shipped table: {e}"));
+                    rejected(&e);
                 }
                 crate::systems::load_table(&self.shipped).map(|table| (table, BUNDLED, vec![]))
             }
         }
     }
     pub fn open(&mut self) -> crate::error::Result<Vec<SystemDef>> {
-        let (table, revision, pending) = self.read_active()?;
+        self.open_reporting(|_| {})
+    }
+    pub(crate) fn open_reporting(
+        &mut self,
+        rejected: impl FnOnce(&str),
+    ) -> crate::error::Result<Vec<SystemDef>> {
+        let (table, revision, pending) = self.read_active(rejected)?;
         self.opened_revision = revision;
         self.pending = pending;
         Ok(table)
     }
     #[cfg(test)]
     fn load(&self) -> crate::error::Result<Vec<SystemDef>> {
-        self.read_active().map(|active| active.0)
+        self.read_active(|_| {}).map(|active| active.0)
     }
     fn installed_revision(&self) -> u64 {
         match self.stored().and_then(|s| {
@@ -267,8 +288,8 @@ impl Location {
         let _writing = RECORD_WRITE
             .lock()
             .map_err(|_| "catalogue record lock failed")?;
-        if let Some(mut record) = self.stored()? {
-            if record.meta.revision == self.opened_revision && self.stock()? {
+        if let Some(mut record) = self.read_record(true)? {
+            if record.meta.revision.max(BUNDLED) == self.opened_revision && self.stock()? {
                 record
                     .meta
                     .verify(record.body.as_bytes(), &self.installed)?;
@@ -382,7 +403,7 @@ impl Location {
         let bytes = get(&format!("{RAW}{}/assets/systems.toml", r.sha), r.meta.bytes)?;
         let table = r.meta.verify(&bytes, &self.installed)?;
         let (current, current_revision, _) = self
-            .read_active()
+            .read_active(|_| {})
             .map_err(|e| format!("reading current catalogue: {e}"))?;
         let user = crate::config::Config::load_for_systems(&self.config, &current)
             .map_err(|e| format!("reading current settings: {e}"))?;
@@ -402,8 +423,8 @@ impl Location {
                 .ok_or("previous catalogue disappeared")?
                 .rescan
         } else {
-            // At the bundled revision only an identical, verified copy may carry reminders.
-            self.read_active()
+            // The active stock table can carry verified, still-relevant reminders.
+            self.read_active(|_| {})
                 .map_err(|e| format!("reading catalogue reminders: {e}"))?
                 .2
         };
@@ -445,6 +466,11 @@ fn changed(old: &[SystemDef], new: &[SystemDef]) -> Result<Vec<String>> {
                 n.folders != o.folders
                     || n.extensions != o.extensions
                     || n.skip_folders != o.skip_folders
+                    || ((n.setname.as_deref() == Some("Atari2600"))
+                        != (o.setname.as_deref() == Some("Atari2600"))
+                        && n.extensions
+                            .iter()
+                            .any(|ext| ext.eq_ignore_ascii_case("bin")))
                     || ((crate::config::SystemConfig::svi328_core(&n.rbf)
                         != crate::config::SystemConfig::svi328_core(&o.rbf))
                         && n.extensions.iter().any(|ext| {
@@ -620,6 +646,51 @@ mod tests {
                 sha: "a".repeat(40),
             },
         )
+    }
+    #[test]
+    fn bundled_upgrade_keeps_pending_rescans_but_not_superseded_definitions() {
+        let (dir, mut loc) = setup("older-reminders");
+        let (body, release) = data();
+        let mut meta = release.meta;
+        meta.revision = BUNDLED - 1;
+        loc.save_record(&Stored {
+            meta,
+            body: String::from_utf8(body).unwrap(),
+            rescan: vec!["NES".into(), "NewSystem".into()],
+        })
+        .unwrap();
+        assert!(!loc.open().unwrap().iter().any(|s| s.id == "NewSystem"));
+        assert_eq!(loc.pending, ["NES"]);
+        assert_eq!(loc.installed_revision(), BUNDLED);
+        loc.rebuilt("NES").unwrap();
+        loc.open().unwrap();
+        assert!(loc.pending.is_empty());
+        std::fs::write(&loc.installed, b"{").unwrap();
+        let mut why = String::new();
+        assert!(!loc
+            .open_reporting(|msg| why = msg.to_owned())
+            .unwrap()
+            .is_empty());
+        assert!(why.contains("invalid installed catalogue record"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn changing_the_atari_bin_filter_requires_a_rebuild_but_unrelated_setnames_do_not() {
+        let defs = validate_rows(STOCK, Path::new("systems.toml")).unwrap();
+        let mut edited = defs.clone();
+        let target = edited
+            .iter_mut()
+            .find(|s| {
+                s.setname.as_deref() == Some("Atari2600")
+                    && s.extensions.iter().any(|e| e.eq_ignore_ascii_case("bin"))
+            })
+            .unwrap();
+        let id = target.id.clone();
+        target.setname = None;
+        assert_eq!(changed(&defs, &edited).unwrap(), [id]);
+        let old = edited.clone();
+        edited.iter_mut().find(|s| s.id == "NES").unwrap().setname = Some("Other".into());
+        assert!(changed(&old, &edited).unwrap().is_empty());
     }
     #[test]
     fn check_is_not_install_and_an_offline_restart_uses_only_a_verified_new_revision() {

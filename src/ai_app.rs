@@ -142,7 +142,7 @@ impl App {
         let revision = self.web_revision();
         let key_revision = self.ai_web_key_revision(&revision).map_err(web_error)?;
         Ok(
-            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then_some(&self.ai.generation),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|&self.ai.generation),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":revision,"key_revision":key_revision}),
+            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"web_controls":self.ai.web_only,"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then_some(&self.ai.generation),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|&self.ai.generation),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":revision,"key_revision":key_revision}),
         )
     }
     fn ai_provider(&self) -> guides::Provider {
@@ -180,6 +180,9 @@ impl App {
             .position(|g| g.system == entry.system && g.row.kind == entry.row.kind)
     }
     fn ai_show_results(&mut self, at: usize) {
+        self.ai_project_results(at, false);
+    }
+    fn ai_project_results(&mut self, at: usize, keep_filters: bool) {
         let Some(guide) = self.ai.guide.as_ref() else {
             self.ai_fail("No prompt result is available.".into());
             return;
@@ -221,6 +224,16 @@ impl App {
                     row,
                 )
             }));
+        match crate::history::Played::load(&crate::history::path_beside(&self.settings_path)) {
+            Ok(marks) => {
+                for e in &mut view.entries {
+                    if let browse::Kind::Play(launch) = &e.row.kind {
+                        e.played = marks.contains(&e.system, launch);
+                    }
+                }
+            }
+            Err(error) => view.played_error = Some(error.to_string()),
+        }
         view.present_names_in_order(
             self.game_name_display,
             self.settings.use_mra_filenames.unwrap_or(false),
@@ -252,8 +265,10 @@ impl App {
             rebuilt: false,
         });
         self.explore.active = true;
-        self.explore.query = Default::default();
-        self.filter.clear();
+        if !keep_filters {
+            self.explore.query = Default::default();
+            self.filter.clear();
+        }
         self.last_played_open = false;
         self.browsing = Browsing::Games;
         self.ai.page = None;
@@ -261,6 +276,12 @@ impl App {
         self.resolve_view();
         self.refresh_explore_favourites();
         self.filter_explore(false);
+        let at = self
+            .explore
+            .matches
+            .iter()
+            .position(|&row| row >= at)
+            .unwrap_or_else(|| self.explore.matches.len().saturating_sub(1));
         self.game_list.select(
             at + usize::from(
                 self.explore
@@ -744,9 +765,11 @@ impl App {
                     self.ai.old_text.as_deref(),
                     Some(&draft),
                 );
-                self.ai_menu(AiPage::Manage);
                 if let Err(e) = res {
+                    self.name_keyboard_draft = draft;
                     self.ai_fail(e);
+                } else {
+                    self.ai_menu(AiPage::Manage);
                 }
             }
             _ => {}

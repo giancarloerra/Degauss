@@ -35,7 +35,8 @@ struct WebAccess {
     matches: std::collections::BTreeMap<String, (String, crate::scraper::Match)>,
     scraper_account: Option<crate::scraper::Account>,
     search_settings: Option<String>,
-    source_job: Option<(u64, String, String, bool, crate::source_cache::Job)>,
+    // A saved source choice carries its picture-type inheritance; a rebuild carries no choice.
+    source_job: Option<(u64, String, String, Option<bool>, crate::source_cache::Job)>,
     pack_job: Option<(u64, String, String, crate::provider_job::Job)>,
     pack_choices: std::collections::BTreeMap<String, (String, crate::artwork_pack::ManualMatch)>,
     pack_directories: std::collections::BTreeMap<String, PathBuf>,
@@ -178,14 +179,18 @@ impl App {
 
     fn web_save(&mut self, settings: Settings) -> std::result::Result<(), WebError> {
         let saved = settings.save(&self.settings_path).map_err(web_error)?;
-        let guide_selection = (self.ai.previous_explore.is_some()
-            && self.screen == Screen::Browse
-            && (settings.hidden != self.settings.hidden || settings.hidden_paths != self.settings.hidden_paths))
+        let changed_visibility = self.ai.previous_explore.is_some()
+            && (settings.hidden != self.settings.hidden || settings.hidden_paths != self.settings.hidden_paths);
+        let guide_selection = (changed_visibility && self.screen == Screen::Browse)
             .then(|| self.ai_selected_pick().unwrap_or(0));
         self.settings = settings;
         self.rebuild_system_list();
         self.rebuild_home_rows();
-        if let Some(at) = guide_selection { self.ai_show_results(at); }
+        if let Some(at) = guide_selection { self.ai_project_results(at, true); }
+        else if changed_visibility && self.ai.page == Some(AiPage::Story)
+            && self.ai.story_game().is_some_and(|g| !self.ai_pick_visible(&g.system,&g.row)) {
+            self.ai_project_results(self.ai.selected, true);
+        }
         self.global_layout = self
             .settings
             .layout
@@ -1599,6 +1604,7 @@ impl App {
                 .collect::<Vec<_>>());
         }
         let single_game = value["single_game"] == true;
+        let guide_id = value.as_object_mut().expect("page").remove("guide_id").and_then(|v|v.as_str().map(str::to_owned));
         let similar_question = if single_game && !self.kiosk_locked && self.settings.ai_enabled.unwrap_or(false) {
             page.entries.first().and_then(|entry| entry.row.as_ref())
                 .and_then(|row| guides::similar_question(&row.name, &row.kind))
@@ -1612,7 +1618,7 @@ impl App {
                 }),
                 _ => None,
             };
-            let target = entry.target.map(|target| self.web_register(target,entry.row.clone()));
+            let target = entry.target.map(|target| guide_id.clone().unwrap_or_else(|| self.web_register(target,entry.row.clone())));
             let folder = entry.folder.map(|folder| { let id=web_id("script-folder",&folder); self.web.script_folders.insert(id.clone(),folder); id });
             let artwork = folder_artwork.or_else(|| entry.row.as_ref().and_then(|row|row.cover.clone())).or_else(||entry.system.as_ref().and_then(|id|self.all_systems.iter().find(|system|&system.def.id==id)).filter(|system| !(is_favorites(system.category()) && entry.row.as_ref().is_some_and(|row|row.is_folder()))).and_then(|system|self.system_logo(system)));
             let image = self.web_art(artwork);
@@ -1781,6 +1787,7 @@ impl App {
                 };
                 self.web_start_read(
                     Operation::Game {
+                        guide_id: id.starts_with("guide-game-").then_some(id),
                         system,
                         launch,
                         details_system,
@@ -1945,6 +1952,7 @@ impl App {
                                 crate::web::api::GameDataSource::ArtworkPack,
                                 None,
                                 kind,
+                                false,
                             );
                         } else {
                             self.rebuild_ordinary_system(&id);

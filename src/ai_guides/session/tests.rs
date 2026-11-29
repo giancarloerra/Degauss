@@ -212,6 +212,7 @@ fn natural_history_scope_checks_exact_ids_and_only_resends_changed_marks() {
         api.answer_history.set(PlayHistory::Unplayed);
         let unplayed = exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
         assert_eq!(unplayed.games.len(), 15);
+        assert!(unplayed.intro.contains("matching your play history"));
         assert!(!unplayed.games.iter().any(|g| g.title == "Game 3"));
         let first = api.calls("answer");
         assert_eq!(latest_question(&first[0], p), brief.asked.question);
@@ -330,6 +331,35 @@ fn expired_claude_thread_restores_the_file_and_previous_picks_without_changing_n
     assert_eq!(latest_question(&a[2], p), b.asked.question);
     assert!(!a[2].to_string().contains(super::super::AGAIN));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn asking_again_on_a_new_provider_replays_only_still_approved_canonical_titles() {
+    for p in [Provider::OpenAi, Provider::Claude] {
+        let (api, path, exp, mut brief) = fixture(p);
+        brief.again = true;
+        brief.previous = vec![
+            ("[arcade]".into(), "game 2".into()),
+            ("Arcade".into(), "Removed former pick".into()),
+        ];
+        exchange(&api, &path, p, &exp, &brief, |_| {}).unwrap();
+        for op in ["count", "answer"] {
+            let b = &api.calls(op)[0];
+            let messages = if p == Provider::OpenAi {
+                &b["input"]
+            } else {
+                &b["messages"]
+            };
+            let replay: Value =
+                serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                replay,
+                json!({"previously_recommended":[["Arcade","Game 2"]]})
+            );
+            assert!(!b.to_string().contains("Removed former pick"));
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 #[test]
 fn genuinely_missing_file_is_reuploaded_but_quota_failure_does_not_retry_or_sample() {

@@ -670,11 +670,20 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     let saved = guides::prompts(&app.ai_user_file()).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.len(), 300);
+    app.ai.draft_name = "My guide".into();
+    app.ai.old_text = None;
+    app.open_name_keyboard(NamePurpose::AiPromptText, "Keep this draft".into());
+    app.finish_name_keyboard();
+    assert_eq!(app.screen, Screen::NameKeyboard);
+    assert_eq!(app.name_keyboard_draft, "Keep this draft");
+    assert!(app.message.take().is_some());
+    app.ai_menu(AiPage::Manage);
     assert!(std::fs::read_to_string(app.ai_user_file())
         .unwrap()
         .starts_with("# keep this comment\nwait_for_mounts = []\n"));
 
     let mut picked = information_row();
+    picked.kind = browse::Kind::Play(browse::Launch::File(root.join("games/NES/First Game.nes")));
     let cover = root.join("guide-cover.png");
     picked.cover = Some(cover.clone());
     let local = guides::LocalGuide {
@@ -705,6 +714,69 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .as_str()
         .unwrap()
         .to_owned();
+    let details_job =
+        web_acceptance_tests::command(&mut app, json!({"action":"game", "id":handle}));
+    let details = web_acceptance_tests::completed(&mut app, details_job);
+    assert_eq!(
+        details["id"], handle,
+        "Actions on an AI result retain its visibility checks"
+    );
+    let picked_launch = match &local.games[0].row.kind {
+        browse::Kind::Play(l) => l.clone(),
+        _ => unreachable!(),
+    };
+    crate::history::Played::record(
+        &crate::history::path_beside(&app.settings_path),
+        &crate::history::Entry {
+            system: "NES".into(),
+            name: "First Game".into(),
+            launch: picked_launch,
+        },
+    )
+    .unwrap();
+    let mut two = local.clone();
+    let mut second = two.games[0].clone();
+    second.row.kind =
+        browse::Kind::Play(browse::Launch::File(root.join("games/NES/Second Game.nes")));
+    second.row.name = "Second Game".into();
+    two.games.push(second);
+    app.ai.guide = Some(two.clone());
+    app.ai_show_results(0);
+    assert_eq!(
+        app.explore
+            .catalogue
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.played)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    app.ai_story(1);
+    assert_eq!(
+        app.position().selected,
+        1,
+        "launching from the second pick returns to the second pick"
+    );
+    let clean_settings = app.settings.clone();
+    let mut hidden = clean_settings.clone();
+    hidden.hidden_paths.push(row_key(&two.games[1].row));
+    app.web_save(hidden).unwrap();
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.explore.matches.len(), 1);
+    app.explore.query.play_history = crate::explore::PlayHistory::Played;
+    app.filter = "Example".into();
+    app.filter_explore(false);
+    app.web_save(clean_settings).unwrap();
+    assert_eq!(app.filter, "Example");
+    assert_eq!(
+        app.explore.query.play_history,
+        crate::explore::PlayHistory::Played
+    );
+    assert_eq!(app.explore.matches.len(), 1);
+    app.ai_leave_results();
+    app.ai.guide = Some(local.clone());
     let saved_bytes = std::fs::read(app.ai_guide_file()).unwrap();
     assert!(
         !String::from_utf8_lossy(&saved_bytes).contains("unmatched"),
@@ -904,6 +976,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(notice.contains("titles and played/unplayed status"));
     assert!(notice.contains(app.ai_provider().label()));
     assert_eq!(app.web_ai_guides().unwrap()["confirm"], notice);
+    assert_eq!(app.web_ai_guides().unwrap()["web_controls"], false);
     app.handle(Action::Quit);
     assert_eq!(app.screen, Screen::Browse);
     assert_eq!(
@@ -9830,6 +9903,39 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
         b"another system's list"
     );
 
+    // Rebuilding the same Pack from Web Access also acknowledges the catalogue
+    // reminder, but only after the cache and index have been installed cleanly.
+    app.message = None;
+    let old_location = app.catalogue_update.location.take();
+    let mut location = crate::catalogue_update::Location::new(
+        &root.join("systems.toml"),
+        &app.settings_path.with_file_name("degauss.toml"),
+    );
+    location.pending = vec!["NES".into()];
+    app.catalogue_update.location = Some(location);
+    let source_settings_before = app.settings.clone();
+    let stored_settings_before = std::fs::read(&app.settings_path).unwrap();
+    let job = web_acceptance_tests::command(&mut app, json!({"action":"rebuild","system":"NES"}));
+    let done = web_acceptance_tests::completed(&mut app, job);
+    assert!(done["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        app.settings, source_settings_before,
+        "a rebuild must not select a different source"
+    );
+    assert_eq!(
+        std::fs::read(&app.settings_path).unwrap(),
+        stored_settings_before,
+        "rebuilding a system must leave the saved preference file untouched"
+    );
+    assert!(app
+        .catalogue_update
+        .location
+        .as_ref()
+        .unwrap()
+        .pending
+        .is_empty());
+    app.catalogue_update.location = old_location;
+
     // Rebuild All reads the accepted system the ordinary way, into its
     // Pack cache and without its Pack: nothing is prepared unasked, and
     // what was written down about the Pack is left as it was. The rows
@@ -10189,6 +10295,34 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
     );
     assert_complete(&app, 3);
     capture_live_if_requested(&mut app, "source-auto-pack-rebuilt-with-problems");
+    app.message = None;
+    let old_location = app.catalogue_update.location.take();
+    let mut location = crate::catalogue_update::Location::new(
+        &root.join("systems.toml"),
+        &app.settings_path.with_file_name("degauss.toml"),
+    );
+    location.pending = vec!["NES".into()];
+    app.catalogue_update.location = Some(location);
+    let settings_before = std::fs::read(&app.settings_path).unwrap();
+    let job = web_acceptance_tests::command(&mut app, json!({"action":"rebuild","system":"NES"}));
+    let done = web_acceptance_tests::completed(&mut app, job);
+    assert!(
+        done["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(
+                |s| s.contains("Broken.zip") && s.contains("no valid end-of-directory record")
+            )),
+        "{done}"
+    );
+    assert_eq!(
+        app.catalogue_update.location.as_ref().unwrap().pending,
+        ["NES"],
+        "a partial Web rebuild must not clear the reminder"
+    );
+    assert_eq!(std::fs::read(&app.settings_path).unwrap(), settings_before);
+    app.catalogue_update.location = old_location;
     std::fs::remove_file(&broken).unwrap();
     app.message = None;
 

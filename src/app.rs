@@ -24542,7 +24542,11 @@ impl App {
                 AI_RESUME,
                 crate::ai_guides::HOME_CATEGORY,
                 &[],
-                self.ai_selected_pick().unwrap_or(self.ai.selected),
+                if self.ai.page == Some(AiPage::Story) {
+                    self.ai.selected
+                } else {
+                    self.ai_selected_pick().unwrap_or(self.ai.selected)
+                },
                 &self.left_at,
                 &self.category_system,
             );

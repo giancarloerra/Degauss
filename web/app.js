@@ -990,8 +990,9 @@ async function aiGuidesPage(route, epoch, statusReply) {
     return;
   }
   header('Discover with AI', button('Settings', () => go('ai-guides', { setup:true })));
-  if (data.busy) {
-    const status = notice(data.progress || 'Reading library…'), hash = location.hash;
+  if (data.busy || (data.confirm && data.web_controls === false)) {
+    const progress = value => value.busy ? (value.progress || 'Reading library…') : (value.confirm+' Continue on MiSTer.');
+    const status = notice(progress(data)), hash = location.hash;
     status.setAttribute('role','status');
     let timer, generation = 0;
     const current = id => id === generation && !!state.csrf && epoch === state.epoch && location.hash === hash;
@@ -1010,16 +1011,16 @@ async function aiGuidesPage(route, epoch, statusReply) {
         return;
       }
       if (!current(id)) return;
-      if (next.busy && next.operation_id===data.operation_id) { status.textContent=next.progress || 'Reading library…'; schedule(true); return; }
+      if ((next.busy || (next.confirm && next.web_controls === false)) && next.web_controls===data.web_controls && next.operation_id===data.operation_id) { status.textContent=progress(next); schedule(true); return; }
       ++generation;
       page.replaceChildren();
       await aiGuidesPage(route,epoch,next);
     }
-    page.append(status, button('Cancel', async () => {
+    page.append(status, ...(data.web_controls === false ? [] : [button('Cancel', async () => {
       const id=++generation; clearTimeout(timer); again.hidden=true;
       try { await action('ai-cancel',{operation_id:data.operation_id}); }
       catch (error) { if (current(id)) schedule(true); throw error; }
-    }),again);
+    })]),again);
     schedule(true);
     return;
   }
@@ -1097,7 +1098,7 @@ async function checkCatalogue() {
       const actions = data.busy ? [button('Cancel', async () => {
         await command('catalogue-cancel'); if (ownsEditor()) closeModal();
       })] : [
-        data.catalogue_revision ? button('Install', () => follow(command('catalogue-install',{revision:data.catalogue_revision})), true) : null,
+        data.catalogue_revision ? button('Install', () => follow(command('catalogue-install',{revision:data.catalogue_revision_exact ?? data.catalogue_revision})), true) : null,
         ...(data.changed || []).map(system => button('Rebuild '+system, async () => { closeModal(); await operation('rebuild',{system}); }))
       ];
       body.replaceChildren(notice(data.status), ...actions.filter(Boolean));

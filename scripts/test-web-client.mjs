@@ -497,6 +497,19 @@ test('a catalogue reply cannot reopen or repaint an editor that replaced it', as
   assert.equal(renders.at(-1)[0],'Checking');
 });
 
+test('catalogue installation keeps the legacy numeric wire value and does not round a large revision', async () => {
+  for (const [revision,exact] of [[2026112801,undefined],[Number('9007199254740993'),'9007199254740993']]) {
+    const editor={open:true};const requests=[];let install;
+    const ctx=vm.createContext({$:()=>editor,el:()=>({isConnected:false,replaceChildren(){}}),
+      modal:(_,body)=>{body.isConnected=true;},notice:s=>s,button:(label,run)=>{if(label==='Install')install=run;return {label};},
+      command:async (name,args)=>{requests.push([name,args]);return name==='catalogue-check'?{busy:false,status:'Available',catalogue_revision:revision,catalogue_revision_exact:exact}:{busy:false,status:'Done'};}});
+    vm.runInContext(section('async function checkCatalogue(', '\nfunction optionEditor('),ctx);
+    await ctx.checkCatalogue();await install();
+    assert.equal(requests[1][0],'catalogue-install');
+    assert.equal(requests[1][1].revision,exact ?? revision);
+  }
+});
+
 test('a completed guide save leaves a newer prompt editor and its draft open', async () => {
   const controls=new Map(), editor={open:false}, body={lastElementChild:null};
   let settle,submit,refreshes=0;
@@ -545,6 +558,18 @@ test('guide status failures retain Cancel, retry a read once, and never regenera
   assert.equal(line.role,'status','Guide progress and read errors are announced without moving focus');
   assert.ok(seen.includes(controls.get('Cancel')));assert.equal(controls.get('Check status').hidden,false);
   assert.deepEqual(calls,['ai-guides','ai-guides','ai-guides']);
+});
+
+test('Native-owned Discover confirmations remain readable without offering unusable browser controls', async () => {
+  const labels=[], timers=[];let line;
+  const ctx=vm.createContext({state:{epoch:1,csrf:'test'},location:{hash:'#ai-guides'},
+    $:()=>({append(){}}), header(){},notice:text=>(line={textContent:text,setAttribute(){}}),
+    button:label=>{labels.push(label);return {label};},setTimeout:cb=>(timers.push(cb),1),clearTimeout(){}});
+  vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
+  await ctx.aiGuidesPage({},1,{enabled:true,confirm:'Share with Claude?',web_controls:false,operation_id:'native'});
+  assert.match(line.textContent,/Share with Claude\?.*MiSTer/);
+  assert.ok(!labels.includes('Cancel') && !labels.includes('Back') && !labels.includes('Read whole catalogue'));
+  assert.equal(timers.length,1);
 });
 
 test('Home suppresses sidebar destinations, never same-named games or folders or an intentionally filed link', () => {

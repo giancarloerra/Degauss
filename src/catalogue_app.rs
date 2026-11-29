@@ -54,7 +54,16 @@ impl App {
             .collect()
     }
     fn catalogue_web_status(&self) -> JsonValue {
-        json!({"busy":self.catalogue_update.job.is_some(),"status":self.catalogue_update.status,"catalogue_revision":self.catalogue_update.release.as_ref().map(|r|r.meta.revision),"changed":self.catalogue_rebuilds()})
+        let revision = self
+            .catalogue_update
+            .release
+            .as_ref()
+            .map(|r| r.meta.revision);
+        let mut status = json!({"busy":self.catalogue_update.job.is_some(),"status":self.catalogue_update.status,"catalogue_revision":revision,"changed":self.catalogue_rebuilds()});
+        if let Some(n) = revision.filter(|n| *n > (1u64 << 53) - 1) {
+            status["catalogue_revision_exact"] = json!(n.to_string());
+        }
+        status
     }
     fn catalogue_web_command(
         &mut self,

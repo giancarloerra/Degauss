@@ -511,6 +511,13 @@ pub struct Source {
 }
 
 impl Source {
+    fn available_roots(&self) -> Vec<&str> {
+        std::iter::once(&self.config.path)
+            .chain(&self.config.extra_paths)
+            .map(String::as_str)
+            .filter(|p| std::path::Path::new(p).is_dir())
+            .collect()
+    }
     fn storage_available(&self) -> bool {
         std::iter::once(&self.config.path)
             .chain(&self.config.extra_paths)
@@ -541,10 +548,10 @@ impl Request {
     }
 
     pub(crate) fn source_signature(&self, source: &Source) -> String {
-        self.signature_with_storage(source, source.storage_available())
+        self.signature_with_storage(source, &source.available_roots())
     }
 
-    fn signature_with_storage(&self, source: &Source, available: bool) -> String {
+    fn signature_with_storage(&self, source: &Source, available: &[&str]) -> String {
         let mut paths = vec![crate::cache::system_path(&self.cache_dir, &source.id)];
         if source.pack.is_some() {
             paths = vec![
@@ -672,10 +679,21 @@ pub(crate) fn read_source(
     crate::cache::SystemCache,
     Option<crate::artwork_pack::Provider>,
 )> {
+    read_source_available(request, source, source.storage_available())
+}
+
+fn read_source_available(
+    request: &Request,
+    source: &Source,
+    available: bool,
+) -> Result<(
+    crate::cache::SystemCache,
+    Option<crate::artwork_pack::Provider>,
+)> {
     if let Some(error) = &source.error {
         return Err(DegaussError::unsupported("selected data source", error));
     }
-    if !source.storage_available() {
+    if !available {
         return Err(DegaussError::unsupported(
             "indexed storage",
             "game storage is unavailable",
@@ -734,10 +752,20 @@ fn deduplicate(
     mut entries: Vec<Entry>,
     cancelled: &AtomicBool,
     notices: &mut Vec<String>,
+    offline_roots: &[PathBuf],
 ) -> Result<Option<Vec<Entry>>> {
     entries.sort_by_cached_key(|entry| match &entry.row.kind {
-        Kind::Play(Launch::File(path)) => (path.components().count(), entry.key()),
-        _ => (0, entry.key()),
+        Kind::Play(Launch::File(path)) => (
+            offline_roots.iter().any(|root| path.starts_with(root)),
+            path.components().count(),
+            entry.key(),
+        ),
+        Kind::Play(Launch::AmigaVision { install, .. }) => (
+            offline_roots.iter().any(|root| install.starts_with(root)),
+            0,
+            entry.key(),
+        ),
+        _ => (false, 0, entry.key()),
     });
     let mut identities = std::collections::HashMap::new();
     let mut games: Vec<Entry> = Vec::with_capacity(entries.len());
@@ -905,8 +933,14 @@ impl SharedCatalogue {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
+        // Normal gameplay exits this process. Only retry the ledger here when
+        // the previous projection actually reported a read failure.
+        let repaired = slot.as_ref().is_some_and(|c| c.played_error.is_some())
+            && crate::history::Played::load(&request.cache_dir.with_file_name("last-played.toml"))
+                .is_ok();
         if let Some(previous) = slot.as_ref().filter(|c| {
-            c.signatures == signatures
+            !repaired
+                && c.signatures == signatures
                 && c.names == request.names
                 && c.mra_filenames == request.mra_filenames
         }) {
@@ -915,7 +949,9 @@ impl SharedCatalogue {
                 rebuilt: false,
             }));
         }
-        let Some(data) = load_indexed(request, signatures, cancelled, progress, &mut slot)? else {
+        let mut fresh = None;
+        let reuse = if repaired { &mut fresh } else { &mut *slot };
+        let Some(data) = load_indexed(request, signatures, cancelled, progress, reuse)? else {
             return Ok(None);
         };
         let rebuilt = data.rebuilt;
@@ -969,25 +1005,21 @@ fn load_indexed(
         }
         let mut notices = Vec::new();
         let mut entries = Vec::new();
-        let (cache, provider) = match read_source(&request, source) {
+        // Keep the root state observed at the actual read, including when a
+        // drive connects or disconnects between the stamp and the worker.
+        let available = source.available_roots();
+        signatures.insert(
+            source.id.clone(),
+            request.signature_with_storage(source, &available),
+        );
+        let (cache, provider) = match read_source_available(&request, source, !available.is_empty())
+        {
             Ok(data) => data,
             Err(error) => {
                 // A failed read is not an observation of this index's contents.
                 // Leave just its stamp unpublished so the next reader retries it.
                 if matches!(error, DegaussError::Io { .. }) {
                     signatures.remove(&source.id);
-                } else if matches!(
-                    error,
-                    DegaussError::Unsupported {
-                        what: "indexed storage",
-                        ..
-                    }
-                ) {
-                    // Record the offline state actually observed by the reader.
-                    signatures.insert(
-                        source.id.clone(),
-                        request.signature_with_storage(source, false),
-                    );
                 }
                 let notice = match error {
                     DegaussError::Unsupported {
@@ -1000,6 +1032,7 @@ fn load_indexed(
                 continue;
             }
         };
+        let mut offline_roots = Vec::new();
         let mut pending = vec![crate::browse::start_for(&source.config)];
         let mut visited = HashSet::new();
         while let Some(place) = pending.pop() {
@@ -1030,7 +1063,16 @@ fn load_indexed(
                 }
                 match &row.kind {
                     Kind::Up => {}
-                    Kind::Enter(place) => pending.push(place.clone()),
+                    Kind::Enter(child) => {
+                        if place == crate::browse::Place::Roots
+                            && !available
+                                .iter()
+                                .any(|p| std::path::Path::new(p) == child.path())
+                        {
+                            offline_roots.push(child.path().to_owned());
+                        }
+                        pending.push(child.clone());
+                    }
                     Kind::Play(_) => {
                         // Descriptions are read on demand by the common information worker.
                         row.details.desc.clear();
@@ -1059,7 +1101,7 @@ fn load_indexed(
             }
         }
         progress(format!("{}: checking duplicate references", source.name));
-        let Some(entries) = deduplicate(entries, cancelled, &mut notices)? else {
+        let Some(entries) = deduplicate(entries, cancelled, &mut notices, &offline_roots)? else {
             return Ok(None);
         };
         catalogue.entries.extend(entries);
@@ -1295,7 +1337,7 @@ mod tests {
         other.system = "Other".into();
         entries.push(other);
         let mut catalogue = Catalogue {
-            entries: deduplicate(entries, &AtomicBool::new(false), &mut Vec::new())
+            entries: deduplicate(entries, &AtomicBool::new(false), &mut Vec::new(), &[])
                 .unwrap()
                 .unwrap(),
             ..Default::default()
@@ -1332,11 +1374,14 @@ mod tests {
             paths,
             "presentation never changes launch identity"
         );
-        assert!(
-            deduplicate(catalogue.entries, &AtomicBool::new(true), &mut Vec::new())
-                .unwrap()
-                .is_none()
-        );
+        assert!(deduplicate(
+            catalogue.entries,
+            &AtomicBool::new(true),
+            &mut Vec::new(),
+            &[]
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[cfg(unix)]
@@ -1359,7 +1404,7 @@ mod tests {
             entries.push(row);
         }
         assert_eq!(
-            deduplicate(entries, &AtomicBool::new(false), &mut Vec::new())
+            deduplicate(entries, &AtomicBool::new(false), &mut Vec::new(), &[])
                 .unwrap()
                 .unwrap()
                 .len(),
@@ -1384,7 +1429,7 @@ mod tests {
             game.played = folder == "Organised";
             entries.push(game);
         }
-        let rows = deduplicate(entries, &AtomicBool::new(false), &mut Vec::new())
+        let rows = deduplicate(entries, &AtomicBool::new(false), &mut Vec::new(), &[])
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1448,7 +1493,7 @@ mod tests {
         })
         .collect();
         assert_eq!(
-            deduplicate(entries, &AtomicBool::new(false), &mut Vec::new())
+            deduplicate(entries, &AtomicBool::new(false), &mut Vec::new(), &[])
                 .unwrap()
                 .unwrap()
                 .len(),
@@ -1472,7 +1517,7 @@ mod tests {
             entries.push(game);
         }
         let mut notices = Vec::new();
-        let games = deduplicate(entries, &AtomicBool::new(false), &mut notices)
+        let games = deduplicate(entries, &AtomicBool::new(false), &mut notices, &[])
             .unwrap()
             .unwrap();
         assert_eq!(games.len(), 1);
@@ -1495,7 +1540,7 @@ mod tests {
         let mut copy = game.clone();
         copy.row.kind = Kind::Play(Launch::File(root.path().join("Missing.zip/Copy/Game.nes")));
         let mut notices = Vec::new();
-        let games = deduplicate(vec![game, copy], &AtomicBool::new(false), &mut notices)
+        let games = deduplicate(vec![game, copy], &AtomicBool::new(false), &mut notices, &[])
             .unwrap()
             .unwrap();
         assert_eq!(games.len(), 1, "the accepted library index supplies names and launch references, not a fresh filesystem audit");
@@ -1509,7 +1554,7 @@ mod tests {
         std::fs::write(&path, b"<mistergamedescription><rbf").unwrap();
         let mut game = entry("NES", "Game", None, "", "");
         game.row.kind = Kind::Play(Launch::File(path));
-        assert!(deduplicate(vec![game], &AtomicBool::new(false), &mut Vec::new()).is_err());
+        assert!(deduplicate(vec![game], &AtomicBool::new(false), &mut Vec::new(), &[]).is_err());
     }
 
     #[cfg(unix)]
@@ -1529,6 +1574,7 @@ mod tests {
             vec![linked, original],
             &AtomicBool::new(false),
             &mut Vec::new(),
+            &[],
         )
         .unwrap()
         .unwrap();
@@ -1559,7 +1605,7 @@ mod tests {
             rows.push(row);
         }
         assert_eq!(
-            deduplicate(rows, &AtomicBool::new(false), &mut Vec::new())
+            deduplicate(rows, &AtomicBool::new(false), &mut Vec::new(), &[])
                 .unwrap()
                 .unwrap()
                 .len(),
@@ -1580,7 +1626,7 @@ mod tests {
         let mut game = entry("ao486", "Command & Conquer Red Alert", None, "", "");
         game.row.kind = Kind::Play(Launch::File(path));
         let mut notices = Vec::new();
-        let games = deduplicate(vec![game], &AtomicBool::new(false), &mut notices)
+        let games = deduplicate(vec![game], &AtomicBool::new(false), &mut notices, &[])
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1874,6 +1920,156 @@ mod tests {
     }
 
     #[test]
+    fn available_duplicate_root_supplies_the_launch_without_losing_play_marks_or_reopening_zips() {
+        let (root, mut initial) = fixture();
+        initial.sources.truncate(1);
+        let cache_dir = initial.cache_dir.clone();
+        let src = &mut initial.sources[0];
+        let primary = PathBuf::from(&src.config.path);
+        let other = root.path().join("extra").join("NES");
+        std::fs::create_dir_all(&other).unwrap();
+        for p in [&primary, &other] {
+            std::fs::write(p.join("Orbit.nes"), b"media").unwrap();
+        }
+        src.config
+            .extra_paths
+            .push(other.to_string_lossy().into_owned());
+        let archive = other.join("Games.zip");
+        std::fs::write(
+            &archive,
+            crate::zip::tests_archive(&["Inside.nes", "Sibling.nes"], false),
+        )
+        .unwrap();
+        let config = src.config.clone();
+        let rebuild = || {
+            let library = crate::browse::Library::open(&config).unwrap();
+            crate::cache::save_system(&cache_dir, "NES", &crate::cache::build_system(&library))
+                .unwrap();
+        };
+        rebuild();
+        crate::history::Played::record(
+            &cache_dir.with_file_name("last-played.toml"),
+            &crate::history::Entry {
+                system: "NES".into(),
+                name: "Orbit".into(),
+                launch: Launch::File(primary.join("Orbit.nes")),
+            },
+        )
+        .unwrap();
+        let request = || Request {
+            sources: initial.sources.clone(),
+            cache_dir: cache_dir.clone(),
+            hidden: HashSet::new(),
+            language: None,
+            names: Default::default(),
+            mra_filenames: false,
+            previous: None,
+        };
+        let shared = SharedCatalogue::default();
+        let stop = AtomicBool::new(false);
+        let expect = |snapshot: &Catalogue, path: &std::path::Path| {
+            let rows:Vec<_>=snapshot.entries.iter().filter(|e|matches!(&e.row.kind,Kind::Play(Launch::File(p)) if p.ends_with("Orbit.nes"))).collect();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].played);
+            assert_eq!(
+                rows[0].row.kind,
+                Kind::Play(Launch::File(path.join("Orbit.nes")))
+            );
+        };
+        let first = shared.read(request(), &stop, |_| {}).unwrap().unwrap();
+        expect(&first, &primary);
+        let offline = primary.with_extension("disconnected");
+        std::fs::rename(&primary, &offline).unwrap();
+        let next = shared.read(request(), &stop, |_| {}).unwrap().unwrap();
+        expect(&next, &other);
+        std::fs::rename(&offline, &primary).unwrap();
+        let restored = shared.read(request(), &stop, |_| {}).unwrap().unwrap();
+        expect(&restored, &primary);
+        std::fs::write(
+            &archive,
+            crate::zip::tests_archive(&["Replacement.nes", "Sibling.nes"], false),
+        )
+        .unwrap();
+        let warm = shared
+            .read(request(), &stop, |_| {
+                panic!("a prompt must not rescan the archive")
+            })
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&warm.data, &restored.data));
+        assert!(crate::zip::validate_member_for_launch(&archive.join("Inside.nes")).is_err());
+        rebuild();
+        let rebuilt = shared.read(request(), &stop, |_| {}).unwrap().unwrap();
+        for (member, expected) in [
+            ("Inside.nes", false),
+            ("Replacement.nes", true),
+            ("Sibling.nes", true),
+        ] {
+            assert_eq!(rebuilt.entries.iter().any(|e| matches!(&e.row.kind,Kind::Play(Launch::File(p)) if p==&archive.join(member))),expected);
+        }
+    }
+
+    #[test]
+    fn repaired_play_ledger_refreshes_marks_even_if_only_another_system_was_rebuilt() {
+        for other_changed in [false, true] {
+            let (root, initial) = fixture();
+            let recent = initial.cache_dir.with_file_name("last-played.toml");
+            let ledger = recent.with_file_name("played-games.toml");
+            std::fs::write(&ledger, "[broken").unwrap();
+            let request = |change: bool| {
+                let mut sources = initial.sources.clone();
+                if change {
+                    sources[1].revision += 1;
+                }
+                Request {
+                    sources,
+                    cache_dir: initial.cache_dir.clone(),
+                    hidden: HashSet::new(),
+                    language: None,
+                    names: Default::default(),
+                    mra_filenames: false,
+                    previous: None,
+                }
+            };
+            let shared = SharedCatalogue::default();
+            let stop = AtomicBool::new(false);
+            assert!(shared
+                .read(request(false), &stop, |_| {})
+                .unwrap()
+                .unwrap()
+                .played_error
+                .is_some());
+            std::fs::rename(&ledger, ledger.with_extension("bad")).unwrap();
+            let launch = Launch::File(root.path().join("NES/Alpha.nes"));
+            crate::history::Played::record(
+                &recent,
+                &crate::history::Entry {
+                    system: "NES".into(),
+                    name: "Alpha".into(),
+                    launch: launch.clone(),
+                },
+            )
+            .unwrap();
+            let repaired = shared
+                .read(request(other_changed), &stop, |_| {})
+                .unwrap()
+                .unwrap();
+            assert!(repaired.played_error.is_none());
+            assert!(repaired
+                .entries
+                .iter()
+                .any(|e| e.played && e.row.kind == Kind::Play(launch.clone())));
+            let warm = shared
+                .read(request(other_changed), &stop, |_| {
+                    panic!("repaired history must be reusable")
+                })
+                .unwrap()
+                .unwrap();
+            assert!(Arc::ptr_eq(&warm.data, &repaired.data));
+        }
+    }
+
+    #[test]
     fn shared_explorer_reuses_the_same_rows_without_rereading_indexes_and_updates_only_changed_sources(
     ) {
         let (_root, initial) = fixture();
@@ -2051,6 +2247,24 @@ mod tests {
             .unwrap();
         assert_eq!(read.as_slice(), std::slice::from_ref(&source.name));
         assert!(online.omitted.is_empty() && online.entries.len() == first.entries.len());
+        let attached_during_read = SharedCatalogue::default();
+        std::fs::rename(mount, &disconnected).unwrap();
+        let recovered = attached_during_read
+            .read(request(), &cancel, |s| {
+                if s == source.name {
+                    std::fs::rename(&disconnected, mount).unwrap();
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert!(recovered.omitted.is_empty());
+        let already_online = attached_during_read
+            .read(request(), &cancel, |_| {
+                panic!("successful read must carry its online stamp")
+            })
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&recovered.data, &already_online.data));
     }
 
     #[test]

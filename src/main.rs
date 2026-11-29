@@ -732,7 +732,9 @@ fn check_install(config_path: &Path, selected_systems: Option<&Path>) -> Result<
         .map(Path::to_path_buf)
         .unwrap_or_else(|| dir.join("systems.toml"));
     match std::fs::metadata(&systems_path) {
-        Ok(_) => match catalogue_update::Location::new(&systems_path, config_path).open() {
+        Ok(_) => match catalogue_update::Location::new(&systems_path, config_path).open_reporting(
+            |reason| problems.push(format!("installed catalogue rejected: {reason}")),
+        ) {
             Ok(table) => {
                 println!("systems.toml present, parses, {} systems", table.len());
                 if let Some((config, origin)) = &checked_config {

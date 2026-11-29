@@ -164,7 +164,7 @@ impl ExportCache {
         let path = dir.join("ai-catalogue-v1.bin");
         let mut h = Sha256::new();
         // Naming changes invalidate the export without forcing a library-index rebuild.
-        h.update(b"discovery-title-rules:4\0");
+        h.update(b"discovery-title-rules:5\0");
         for (s, sig) in &catalogue.signatures {
             h.update(s);
             h.update([0]);
@@ -733,11 +733,19 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
             .len()
             > 1;
         let base = rows[0].label.clone();
+        // Even without a single unambiguous launch, an indexed title is not
+        // available to another game's generated filename.
+        result
+            .entry(system.clone())
+            .or_default()
+            .entry(base.clone())
+            .or_default();
         // Several MRA filenames can share one real indexed game name. Keep that name
         // on its normal launch, and use the other actual filenames as alternate titles.
         // Different dated games with the same title still need their disambiguators.
         let arcade_anchor = (different && !years && rows.iter().all(|r| r.mra)).then(|| {
             rows.iter()
+                .take_while(|r| r.mra_priority == rows[0].mra_priority)
                 .find(|r| r.disk.eq_ignore_ascii_case(&base))
                 .unwrap_or(&rows[0])
                 .disk
@@ -785,6 +793,7 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
     for (system, other) in alternates {
         let titles = result.entry(system).or_default();
         let mut occupied: HashSet<String> = titles.keys().map(|n| n.to_lowercase()).collect();
+        titles.retain(|_, ids| !ids.is_empty());
         let other: Vec<_> = other.into_iter().collect();
         let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, ((_, key), _)) in other.iter().enumerate() {

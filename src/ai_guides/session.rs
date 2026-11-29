@@ -391,21 +391,26 @@ fn exchange(
         let attach = !s.attached;
         // A new thread doesn't inherit the old conversation. Restore the last recommendations
         // as history, never as an instruction attached to an ordinary prompt.
-        let history = if !attach {
+        let previous = if !attach {
             None
         } else if let Some(old) = &s.last {
-            Some((
-                old.question.as_str(),
-                json!({"previously_recommended":old.picks}),
-            ))
+            Some((old.question.as_str(), &old.picks))
         } else if brief.again && !brief.previous.is_empty() {
-            Some((
-                brief.asked.question.as_str(),
-                json!({"previously_recommended":brief.previous}),
-            ))
+            Some((brief.asked.question.as_str(), &brief.previous))
         } else {
             None
         };
+        let history = previous.and_then(|(question, picks)| {
+            let current: Vec<_> = picks
+                .iter()
+                .filter_map(|(system, title)| {
+                    export
+                        .matched_pick(system, title)
+                        .map(|(system, title, _)| (system, title))
+                })
+                .collect();
+            (!current.is_empty()).then(|| (question, json!({"previously_recommended":current})))
+        });
         let send_history = attach || s.history_digest.as_deref() != Some(&export.history_digest);
         let messages = inputs(
             p,

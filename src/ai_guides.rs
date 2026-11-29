@@ -338,6 +338,11 @@ impl Guide {
                     "None of the recommended games matched the requested play history ({}).",
                     self.play_history.label()
                 );
+            } else if filtered {
+                self.intro = format!(
+                    "Showing only recommendations matching your play history ({}).",
+                    self.play_history.label()
+                );
             }
         }
         Ok(())

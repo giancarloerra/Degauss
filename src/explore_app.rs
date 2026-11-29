@@ -349,7 +349,11 @@ impl App {
                     self.touch_selection();
                     if let Some(catalogue) = &self.explore.catalogue {
                         if catalogue.rebuilt && !catalogue.omitted.is_empty() {
-                            self.message = Some(format!("{} games available. {} notices about omitted indexed sources, folders or games.\n{}\nActions: Indexed Coverage for the complete report.", catalogue.entries.len(), catalogue.omitted.len(), catalogue.omitted[0]));
+                            let coverage = format!("{} games available. {} notices about omitted indexed sources, folders or games.\n{}\nActions: Indexed Coverage for the complete report.", catalogue.entries.len(), catalogue.omitted.len(), catalogue.omitted[0]);
+                            self.message = Some(match self.message.take() {
+                                Some(reason) => format!("{reason}\n\n{coverage}"),
+                                None => coverage,
+                            });
                         }
                     }
                 }

@@ -372,6 +372,7 @@ impl App {
                 source,
                 location.as_deref(),
                 picture_type,
+                true,
             ),
             WebCommand::PackMatches { game, search } => {
                 if self.kiosk_locked {
@@ -490,6 +491,7 @@ impl App {
         source: crate::web::api::GameDataSource,
         location: Option<&str>,
         kind: Option<crate::artwork_pack::PictureType>,
+        save_choice: bool,
     ) -> std::result::Result<JsonValue, WebError> {
         use crate::web::api::GameDataSource;
         self.web_check_revision(revision)?;
@@ -554,7 +556,13 @@ impl App {
         let systems = self
             .all_systems
             .iter()
-            .filter(|found| crate::artwork_pack::source_group(&found.def.id) == Some(group))
+            .filter(|found| {
+                if save_choice {
+                    crate::artwork_pack::source_group(&found.def.id) == Some(group)
+                } else {
+                    found.def.id == system
+                }
+            })
             .map(|found| crate::source_cache::System {
                 id: found.def.id.clone(),
                 name: found.name().into(),
@@ -573,7 +581,13 @@ impl App {
         })
         .map_err(web_error)?;
         let id = self.web_new_job("Preparing game data source");
-        self.web.source_job = Some((id, group.into(), self.web_revision(), inherit_type, job));
+        self.web.source_job = Some((
+            id,
+            group.into(),
+            self.web_revision(),
+            save_choice.then_some(inherit_type),
+            job,
+        ));
         Ok(json!({"job":id}))
     }
 
@@ -844,16 +858,24 @@ impl App {
                     let result = (|| {
                         self.web_check_revision(&revision)?;
                         let (settings, label) =
-                            source_choice(&self.settings, &group, &target, inherit);
-                        let (caches, storage_warnings) = prepared
-                            .with_settings(&self.settings_path, &settings)
-                            .and_then(crate::cache::PreparedCacheGroup::install)
-                            .map_err(web_error)?;
-                        self.settings = settings;
-                        match &target {
-                            crate::source_cache::Target::Gamelist => self.clear_group_roots(&group),
-                            crate::source_cache::Target::ArtworkPack { docs_root, .. } => {
-                                self.set_group_root(&group, &docs_root.to_string_lossy())
+                            source_choice(&self.settings, &group, &target, inherit.unwrap_or(false));
+                        let prepared = if inherit.is_some() {
+                            prepared
+                                .with_settings(&self.settings_path, &settings)
+                                .map_err(web_error)?
+                        } else {
+                            prepared
+                        };
+                        let (caches, storage_warnings) = prepared.install().map_err(web_error)?;
+                        if inherit.is_some() {
+                            self.settings = settings;
+                            match &target {
+                                crate::source_cache::Target::Gamelist => {
+                                    self.clear_group_roots(&group)
+                                }
+                                crate::source_cache::Target::ArtworkPack { docs_root, .. } => {
+                                    self.set_group_root(&group, &docs_root.to_string_lossy())
+                                }
                             }
                         }
                         let index_result = if let Some(index) = self.index.as_mut() {
@@ -867,6 +889,11 @@ impl App {
                         self.artwork_source_errors.remove(&group);
                         self.source_recovery_suppressed.remove(&group);
                         index_result?;
+                        if self.index.is_some() && warnings.is_empty() && storage_warnings.is_empty() {
+                            for staged in &caches {
+                                self.catalogue_update.record_rebuild(&staged.id);
+                            }
+                        }
                         Ok(
                             json!({"source":label,"warnings":warnings.into_iter().chain(storage_warnings).collect::<Vec<_>>(),"revision":self.web_revision()}),
                         )

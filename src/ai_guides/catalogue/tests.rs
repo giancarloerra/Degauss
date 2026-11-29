@@ -470,6 +470,47 @@ fn catalogue_primary_console_title_keeps_its_own_launch_over_a_generated_filenam
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn indexed_group_names_and_normal_arcade_timing_beat_generated_aliases() {
+    let root = testdir();
+    let mut rows = Vec::new();
+    for (system, title, dir, file) in [
+        ("NES", "Quest", "one", "Quest.nes"),
+        ("NES", "Quest", "one", "Quest Deluxe.nes"),
+        ("NES", "Quest Deluxe", "two", "Quest Deluxe A.nes"),
+        ("NES", "Quest Deluxe", "two", "Quest Deluxe B.nes"),
+        (
+            "Arcade",
+            "Orbit Pilot",
+            "_alternatives",
+            "Orbit Pilot (480i).mra",
+        ),
+        (
+            "Arcade",
+            "Orbit Pilot",
+            "arcade",
+            "Orbit Pilot (Other Maker).mra",
+        ),
+    ] {
+        let p = root.join(dir).join(file);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, b"game").unwrap();
+        rows.push((
+            system.into(),
+            system.into(),
+            String::new(),
+            row(title, Kind::Play(Launch::File(p))),
+        ));
+    }
+    let c = Catalogue::ranked_games(rows.into_iter());
+    let e = Export::new(build(&c, &AtomicBool::new(false)).unwrap()).unwrap();
+    assert!(e.lookup("NES", "Quest Deluxe").is_none());
+    assert_eq!(e.lookup("NES", "Quest (Quest Deluxe)"), Some(1));
+    assert_eq!(e.lookup("NES", "Quest Deluxe A"), Some(2));
+    assert_eq!(e.lookup("Arcade", "Orbit Pilot"), Some(5));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn physical_targets_are_stable_for_links_and_case_aliases() {

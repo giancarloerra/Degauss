@@ -49,6 +49,7 @@ pub enum Operation {
         folder: Option<PathBuf>,
     },
     Game {
+        guide_id: Option<String>,
         system: String,
         launch: crate::browse::Launch,
         details_system: String,
@@ -332,6 +333,7 @@ impl LibraryState {
                 })
             }
             Operation::Game {
+                guide_id,
                 system,
                 launch,
                 details_system,
@@ -421,7 +423,7 @@ impl LibraryState {
                     || is_favorite(&snapshot.favorites, &row);
                 Ok(Page {
                     entries: vec![entry(&system, &source.name, row, &[])],
-                    data: json!({"single_game":true,"notices":notices}),
+                    data: json!({"single_game":true,"notices":notices,"guide_id":guide_id}),
                 })
             }
             Operation::Browse {
