@@ -24004,6 +24004,16 @@ impl App {
         });
         let mut ini_chord = IniChord::default();
         let mut duplicates = DuplicateGuard::new();
+        enum DiscoverResultFrame {
+            AwaitingPaint,
+            Presented(std::time::SystemTime),
+        }
+        let mut discover_frame = None;
+        let showing_discover_results = |app: &Self| {
+            app.screen == Screen::Browse
+                && app.ai.page.is_none()
+                && app.ai.previous_explore.is_some()
+        };
         let mut first_frame_done = false;
         // Dropped for good if the device ever declines, so a framebuffer
         // without the ioctl costs one failed call rather than one per frame.
@@ -24096,6 +24106,9 @@ impl App {
             repeater.set_hold_context(self.selection_revision);
             repeater.set_hold_shortcuts(self.available_hold_shortcuts());
             let controller_mapping = self.controller_mapping();
+            if discover_frame.is_some() && !showing_discover_results(self) {
+                discover_frame = None;
+            }
             let (edges, device_lost) = poll_input();
             if self.controllers.reset_input {
                 repeater.clear_all();
@@ -24120,6 +24133,31 @@ impl App {
                     })
                 {
                     continue;
+                }
+                // A Select can arrive between the previous input read and the
+                // first answer frame. Do not apply it to a game the user had
+                // not seen, or let it suppress a fresh press as a duplicate.
+                if let Some(frame) = &discover_frame {
+                    let stale = match frame {
+                        DiscoverResultFrame::AwaitingPaint => true,
+                        DiscoverResultFrame::Presented(shown) => {
+                            // evdev uses real time; a clock set back must not lock out Select.
+                            at < *shown && std::time::SystemTime::now() >= *shown
+                        }
+                    };
+                    if stale && showing_discover_results(self) {
+                        let mapped = if input_edge.controller {
+                            controller_mapping.map_edge(input_edge.edge)
+                        } else {
+                            input_edge.edge
+                        };
+                        if matches!(
+                            mapped,
+                            KeyEdge::Down(Action::Accept) | KeyEdge::Up(Action::Accept)
+                        ) {
+                            continue;
+                        }
+                    }
                 }
                 // Some controllers deliver one press as two very fast press
                 // and release pairs. The second pair is dropped here, before
@@ -24198,7 +24236,11 @@ impl App {
             }
             // Input must act on the picture already drawn, not on a worker
             // result that has not reached the framebuffer yet.
+            let was_native_working = !self.ai.web_only && self.ai.page == Some(AiPage::Working);
             self.ai_poll();
+            if was_native_working && showing_discover_results(self) {
+                discover_frame = Some(DiscoverResultFrame::AwaitingPaint);
+            }
             self.poll_saver_job();
             if let Some(outcome) = self.poll_boot_launch(now) {
                 self.save_settings();
@@ -24309,6 +24351,10 @@ impl App {
 
             let drew = if let Some(work) = presenter.draw(&self.window, surface)? {
                 surface.present()?;
+                if matches!(discover_frame, Some(DiscoverResultFrame::AwaitingPaint)) {
+                    discover_frame =
+                        Some(DiscoverResultFrame::Presented(std::time::SystemTime::now()));
+                }
                 self.index_frame_presented();
                 if self.screen == Screen::Browse
                     && self.in_misterzine_browser()

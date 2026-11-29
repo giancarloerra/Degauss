@@ -1233,10 +1233,42 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         recent: vec![],
         asked: None,
     };
-    let mut surface =
-        crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Xrgb8888);
+    // Time the delayed input at the framebuffer boundary, after the poll
+    // returned empty but before the first pixel of the answer is written.
+    struct TimedSurface<'a> {
+        inner: crate::surface::MemorySurface,
+        first_write: &'a std::cell::Cell<Option<std::time::SystemTime>>,
+    }
+    impl Surface for TimedSurface<'_> {
+        fn geometry(&self) -> crate::surface::Geometry {
+            self.inner.geometry()
+        }
+        fn back_buffer(&mut self) -> &mut [u8] {
+            if self.first_write.get().is_none() {
+                self.first_write.set(Some(std::time::SystemTime::now()));
+            }
+            self.inner.back_buffer()
+        }
+        fn present(&mut self) -> crate::error::Result<()> {
+            self.inner.present()
+        }
+    }
+    let first_write = std::cell::Cell::new(None);
+    let mut surface = TimedSurface {
+        inner: crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Xrgb8888),
+        first_write: &first_write,
+    };
     let mut presenter = Presenter::new(surface.geometry(), PresentMode::Direct);
-    for press_frame in [1, 2] {
+    for (press_frame, swap) in [(1, false), (3, false), (3, true)] {
+        if app.ai.previous_explore.is_some() {
+            assert!(app.ai_leave_results());
+        }
+        app.settings.swap_a_b = Some(swap);
+        let (accept, physical, key_code) = if swap {
+            (Action::Quit, crate::settings::HoldButton::B, 1)
+        } else {
+            (Action::Accept, crate::settings::HoldButton::A, 28)
+        };
         app.ai_menu(AiPage::Working);
         app.menu_list
             .select(app.menu.iter().position(|s| s == "Cancel").unwrap());
@@ -1244,6 +1276,7 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         app.window.request_redraw();
         assert!(presenter.draw(&app.window, &mut surface).unwrap().is_some());
         surface.present().unwrap();
+        first_write.set(None);
         app.ai.job = Some(guides::Job::with_queued_answer(answer.clone()));
         let mut input_frame = 0;
         let mut owner_frames = 0;
@@ -1252,19 +1285,30 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
                 &mut surface,
                 || {
                     input_frame += 1;
-                    let edges = if input_frame == press_frame {
-                        let at = std::time::SystemTime::now();
-                        [KeyEdge::Down(Action::Accept), KeyEdge::Up(Action::Accept)]
+                    let delayed = press_frame == 3 && input_frame == 2;
+                    let edges = if input_frame == press_frame || delayed {
+                        let at = if delayed {
+                            first_write
+                                .get()
+                                .expect("the answer was rendered after the previous input read")
+                        } else {
+                            std::time::SystemTime::now()
+                        };
+                        [KeyEdge::Down(accept), KeyEdge::Up(accept)]
                             .map(|edge| {
                                 (
                                     InputEdge {
                                         edge,
-                                        physical_button: Some(crate::settings::HoldButton::A),
+                                        physical_button: Some(physical),
                                         controller: true,
                                         source_node: None,
-                                        key_code: 28,
+                                        key_code,
                                     },
-                                    at,
+                                    if delayed && matches!(edge, KeyEdge::Up(_)) {
+                                        std::time::SystemTime::now()
+                                    } else {
+                                        at
+                                    },
                                 )
                             })
                             .into()
@@ -1290,6 +1334,10 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             );
             assert!(app.ai.page == Some(AiPage::Prompts));
         } else {
+            assert_eq!(
+                input_frame, 3,
+                "a queued press from before the answer was drawn must not launch it: {outcome:?}"
+            );
             assert!(
                 matches!(&outcome, Outcome::Launch { name, .. } if name == &answer.games[0].row.name),
                 "a fresh A after the answer was displayed must launch its own game: {outcome:?}, {:?}",
