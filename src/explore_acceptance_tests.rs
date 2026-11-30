@@ -1,5 +1,114 @@
 use super::*;
 
+/// Run each surface in a separate process with private writable cache storage.
+/// The test configuration must use the inert key below and contain no provider
+/// sessions. Both paths stop at consent, without contacting a provider.
+#[test]
+#[ignore = "requires an explicitly isolated, indexed test configuration"]
+fn discover_reopens_the_shared_catalogue_on_device() {
+    let directory = PathBuf::from(
+        std::env::var_os("DEGAUSS_TEST_SEARCH_CONFIG").expect("isolated test configuration"),
+    );
+    assert_eq!(
+        std::fs::read(directory.join("search-test.marker")).unwrap(),
+        b"isolated catalogue acceptance\n"
+    );
+    let cache = directory.join("cache");
+    assert!(std::fs::read_dir(&cache).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("ai-session-")));
+    let web = match std::env::var("DEGAUSS_TEST_SEARCH_SURFACE")
+        .unwrap()
+        .as_str()
+    {
+        "web" => true,
+        "native" => false,
+        other => panic!("unexpected surface: {other}"),
+    };
+    let args = crate::Args {
+        config: Some(directory.join("degauss.toml")),
+        systems: Some(directory.join("systems.toml")),
+        ..Default::default()
+    };
+    let mut app = crate::build_app(
+        crate::load_everything(&args).unwrap(),
+        352,
+        240,
+        slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        guides::key(app.ai_dir(), app.ai_provider()).unwrap(),
+        "offline-catalogue-acceptance"
+    );
+    let search = cache.join("explore-catalogue.bin");
+    let export = cache.join("ai-catalogue-v1.bin");
+    let existing = search.is_file() && export.is_file();
+    let start = Instant::now();
+    if web {
+        assert!(app
+            .web_command(WebCommand::AiGenerate {
+                question: "Which games are in my library?".into(),
+                whole: false
+            })
+            .is_ok());
+    } else {
+        app.ai_open(AiPage::Prompts);
+        let choice = app
+            .menu
+            .iter()
+            .position(|s| s == guides::PROMPTS[0].0)
+            .unwrap();
+        app.ai_choose(AiPage::Prompts, choice).unwrap();
+    }
+    let mut folder_progress = false;
+    while app.ai.job.is_some() {
+        app.ai_poll();
+        folder_progress |= app.ai.progress.starts_with("Reading indexed games:");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(420),
+            "catalogue preparation timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let view = app.web_ai_guides().unwrap();
+    assert_eq!(view["web_controls"], web);
+    assert!(view["error"].is_null(), "{}", view["error"]);
+    let notice = view["confirm"]
+        .as_str()
+        .expect("confirmation before any provider call");
+    assert!(notice.contains("titles") && notice.contains("played/unplayed"));
+    assert!(search.is_file() && export.is_file());
+    if existing {
+        assert!(
+            !folder_progress,
+            "a valid saved mapping must not reread game directories"
+        );
+    }
+    println!(
+        "catalogue readiness: web={web} existing={existing} folders_read={folder_progress} ms={}",
+        start.elapsed().as_millis()
+    );
+    if web {
+        assert!(app
+            .web_command(WebCommand::AiCancel {
+                operation_id: view["operation_id"].as_str().unwrap().into()
+            })
+            .is_ok());
+    } else {
+        app.ai_choose(AiPage::Confirm, 0).unwrap();
+    }
+    assert!(app.ai.ready.is_none() && app.ai.job.is_none());
+    assert!(std::fs::read_dir(cache).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("ai-session-")));
+}
+
 pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     let root = root.join("explore-games");
     for system in ["NES", "SNES"] {
@@ -105,6 +214,11 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         Some(true)
     );
     let source_snapshot = cache_snapshot(&app.cache_dir);
+    let search_file = app.cache_dir.join("explore-catalogue.bin");
+    assert!(
+        !search_file.exists(),
+        "Home and ordinary indexing do not build the search catalogue"
+    );
     let origin = app.position();
     app.open_explore(None);
     paint_index_frame(&mut app);
@@ -127,10 +241,15 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         "identical titles keep their system owners"
     );
     assert!(app.explore.catalogue.as_ref().unwrap().omitted.is_empty());
+    let mut after = cache_snapshot(&app.cache_dir);
+    let search = after
+        .iter()
+        .position(|(path, _)| path == &search_file)
+        .expect("first Explore use must persist its searchable rows");
+    assert!(!after.remove(search).1.is_empty());
     assert_eq!(
-        cache_snapshot(&app.cache_dir),
-        source_snapshot,
-        "Explore must not scan or rewrite indexes"
+        after, source_snapshot,
+        "first use adds only the search file; every ordinary index stays byte-for-byte unchanged"
     );
     assert!(
         app.explore

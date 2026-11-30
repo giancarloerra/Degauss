@@ -11,6 +11,8 @@ use crate::browse::{Kind, Launch, Row};
 use crate::error::{DegaussError, Result};
 use crate::game_filter::{Criterion, Field};
 
+pub(crate) mod disk;
+
 pub const NAME: &str = "Explore Games";
 pub const STATE_ID: &str = "__degauss_explore__";
 
@@ -176,8 +178,9 @@ fn normalise(text: &str) -> String {
     text.trim().to_lowercase()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(skip)]
     pub played: bool,
     pub system: String,
     pub system_name: String,
@@ -186,6 +189,9 @@ pub struct Entry {
     original_name: String,
     search_title: String,
     decade: Option<String>,
+    // Played can change while Degauss is closed, including through a copy
+    // that was collapsed into this displayed row.
+    aliases: Vec<Launch>,
 }
 
 impl Entry {
@@ -217,17 +223,26 @@ pub struct Catalogue {
     pub rebuilt: bool,
     pub providers: BTreeMap<String, crate::artwork_pack::Provider>,
     pub signatures: BTreeMap<String, String>,
+    saved_export_sources: Option<BTreeMap<String, String>>,
+    disk_ticket: Option<disk::Ticket>,
+    descriptors: BTreeMap<String, disk::Descriptors>,
     names: crate::name_display::GameNameDisplay,
     mra_filenames: bool,
     notices: BTreeMap<String, Vec<String>>,
 }
 
 impl Catalogue {
+    pub(crate) fn export_sources(&self) -> &BTreeMap<String, String> {
+        self.saved_export_sources
+            .as_ref()
+            .unwrap_or(&self.signatures)
+    }
     /// A ranked list assembled by a guide uses real game rows and their owning
     /// systems. Keep the provider's order rather than sorting it alphabetically.
     pub fn ranked_games(rows: impl Iterator<Item = (String, String, String, Row)>) -> Self {
         let entries = rows
             .map(|(system, system_name, category, row)| Entry {
+                aliases: Vec::new(),
                 played: false,
                 system,
                 system_name,
@@ -548,10 +563,23 @@ impl Request {
     }
 
     pub(crate) fn source_signature(&self, source: &Source) -> String {
-        self.signature_with_storage(source, &source.available_roots())
+        self.signature_with_storage(source, &source.available_roots(), source.revision)
     }
 
-    fn signature_with_storage(&self, source: &Source, available: &[&str]) -> String {
+    fn durable_signatures(&self, cancelled: &AtomicBool) -> BTreeMap<String, String> {
+        self.sources
+            .iter()
+            .take_while(|_| !cancelled.load(Ordering::Relaxed))
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    self.signature_with_storage(s, &s.available_roots(), 0),
+                )
+            })
+            .collect()
+    }
+
+    fn signature_with_storage(&self, source: &Source, available: &[&str], revision: u64) -> String {
         let mut paths = vec![crate::cache::system_path(&self.cache_dir, &source.id)];
         if source.pack.is_some() {
             paths = vec![
@@ -590,7 +618,7 @@ impl Request {
                 &source.category,
                 &source.pack,
                 &source.error,
-                source.revision,
+                revision,
                 &self.language,
                 roots,
                 hidden,
@@ -709,6 +737,20 @@ fn read_source_available(
                 )
             });
     };
+    let provider = prepared_provider(request, source, root)?;
+    let data = crate::cache::load_artwork_pack_data_checked(&request.cache_dir, &source.id)?
+        .ok_or_else(|| DegaussError::unsupported("Artwork Pack index", "not indexed"))?;
+    Ok((
+        data.cache.without_blank_rampac(&source.config),
+        Some(provider),
+    ))
+}
+
+fn prepared_provider(
+    request: &Request,
+    source: &Source,
+    root: &std::path::Path,
+) -> Result<crate::artwork_pack::Provider> {
     let state = crate::cache::load_pack_source_state(&request.cache_dir, &source.id)?
         .ok_or_else(|| DegaussError::unsupported("Artwork Pack", "not prepared"))?;
     let accepted = state
@@ -726,8 +768,6 @@ fn read_source_available(
     }
     let prepared = crate::cache::load_pack_prepared_map(&request.cache_dir, &source.id)?
         .ok_or_else(|| DegaussError::unsupported("Artwork Pack", "prepared metadata is missing"))?;
-    let data = crate::cache::load_artwork_pack_data_checked(&request.cache_dir, &source.id)?
-        .ok_or_else(|| DegaussError::unsupported("Artwork Pack index", "not indexed"))?;
     let language = state
         .declined
         .as_ref()
@@ -735,12 +775,8 @@ fn read_source_available(
         .map_or(accepted.language.as_deref(), |_| {
             request.language.as_deref()
         });
-    let provider = crate::artwork_pack::Provider::from_prepared_state(
+    Ok(crate::artwork_pack::Provider::from_prepared_state(
         &source.id, root, language, accepted, prepared,
-    );
-    Ok((
-        data.cache.without_blank_rampac(&source.config),
-        Some(provider),
     ))
 }
 
@@ -748,11 +784,28 @@ fn read_source_available(
 /// Folder locations do not make copies into different games. ROM contents are
 /// never read here; region/revision filenames and MGL core/file choices remain
 /// part of the identity regardless of the current title-display setting.
+#[cfg(test)]
 fn deduplicate(
+    entries: Vec<Entry>,
+    cancelled: &AtomicBool,
+    notices: &mut Vec<String>,
+    offline_roots: &[PathBuf],
+) -> Result<Option<Vec<Entry>>> {
+    deduplicate_indexed(
+        entries,
+        cancelled,
+        notices,
+        offline_roots,
+        &mut Default::default(),
+    )
+}
+
+fn deduplicate_indexed(
     mut entries: Vec<Entry>,
     cancelled: &AtomicBool,
     notices: &mut Vec<String>,
     offline_roots: &[PathBuf],
+    descriptors: &mut disk::Descriptors,
 ) -> Result<Option<Vec<Entry>>> {
     entries.sort_by_cached_key(|entry| match &entry.row.kind {
         Kind::Play(Launch::File(path)) => (
@@ -789,21 +842,26 @@ fn deduplicate(
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("mgl"))
                 {
+                    let text = match disk::descriptor(path) {
+                        Ok((text, hash)) => {
+                            descriptors.insert(path.clone(), Some(hash));
+                            text
+                        }
+                        Err(DegaussError::Io { source, .. })
+                            if source.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            descriptors.insert(path.clone(), None);
+                            notices.push(format!(
+                                "{}: missing indexed game {}: {source}",
+                                entry.system_name,
+                                path.display()
+                            ));
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let reference =
-                        match crate::favorites::descriptor_reference(path, "Explore MGL") {
-                            Ok(reference) => reference,
-                            Err(DegaussError::Io { source, .. })
-                                if source.kind() == std::io::ErrorKind::NotFound =>
-                            {
-                                notices.push(format!(
-                                    "{}: missing indexed game {}: {source}",
-                                    entry.system_name,
-                                    path.display()
-                                ));
-                                continue;
-                            }
-                            Err(error) => return Err(error),
-                        };
+                        crate::favorites::descriptor_reference_text(path, "Explore MGL", &text)?;
                     let files: Vec<_> = reference
                         .files
                         .iter()
@@ -847,7 +905,13 @@ fn deduplicate(
                 games.push(entry);
             }
             std::collections::hash_map::Entry::Occupied(slot) => {
-                games[*slot.get()].played |= entry.played;
+                let kept = &mut games[*slot.get()];
+                kept.played |= entry.played;
+                if let Kind::Play(alias) = entry.row.kind {
+                    if !matches!(&kept.row.kind,Kind::Play(main) if main==&alias) {
+                        kept.aliases.push(alias);
+                    }
+                }
             }
         }
     }
@@ -862,7 +926,7 @@ fn load(
 ) -> Result<Option<Catalogue>> {
     let signatures = request.source_signatures(cancelled);
     let mut previous = request.previous.take().map(Arc::new);
-    load_indexed(request, signatures, cancelled, progress, &mut previous)
+    load_indexed(&request, signatures, cancelled, progress, &mut previous)
 }
 
 /// One immutable view of all indexed games, shared by the native browser, web
@@ -938,8 +1002,20 @@ impl SharedCatalogue {
         let repaired = slot.as_ref().is_some_and(|c| c.played_error.is_some())
             && crate::history::Played::load(&request.cache_dir.with_file_name("last-played.toml"))
                 .is_ok();
+        // A committed source write invalidates the persisted search even if a
+        // replacement has exactly the former file size and modification time.
+        let superseded = if let Some(ticket) = slot
+            .as_ref()
+            .filter(|c| c.signatures == signatures)
+            .and_then(|c| c.disk_ticket.as_ref())
+        {
+            !disk::current(&request.cache_dir, ticket)?
+        } else {
+            false
+        };
         if let Some(previous) = slot.as_ref().filter(|c| {
             !repaired
+                && !superseded
                 && c.signatures == signatures
                 && c.names == request.names
                 && c.mra_filenames == request.mra_filenames
@@ -949,11 +1025,58 @@ impl SharedCatalogue {
                 rebuilt: false,
             }));
         }
+        if slot.is_none() && !cancelled.load(Ordering::Relaxed) {
+            if let Some(data) = disk::open(&request, &signatures, cancelled)? {
+                let data = Arc::new(data);
+                *slot = Some(Arc::clone(&data));
+                return Ok(Some(Snapshot {
+                    data,
+                    rebuilt: false,
+                }));
+            }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        // Reserve before reading the sources. Publications remove this ticket
+        // before modifying any index. No library lock is held during the read.
+        let needs_file =
+            slot.as_ref().is_none_or(|c| c.signatures != signatures) || repaired || superseded;
+        let mut pending = if needs_file && request.cache_dir.is_dir() {
+            Some(disk::Pending::begin(&request.cache_dir)?)
+        } else {
+            None
+        };
         let mut fresh = None;
-        let reuse = if repaired { &mut fresh } else { &mut *slot };
-        let Some(data) = load_indexed(request, signatures, cancelled, progress, reuse)? else {
+        let reuse = if repaired || superseded {
+            &mut fresh
+        } else {
+            &mut *slot
+        };
+        let Some(mut data) = load_indexed(&request, signatures, cancelled, progress, reuse)? else {
             return Ok(None);
         };
+        if let Some(pending) = &mut pending {
+            // A transient source read is not a complete observation to persist.
+            if data.played_error.is_none() && data.signatures.len() == request.sources.len() {
+                let stable = request.durable_signatures(cancelled);
+                if data.signatures != request.source_signatures(cancelled)
+                    || !pending.publish(&data, &stable, cancelled)?
+                {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    return Err(DegaussError::unsupported(
+                        "shared games cache",
+                        "the library changed while it was being read; open it again",
+                    ));
+                }
+                data.disk_ticket = Some(pending.ticket);
+            }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let rebuilt = data.rebuilt;
         let data = Arc::new(data);
         *slot = Some(Arc::clone(&data));
@@ -962,7 +1085,7 @@ impl SharedCatalogue {
 }
 
 fn load_indexed(
-    request: Request,
+    request: &Request,
     mut signatures: BTreeMap<String, String>,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(String),
@@ -1010,9 +1133,9 @@ fn load_indexed(
         let available = source.available_roots();
         signatures.insert(
             source.id.clone(),
-            request.signature_with_storage(source, &available),
+            request.signature_with_storage(source, &available, source.revision),
         );
-        let (cache, provider) = match read_source_available(&request, source, !available.is_empty())
+        let (cache, provider) = match read_source_available(request, source, !available.is_empty())
         {
             Ok(data) => data,
             Err(error) => {
@@ -1086,6 +1209,7 @@ fn load_indexed(
                             .to_lowercase()
                             .replace(' ', "");
                         let entry = Entry {
+                            aliases: Vec::new(),
                             played: played.as_ref().is_ok_and(|marks| matches!(&row.kind, Kind::Play(launch) if marks.contains(&source.id, launch))),
                             system: source.id.clone(),
                             system_name: source.name.clone(),
@@ -1101,9 +1225,20 @@ fn load_indexed(
             }
         }
         progress(format!("{}: checking duplicate references", source.name));
-        let Some(entries) = deduplicate(entries, cancelled, &mut notices, &offline_roots)? else {
+        let mut descriptors = disk::Descriptors::new();
+        let Some(entries) = deduplicate_indexed(
+            entries,
+            cancelled,
+            &mut notices,
+            &offline_roots,
+            &mut descriptors,
+        )?
+        else {
             return Ok(None);
         };
+        if !descriptors.is_empty() {
+            catalogue.descriptors.insert(source.id.clone(), descriptors);
+        }
         catalogue.entries.extend(entries);
         if let Some(provider) = provider {
             catalogue.providers.insert(source.id.clone(), provider);
@@ -1118,6 +1253,11 @@ fn load_indexed(
     if let Some(previous) = held.take().filter(|_| !reuse.is_empty()) {
         match Arc::try_unwrap(previous) {
             Ok(last) => {
+                catalogue.descriptors.extend(
+                    last.descriptors
+                        .into_iter()
+                        .filter(|(id, _)| reuse.contains(id.as_str())),
+                );
                 catalogue.entries.extend(
                     last.entries
                         .into_iter()
@@ -1135,6 +1275,12 @@ fn load_indexed(
                 );
             }
             Err(last) => {
+                catalogue.descriptors.extend(
+                    last.descriptors
+                        .iter()
+                        .filter(|(id, _)| reuse.contains(id.as_str()))
+                        .map(|(id, m)| (id.clone(), m.clone())),
+                );
                 catalogue.entries.extend(
                     last.entries
                         .iter()
@@ -1164,10 +1310,14 @@ fn load_indexed(
 
 #[cfg(test)]
 mod tests {
+    mod disk_cases {
+        include!("explore/disk_tests.rs");
+    }
     use super::*;
 
     fn entry(system: &str, title: &str, genre: Option<&str>, developer: &str, year: &str) -> Entry {
         Entry {
+            aliases: Vec::new(),
             played: false,
             system: system.into(),
             system_name: system.into(),
@@ -2174,6 +2324,8 @@ mod tests {
 
         // The index can be temporarily unreadable after stat. Restoring the
         // exact same file need not change its length, timestamps or revision.
+        // Exercise a read of the authoritative source, not a saved search hit.
+        std::fs::remove_file(initial.cache_dir.join("explore-catalogue.bin")).unwrap();
         let shared = SharedCatalogue::default();
         let source = &initial.sources[0];
         let index = crate::cache::system_path(&initial.cache_dir, &source.id);
@@ -2216,6 +2368,8 @@ mod tests {
                 .unwrap()
                 .data
         ));
+        // This case specifically disconnects the drive during the source read.
+        std::fs::remove_file(initial.cache_dir.join("explore-catalogue.bin")).unwrap();
         let unplugged = SharedCatalogue::default();
         let mount = std::path::Path::new(&source.config.path);
         let disconnected = mount.with_extension("disconnected");
@@ -2396,6 +2550,7 @@ mod tests {
             &prepared,
         )
         .unwrap();
+        let search = disk_cases::request(&request);
         let catalogue = load(request, &cancel, |_| {}).unwrap().unwrap();
         assert!(catalogue.omitted.is_empty());
         assert!(catalogue
@@ -2407,5 +2562,20 @@ mod tests {
             .entries
             .iter()
             .any(|entry| entry.row.name == "Gamelist title"));
+        for first in [true, false] {
+            let saved = SharedCatalogue::default()
+                .read(disk_cases::request(&search), &cancel, |_| {})
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.rebuilt, first);
+            assert!(
+                saved.providers.contains_key("NES"),
+                "reopening must reattach the selected artwork provider"
+            );
+            assert!(saved
+                .entries
+                .iter()
+                .any(|e| e.row.name == "Pack title" && e.row.genre.as_deref() == Some("Puzzle")));
+        }
     }
 }

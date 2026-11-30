@@ -979,6 +979,7 @@ impl StagedCacheFile {
 /// cache yet. Dropping the value cleans only this transaction's staging files.
 #[derive(Debug)]
 pub struct PreparedCacheGroup {
+    directory: PathBuf,
     caches: Vec<StagedSystemCache>,
     /// CRC32 of each staged cache's bytes, in the order of `caches`: the
     /// marker the installed file will carry, known before it is installed.
@@ -1142,6 +1143,7 @@ impl PreparedCacheGroup {
     /// loss between renames: no filesystem provides one atomic rename for
     /// this group, and no restart-recovery journal is written here.
     pub fn install(mut self) -> Result<(Vec<StagedSystemCache>, Vec<String>)> {
+        let _search_guard = crate::explore::disk::before_source_write(&self.directory)?;
         let _core_game_writer = self
             .files
             .iter()
@@ -1392,6 +1394,7 @@ fn stage_transactional_with_tag_observed(
         ));
     }
     let mut prepared = PreparedCacheGroup {
+        directory: dir.to_path_buf(),
         caches,
         markers: Vec::new(),
         files: Vec::new(),
@@ -1739,6 +1742,10 @@ pub fn load_pack_prepared_map(dir: &Path, id: &str) -> Result<Option<PackPrepare
 /// The decision file alone: a decline, or a refreshed signature, changes
 /// nothing about the prepared rows.
 pub fn save_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {
+    let _guard = crate::explore::disk::before_source_write(dir)?;
+    write_pack_source_state(dir, id, state)
+}
+fn write_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {
     write(
         &artwork_pack_source_path(dir, id),
         &encode_pack_source(state)?,
@@ -1754,11 +1761,12 @@ pub fn save_pack_state(
     state: &PackSourceState,
     prepared: &PackPreparedMap,
 ) -> Result<()> {
+    let _guard = crate::explore::disk::before_source_write(dir)?;
     write(
         &artwork_pack_prepared_path(dir, id),
         &encode_pack_prepared(prepared)?,
     )?;
-    save_pack_source_state(dir, id, state)
+    write_pack_source_state(dir, id, state)
 }
 
 /// Stage a manual match and its settings using the existing rollback group.
@@ -1771,6 +1779,7 @@ pub fn prepare_pack_match(
     settings: &crate::settings::Settings,
 ) -> Result<PreparedCacheGroup> {
     let mut staged = PreparedCacheGroup {
+        directory: dir.to_path_buf(),
         caches: Vec::new(),
         markers: Vec::new(),
         files: Vec::new(),

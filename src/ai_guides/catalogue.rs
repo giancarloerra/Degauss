@@ -165,7 +165,7 @@ impl ExportCache {
         let mut h = Sha256::new();
         // Naming changes invalidate the export without forcing a library-index rebuild.
         h.update(b"discovery-title-rules:5\0");
-        for (s, sig) in &catalogue.signatures {
+        for (s, sig) in catalogue.export_sources() {
             h.update(s);
             h.update([0]);
             h.update(sig);
