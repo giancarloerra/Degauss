@@ -990,6 +990,7 @@ async function aiGuidesPage(route, epoch, statusReply) {
     return;
   }
   header('Discover with AI', button('Settings', () => go('ai-guides', { setup:true })));
+  for (const warning of data.warnings || []) page.append(notice(warning));
   if (data.busy || (data.confirm && data.web_controls === false)) {
     const progress = value => value.busy ? (value.progress || 'Reading library…') : (value.confirm+' Continue on MiSTer.');
     const status = notice(progress(data)), hash = location.hash;

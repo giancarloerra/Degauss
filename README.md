@@ -318,6 +318,8 @@ saves it on the card. After restarting Degauss, the next visit reuses the
 saved list. Rebuilding a system or changing which games are visible makes
 Degauss refresh the list when you next use it; Home does not wait for this.
 Playing a game updates its Played mark without rebuilding the list.
+If the card is full or read-only, Degauss reports that the search list was
+not saved. The games in readable system indexes remain available.
 
 Combine title search, category, system, decade and the existing six metadata
 fields. Filters combine together; each value's count respects the other chosen

@@ -10,6 +10,7 @@ use std::path::Path;
 
 const FILE: &str = "explore-catalogue.bin";
 const PART: &str = "explore-catalogue.part";
+const GENERATION: &str = "explore-catalogue.generation";
 const MAGIC: &[u8; 4] = b"DGEC";
 const FORMAT: u8 = 1;
 pub(super) type Ticket = [u8; 16];
@@ -39,10 +40,26 @@ fn remove_if_present(p: &Path) -> Result<bool> {
 pub(crate) fn before_source_write(dir: &Path) -> Result<File> {
     std::fs::create_dir_all(dir).map_err(|e| ioerr(dir, e))?;
     let guard = locked(dir)?;
-    let saved = remove_if_present(&dir.join(FILE))?;
-    let pending = remove_if_present(&dir.join(PART))?;
-    if saved || pending {
-        guard.sync_all().map_err(|e| ioerr(dir, e))?;
+    let generation = dir.join(GENERATION);
+    match std::fs::symlink_metadata(&generation) {
+        Ok(m) if m.file_type().is_file() && m.len() == 16 => {
+            let marker = File::options()
+                .write(true)
+                .open(&generation)
+                .map_err(|e| ioerr(&generation, e))?;
+            marker
+                .set_len(0)
+                .and_then(|_| marker.sync_all())
+                .map_err(|e| ioerr(&generation, e))?;
+        }
+        Ok(_) => {} // Anything except a regular, complete marker is already invalid.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ioerr(&generation, e)),
+    }
+    // Space recovery only. The durable invalidation above, not removal of an
+    // optional file, determines whether any earlier rows may be reused.
+    if let Err(e) = remove_if_present(&dir.join(FILE)) {
+        crate::note(&format!("search cache cleanup: {e}"));
     }
     Ok(guard)
 }
@@ -77,45 +94,67 @@ fn open_optional(p: &Path) -> Result<Option<File>> {
     }
 }
 
-fn matches_ticket(path: &Path, ticket: &Ticket) -> Result<bool> {
-    let Some(mut f) = open_optional(path)? else {
-        return Ok(false);
+fn generation(dir: &Path) -> Result<Option<Ticket>> {
+    let path = dir.join(GENERATION);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() && m.len() == 16 => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ioerr(&path, e)),
+    }
+    let Some(mut f) = open_optional(&path)? else {
+        return Ok(None);
     };
     let mut id = [0; 16];
     match f.read_exact(&mut id) {
-        Ok(()) => Ok(&id == ticket),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(ioerr(path, e)),
+        Ok(()) => Ok(Some(id)),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(ioerr(&path, e)),
     }
 }
 
 pub(super) fn current(dir: &Path, ticket: &Ticket) -> Result<bool> {
-    matches_ticket(&dir.join(FILE), ticket)
+    Ok(generation(dir)?.as_ref() == Some(ticket))
 }
 
 pub(super) struct Pending {
     dir: PathBuf,
     pub(super) ticket: Ticket,
-    file: File,
 }
 impl Pending {
     pub(super) fn begin(dir: &Path) -> Result<Self> {
-        let _guard = locked(dir)?;
-        let p = dir.join(PART);
-        let mut ticket = [0; 16];
-        SystemRandom::new().fill(&mut ticket).map_err(|_| {
-            DegaussError::unsupported("shared games cache", "cannot create publication ticket")
-        })?;
-        remove_if_present(&p)?;
-        let mut file = File::create_new(&p).map_err(|e| ioerr(&p, e))?;
-        file.write_all(&ticket)
-            .and_then(|_| file.write_all(MAGIC))
-            .and_then(|_| file.write_all(&[FORMAT]))
+        let guard = locked(dir)?;
+        let ticket = if let Some(ticket) = generation(dir)? {
+            ticket
+        } else {
+            let p = dir.join(GENERATION);
+            let mut file = match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_file() => File::options().write(true).open(&p),
+                Ok(_) => {
+                    return Err(DegaussError::malformed(
+                        "shared games cache",
+                        &p,
+                        "the generation marker is not a regular file",
+                    ))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => File::create_new(&p),
+                Err(e) => return Err(ioerr(&p, e)),
+            }
             .map_err(|e| ioerr(&p, e))?;
+            let mut value = [0; 16];
+            SystemRandom::new().fill(&mut value).map_err(|_| {
+                DegaussError::unsupported("shared games cache", "cannot create source generation")
+            })?;
+            file.set_len(0)
+                .and_then(|_| file.write_all(&value))
+                .and_then(|_| file.sync_all())
+                .and_then(|_| guard.sync_all())
+                .map_err(|e| ioerr(&p, e))?;
+            value
+        };
         Ok(Self {
             dir: dir.into(),
             ticket,
-            file,
         })
     }
     pub(super) fn publish(
@@ -124,65 +163,84 @@ impl Pending {
         sources: &BTreeMap<String, String>,
         stop: &AtomicBool,
     ) -> Result<bool> {
-        let p = self.dir.join(PART);
-        let wire = DiskData {
-            sources: Cow::Borrowed(sources),
-            export_sources: Cow::Borrowed(c.export_sources()),
-            entries: Cow::Borrowed(&c.entries),
-            notices: Cow::Borrowed(&c.notices),
-            providers: c.providers.keys().cloned().collect(),
-            descriptors: Cow::Borrowed(&c.descriptors),
-            names: c.names,
-            mra_filenames: c.mra_filenames,
-        };
-        // Postcard erases the OS error from Write. Keep it at the file
-        // boundary, and check cancellation per buffer rather than per field.
-        let mut sink = SearchWriter {
-            file: &mut self.file,
-            stop,
-            error: None,
-        };
-        let written = {
-            let mut stream = BufWriter::with_capacity(128 * 1024, &mut sink);
-            match postcard::to_io(&wire, &mut stream) {
-                Ok(w) => w.flush().map_err(|e| ioerr(&p, e)),
-                Err(e) => Err(DegaussError::unsupported(
-                    "writing shared games cache",
-                    e.to_string(),
-                )),
-            }
-        };
-        if stop.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
-        if let Some(e) = sink.error {
-            return Err(ioerr(&p, e));
-        }
-        written?;
-        self.file.sync_all().map_err(|e| ioerr(&p, e))?;
-        let guard = locked(&self.dir)?;
-        if stop.load(Ordering::Relaxed) || !matches_ticket(&p, &self.ticket)? {
-            return Ok(false);
-        }
-        let dest = self.dir.join(FILE);
-        std::fs::rename(&p, &dest).map_err(|e| ioerr(&dest, e))?;
-        guard.sync_all().map_err(|e| ioerr(&self.dir, e))?;
-        Ok(true)
+        self.publish_observed(c, sources, stop, || {})
     }
-}
-impl Drop for Pending {
-    fn drop(&mut self) {
-        let path = self.dir.join(PART);
-        let cleanup = (|| -> Result<()> {
-            let _guard = locked(&self.dir)?;
-            if matches_ticket(&path, &self.ticket)? {
-                remove_if_present(&path)?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = cleanup {
-            crate::note(&e.to_string());
+    pub(super) fn publish_observed(
+        &self,
+        c: &Catalogue,
+        sources: &BTreeMap<String, String>,
+        stop: &AtomicBool,
+        staged: impl FnOnce(),
+    ) -> Result<bool> {
+        // Writers of derived data share this advisory lock. Source publishers
+        // never take it: they durably clear the marker under the directory lock.
+        let marker = self.dir.join(GENERATION);
+        let Some(writer) = open_optional(&marker)? else {
+            return Ok(false);
+        };
+        writer.lock().map_err(|e| ioerr(&marker, e))?;
+        if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? {
+            return Ok(false);
         }
+        let p = self.dir.join(PART);
+        remove_if_present(&p)?;
+        let mut file = File::create_new(&p).map_err(|e| ioerr(&p, e))?;
+        let outcome = (|| {
+            file.write_all(&self.ticket)
+                .and_then(|_| file.write_all(MAGIC))
+                .and_then(|_| file.write_all(&[FORMAT]))
+                .map_err(|e| ioerr(&p, e))?;
+            staged();
+            let wire = DiskData {
+                sources: Cow::Borrowed(sources),
+                export_sources: Cow::Borrowed(c.export_sources()),
+                entries: Cow::Borrowed(&c.entries),
+                notices: Cow::Borrowed(&c.notices),
+                providers: c.providers.keys().cloned().collect(),
+                descriptors: Cow::Borrowed(&c.descriptors),
+                names: c.names,
+                mra_filenames: c.mra_filenames,
+            };
+            // Postcard erases the OS error from Write. Keep it at the file
+            // boundary, and check cancellation per buffer rather than per field.
+            let mut sink = SearchWriter {
+                file: &mut file,
+                stop,
+                error: None,
+            };
+            let written = {
+                let mut stream = BufWriter::with_capacity(128 * 1024, &mut sink);
+                match postcard::to_io(&wire, &mut stream) {
+                    Ok(w) => w.flush().map_err(|e| ioerr(&p, e)),
+                    Err(e) => Err(DegaussError::unsupported(
+                        "writing shared games cache",
+                        e.to_string(),
+                    )),
+                }
+            };
+            if stop.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            if let Some(e) = sink.error {
+                return Err(ioerr(&p, e));
+            }
+            written?;
+            file.sync_all().map_err(|e| ioerr(&p, e))?;
+            let guard = locked(&self.dir)?;
+            if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? {
+                return Ok(false);
+            }
+            let dest = self.dir.join(FILE);
+            std::fs::rename(&p, &dest).map_err(|e| ioerr(&dest, e))?;
+            guard.sync_all().map_err(|e| ioerr(&self.dir, e))?;
+            Ok(true)
+        })();
+        if !matches!(outcome, Ok(true)) {
+            if let Err(e) = remove_if_present(&p) {
+                crate::note(&format!("search cache cleanup: {e}"));
+            }
+        }
+        outcome
     }
 }
 
@@ -209,15 +267,28 @@ impl Write for SearchWriter<'_> {
 
 pub(super) fn open(
     req: &Request,
-    live: &BTreeMap<String, String>,
+    observed: &Observations,
     stop: &AtomicBool,
 ) -> Result<Option<Catalogue>> {
+    let Some(expected) = generation(&req.cache_dir)? else {
+        return Ok(None);
+    };
     let path = req.cache_dir.join(FILE);
     let Some(mut file) = open_optional(&path)? else {
         return Ok(None);
     };
     let mut header = [0; 21];
-    file.read_exact(&mut header).map_err(|e| ioerr(&path, e))?;
+    file.read_exact(&mut header).map_err(|e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            DegaussError::malformed(
+                "shared games cache",
+                &path,
+                "incomplete header; rebuild a system list to replace it",
+            )
+        } else {
+            ioerr(&path, e)
+        }
+    })?;
     if &header[16..20] != MAGIC {
         return Err(DegaussError::malformed(
             "shared games cache",
@@ -225,7 +296,7 @@ pub(super) fn open(
             "invalid header; rebuild a system list to replace it",
         ));
     }
-    if header[20] != FORMAT {
+    if header[20] != FORMAT || header[..16] != expected {
         return Ok(None);
     }
     let mut buf = Vec::new();
@@ -238,7 +309,7 @@ pub(super) fn open(
         )
     })?;
     drop(buf);
-    if d.sources.as_ref() != &req.durable_signatures(stop) {
+    if d.sources.as_ref() != &observed.durable {
         return Ok(None);
     }
     for list in d.descriptors.values() {
@@ -283,15 +354,23 @@ pub(super) fn open(
                 || e.aliases.iter().any(|l| m.contains(&e.system, l))
         });
     }
-    let ticket: Ticket = header[..16].try_into().expect("fixed-length header");
+    let _guard = locked(&req.cache_dir)?;
+    let final_observation = req.observations(stop);
+    if stop.load(Ordering::Relaxed)
+        || d.sources.as_ref() != &final_observation.durable
+        || !current(&req.cache_dir, &expected)?
+    {
+        return Ok(None);
+    }
     let mut c = Catalogue {
         entries,
         providers,
         notices: d.notices.into_owned(),
         descriptors: d.descriptors.into_owned(),
-        signatures: live.clone(),
+        signatures: final_observation.live,
+        durable_sources: d.sources.into_owned(),
         saved_export_sources: Some(d.export_sources.into_owned()),
-        disk_ticket: Some(ticket),
+        disk_ticket: Some(expected),
         names: d.names,
         mra_filenames: d.mra_filenames,
         played_error: marks.err().map(|e| e.to_string()),
@@ -301,6 +380,5 @@ pub(super) fn open(
     if c.names != req.names || c.mra_filenames != req.mra_filenames {
         c.present_names(req.names, req.mra_filenames);
     }
-    let _guard = locked(&req.cache_dir)?;
-    Ok((!stop.load(Ordering::Relaxed) && current(&req.cache_dir, &ticket)?).then_some(c))
+    Ok(Some(c))
 }

@@ -729,7 +729,7 @@ impl LibraryState {
                     .collect();
                 Ok(Page {
                     entries,
-                    data: json!({"total":matches.len(),"offset":offset,"limit":limit,"letters":projection.letters,"facets":projection.facets,"notices":catalogue.omitted,"query":query}),
+                    data: json!({"total":matches.len(),"offset":offset,"limit":limit,"letters":projection.letters,"facets":projection.facets,"notices":catalogue.omitted,"warnings":catalogue.save_error.as_slice(),"query":query}),
                 })
             }
             Operation::History => {

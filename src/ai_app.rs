@@ -49,6 +49,7 @@ struct AiBrowser {
     job: Option<guides::Job>,
     progress: String,
     error: Option<String>,
+    cache_warning: Option<String>,
     draft_name: String,
     old_text: Option<String>,
     pending_key: String,
@@ -186,7 +187,7 @@ impl App {
         let revision = self.web_revision();
         let key_revision = self.ai_web_key_revision(&revision).map_err(web_error)?;
         Ok(
-            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"web_controls":self.ai.web_only,"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then_some(&self.ai.generation),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|&self.ai.generation),"progress":self.ai.progress,"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":revision,"key_revision":key_revision}),
+            json!({"enabled":enabled,"provider":provider,"configured":configured,"builtins":guides::PROMPTS,"lucky_prompt":guides::LUCKY_PROMPT,"prompts":saved.as_ref().ok(),"prompts_error":saved.as_ref().err(),"busy":self.ai.job.is_some(),"web_controls":self.ai.web_only,"operation_id":(self.ai.job.is_some() || self.ai.ready.is_some()).then_some(&self.ai.generation),"confirm":self.ai.ready.as_ref().map(|_|self.ai_estimate()),"estimate_id":self.ai.ready.as_ref().map(|_|&self.ai.generation),"progress":self.ai.progress,"warnings":self.ai.cache_warning.as_slice(),"error":self.ai.error.as_ref().or(history_error.as_ref()),"unsaved":self.ai.guide_unsaved,"guide":guide,"revision":revision,"key_revision":key_revision}),
         )
     }
     fn ai_provider(&self) -> guides::Provider {
@@ -440,7 +441,14 @@ impl App {
                 ),
                 "A Select   B Back".into(),
             ),
-            Some(AiPage::Confirm) => ("Whole catalogue?".into(), self.ai_estimate()),
+            Some(AiPage::Confirm) => {
+                let mut text = self.ai_estimate();
+                if let Some(warning) = &self.ai.cache_warning {
+                    text.push('\n');
+                    text.push_str(warning);
+                }
+                ("Whole catalogue?".into(), text)
+            }
             Some(AiPage::Working) => (self.ai_provider().label().into(), "B Cancel".into()),
             Some(AiPage::Story) => (
                 self.ai
@@ -597,6 +605,7 @@ impl App {
         )?);
         self.ai.generation = generation;
         self.ai.web_only = web;
+        self.ai.cache_warning = None;
         self.ai.error = history_error;
         if let Some(e) = &self.ai.error {
             crate::note(&format!("Discover with AI: {e}"));
@@ -640,6 +649,7 @@ impl App {
         self.ai.ready = None;
         self.ai.error = None;
         self.ai.progress = "Cancelled.".into();
+        self.ai.cache_warning = None;
         if !self.ai.web_only {
             self.ai_return_from_request();
         }
@@ -659,6 +669,10 @@ impl App {
                 Err(_) => guides::Event::Error("The AI request was interrupted.".into()),
             };
             match ev {
+                guides::Event::CacheWarning(warning) => {
+                    self.ai.cache_warning = Some(warning);
+                    self.dirty = true;
+                }
                 guides::Event::Progress(s) => {
                     self.ai.progress = s;
                     if self.ai.page == Some(AiPage::Working) && !self.menu.is_empty() {
@@ -686,6 +700,14 @@ impl App {
                 guides::Event::Done(g) => {
                     self.ai.job = None;
                     self.ai_received(g);
+                    if !self.ai.web_only {
+                        if let Some(w) = &self.ai.cache_warning {
+                            self.message = Some(match self.message.take() {
+                                Some(m) => format!("{m}\n\n{w}"),
+                                None => w.clone(),
+                            });
+                        }
+                    }
                     return;
                 }
             }

@@ -239,7 +239,7 @@ fn cancelled_or_superseded_reader_cannot_publish_a_search_file() {
     let path = r.cache_dir.join("explore-catalogue.bin");
     let first = cold(&r);
     let flag = AtomicBool::new(false);
-    let key = r.durable_signatures(&flag);
+    let key = r.observations(&flag).durable;
     {
         let mut pending = disk::Pending::begin(&r.cache_dir).unwrap();
         publish(&r.sources[0], &r.cache_dir);
@@ -255,6 +255,143 @@ fn cancelled_or_superseded_reader_cannot_publish_a_search_file() {
         .is_none());
     assert!(!path.exists() && !r.cache_dir.join("explore-catalogue.part").exists());
     assert!(cold(&r).rebuilt);
+}
+
+#[test]
+fn independent_readers_can_publish_the_same_source_generation() {
+    let (_root, r) = fixture();
+    let first = cold(&r);
+    let stop = AtomicBool::new(false);
+    let sources = r.observations(&stop).durable;
+    let mut a = disk::Pending::begin(&r.cache_dir).unwrap();
+    let mut b = disk::Pending::begin(&r.cache_dir).unwrap();
+    assert!(
+        a.publish(&first, &sources, &stop).unwrap(),
+        "another reader did not change any source"
+    );
+    assert!(b.publish(&first, &sources, &stop).unwrap());
+    assert!(!cold(&r).rebuilt);
+}
+
+#[test]
+fn a_directory_at_the_optional_staging_name_does_not_block_ordinary_indexing() {
+    let (root, r) = fixture();
+    let _before = cold(&r);
+    let wrong = r.cache_dir.join("explore-catalogue.part");
+    std::fs::create_dir(&wrong).unwrap();
+    std::fs::write(root.path().join("NES/Committed.nes"), b"game").unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    assert!(wrong.is_dir(), "never remove an unexpected directory");
+    let index = crate::cache::load_system_checked(&r.cache_dir, "NES")
+        .unwrap()
+        .unwrap();
+    assert!(index.folders.values().flat_map(|f| &f.rows).any(
+        |row| matches!(&row.kind,Kind::Play(Launch::File(p)) if p.ends_with("Committed.nes"))
+    ));
+    let result = cold(&r);
+    assert_eq!(count_launches(&result, "Committed.nes"), 1);
+    assert!(result
+        .save_error
+        .as_deref()
+        .unwrap()
+        .contains("Search list not saved"));
+    assert!(wrong.is_dir() && !r.cache_dir.join("explore-catalogue.bin").exists());
+    std::fs::remove_dir(&wrong).unwrap();
+    assert!(cold(&r).save_error.is_none());
+    assert!(
+        !cold(&r).rebuilt,
+        "normal saving resumes without rebuilding a system"
+    );
+}
+
+#[test]
+fn inability_to_begin_persistence_does_not_hide_readable_systems_or_the_error() {
+    let (_root, r) = fixture();
+    let blocked = r.cache_dir.join("explore-catalogue.generation");
+    std::fs::create_dir(&blocked).unwrap();
+    let saved = cold(&r);
+    assert_eq!(count_launches(&saved, "Alpha.nes"), 1);
+    assert!(saved
+        .save_error
+        .as_deref()
+        .unwrap()
+        .contains("not a regular file"));
+    assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(cold(&r).save_error.is_none());
+}
+
+#[test]
+fn a_second_changed_system_cannot_hide_a_same_stamp_replacement() {
+    let (root, mut r) = fixture();
+    let stop = AtomicBool::new(false);
+    let a = root.path().join("NES/CacheA.nes");
+    let b = root.path().join("NES/CacheB.nes");
+    std::fs::write(&a, b"game").unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    let shared = SharedCatalogue::default();
+    let first = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    let path = crate::cache::system_path(&r.cache_dir, "NES");
+    let before = path.metadata().unwrap();
+    std::fs::rename(a, b).unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(path.metadata().unwrap().len(), before.len());
+    assert_eq!(first.signatures["NES"], r.source_signature(&r.sources[0]));
+    r.sources[1].revision += 1;
+    let next = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert_eq!(
+        (
+            count_launches(&next, "CacheA.nes"),
+            count_launches(&next, "CacheB.nes")
+        ),
+        (0, 1)
+    );
+    assert_eq!(count_launches(&cold(&r), "CacheB.nes"), 1);
+}
+
+#[test]
+fn reopened_rows_can_never_be_labelled_with_an_earlier_offline_observation() {
+    let (root, r) = fixture();
+    let stop = AtomicBool::new(false);
+    let original = cold(&r);
+    let games = root.path().join("NES");
+    let detached = root.path().join("detached");
+    std::fs::rename(&games, &detached).unwrap();
+    let offline = r.observations(&stop);
+    std::fs::rename(&detached, &games).unwrap();
+    let reopened = disk::open(&r, &offline, &stop).unwrap();
+    if let Some(c) = reopened {
+        assert_eq!(
+            c.signatures, original.signatures,
+            "online rows must carry the online observation"
+        );
+    }
+    assert!(cold(&r).entries.iter().any(|e| e.system == "NES"));
+}
+
+#[test]
+fn superseded_partial_refresh_keeps_the_previous_shared_snapshot() {
+    let (_root, mut r) = fixture();
+    let stop = AtomicBool::new(false);
+    let shared = SharedCatalogue::default();
+    let first = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    r.sources[0].revision += 1;
+    let mut replaced = false;
+    let result = shared.read(request(&r), &stop, |progress| {
+        if !replaced && progress.ends_with("checking duplicate references") {
+            replaced = true;
+            publish(&r.sources[0], &r.cache_dir);
+        }
+    });
+    assert!(replaced && result.is_err());
+    let held = shared.0.lock().unwrap();
+    assert!(held.as_ref().is_some_and(|c| Arc::ptr_eq(c, &first.data)));
 }
 
 // The parent stops only its own test executable, never a user's frontend.
@@ -322,8 +459,11 @@ fn abrupt_worker_exit_recovers_committed_systems_and_ignores_partial_search() {
                 mra_filenames: false,
                 previous: None,
             };
-            SharedCatalogue::default()
-                .read(req, &AtomicBool::new(false), |_| wait_to_be_killed())
+            let stop = AtomicBool::new(false);
+            let pending = disk::Pending::begin(&req.cache_dir).unwrap();
+            let cat = load(req, &stop, |_| {}).unwrap().unwrap();
+            pending
+                .publish_observed(&cat, &cat.durable_sources, &stop, wait_to_be_killed)
                 .unwrap();
         }
         unreachable!("the worker should have been interrupted");

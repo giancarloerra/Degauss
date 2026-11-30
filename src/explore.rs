@@ -216,6 +216,8 @@ impl Entry {
 #[derive(Clone, Default)]
 pub struct Catalogue {
     pub played_error: Option<String>,
+    /// The authoritative rows were read; saving their optional disk copy failed.
+    pub save_error: Option<String>,
     pub entries: Vec<Entry>,
     /// Indexed source, folder and missing-game notices shown in the coverage report.
     pub omitted: Vec<String>,
@@ -223,6 +225,7 @@ pub struct Catalogue {
     pub rebuilt: bool,
     pub providers: BTreeMap<String, crate::artwork_pack::Provider>,
     pub signatures: BTreeMap<String, String>,
+    durable_sources: BTreeMap<String, String>,
     saved_export_sources: Option<BTreeMap<String, String>>,
     disk_ticket: Option<disk::Ticket>,
     descriptors: BTreeMap<String, disk::Descriptors>,
@@ -551,35 +554,40 @@ pub struct Request {
     pub previous: Option<Catalogue>,
 }
 
+#[derive(Default)]
+struct Observations {
+    live: BTreeMap<String, String>,
+    durable: BTreeMap<String, String>,
+}
+impl Observations {
+    fn insert(&mut self, id: &str, (live, durable): (String, String)) {
+        self.live.insert(id.to_owned(), live);
+        self.durable.insert(id.to_owned(), durable);
+    }
+}
 impl Request {
     /// Cache revisions and selected-source/visibility changes invalidate only
     /// affected systems. This does not enumerate or read game directories.
-    pub(crate) fn source_signatures(&self, cancelled: &AtomicBool) -> BTreeMap<String, String> {
-        self.sources
+    fn observations(&self, cancelled: &AtomicBool) -> Observations {
+        let mut observed = Observations::default();
+        for source in self
+            .sources
             .iter()
             .take_while(|_| !cancelled.load(Ordering::Relaxed))
-            .map(|source| (source.id.clone(), self.source_signature(source)))
-            .collect()
+        {
+            observed.insert(
+                &source.id,
+                self.observe_source(source, &source.available_roots()),
+            );
+        }
+        observed
     }
 
     pub(crate) fn source_signature(&self, source: &Source) -> String {
-        self.signature_with_storage(source, &source.available_roots(), source.revision)
+        self.observe_source(source, &source.available_roots()).0
     }
 
-    fn durable_signatures(&self, cancelled: &AtomicBool) -> BTreeMap<String, String> {
-        self.sources
-            .iter()
-            .take_while(|_| !cancelled.load(Ordering::Relaxed))
-            .map(|s| {
-                (
-                    s.id.clone(),
-                    self.signature_with_storage(s, &s.available_roots(), 0),
-                )
-            })
-            .collect()
-    }
-
-    fn signature_with_storage(&self, source: &Source, available: &[&str], revision: u64) -> String {
+    fn observe_source(&self, source: &Source, available: &[&str]) -> (String, String) {
         let mut paths = vec![crate::cache::system_path(&self.cache_dir, &source.id)];
         if source.pack.is_some() {
             paths = vec![
@@ -611,21 +619,30 @@ impl Request {
             })
             .collect();
         hidden.sort();
-        format!(
-            "{:?}",
-            (
-                &source.name,
-                &source.category,
-                &source.pack,
-                &source.error,
-                revision,
-                &self.language,
-                roots,
-                hidden,
-                stamps,
-                available
+        let with_revision = |revision: u64| {
+            format!(
+                "{:?}",
+                (
+                    &source.name,
+                    &source.category,
+                    &source.pack,
+                    &source.error,
+                    revision,
+                    &self.language,
+                    &roots,
+                    &hidden,
+                    &stamps,
+                    available
+                )
             )
-        )
+        };
+        let durable = with_revision(0);
+        let live = if source.revision == 0 {
+            durable.clone()
+        } else {
+            with_revision(source.revision)
+        };
+        (live, durable)
     }
 }
 
@@ -924,9 +941,9 @@ fn load(
     cancelled: &AtomicBool,
     progress: impl FnMut(String),
 ) -> Result<Option<Catalogue>> {
-    let signatures = request.source_signatures(cancelled);
+    let observed = request.observations(cancelled);
     let mut previous = request.previous.take().map(Arc::new);
-    load_indexed(&request, signatures, cancelled, progress, &mut previous)
+    load_indexed(&request, observed, cancelled, progress, &mut previous)
 }
 
 /// One immutable view of all indexed games, shared by the native browser, web
@@ -993,7 +1010,7 @@ impl SharedCatalogue {
                 }
             }
         };
-        let signatures = request.source_signatures(cancelled);
+        let observed = request.observations(cancelled);
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -1004,11 +1021,7 @@ impl SharedCatalogue {
                 .is_ok();
         // A committed source write invalidates the persisted search even if a
         // replacement has exactly the former file size and modification time.
-        let superseded = if let Some(ticket) = slot
-            .as_ref()
-            .filter(|c| c.signatures == signatures)
-            .and_then(|c| c.disk_ticket.as_ref())
-        {
+        let superseded = if let Some(ticket) = slot.as_ref().and_then(|c| c.disk_ticket.as_ref()) {
             !disk::current(&request.cache_dir, ticket)?
         } else {
             false
@@ -1016,7 +1029,7 @@ impl SharedCatalogue {
         if let Some(previous) = slot.as_ref().filter(|c| {
             !repaired
                 && !superseded
-                && c.signatures == signatures
+                && c.signatures == observed.live
                 && c.names == request.names
                 && c.mra_filenames == request.mra_filenames
         }) {
@@ -1026,7 +1039,7 @@ impl SharedCatalogue {
             }));
         }
         if slot.is_none() && !cancelled.load(Ordering::Relaxed) {
-            if let Some(data) = disk::open(&request, &signatures, cancelled)? {
+            if let Some(data) = disk::open(&request, &observed, cancelled)? {
                 let data = Arc::new(data);
                 *slot = Some(Arc::clone(&data));
                 return Ok(Some(Snapshot {
@@ -1041,37 +1054,70 @@ impl SharedCatalogue {
         // Reserve before reading the sources. Publications remove this ticket
         // before modifying any index. No library lock is held during the read.
         let needs_file =
-            slot.as_ref().is_none_or(|c| c.signatures != signatures) || repaired || superseded;
-        let mut pending = if needs_file && request.cache_dir.is_dir() {
-            Some(disk::Pending::begin(&request.cache_dir)?)
+            slot.as_ref().is_none_or(|c| c.signatures != observed.live) || repaired || superseded;
+        let pending = if needs_file && request.cache_dir.is_dir() {
+            Some(disk::Pending::begin(&request.cache_dir))
         } else {
             None
         };
-        let mut fresh = None;
-        let reuse = if repaired || superseded {
-            &mut fresh
+        // The former Arc remains published until the new read and optional
+        // write are complete. Cancellation cannot consume its unchanged systems.
+        let mut previous = if repaired || superseded {
+            None
         } else {
-            &mut *slot
+            slot.clone()
         };
-        let Some(mut data) = load_indexed(&request, signatures, cancelled, progress, reuse)? else {
+        let Some(mut data) = load_indexed(&request, observed, cancelled, progress, &mut previous)?
+        else {
             return Ok(None);
         };
-        if let Some(pending) = &mut pending {
+        if let Some(pending) = pending {
+            let changed = || {
+                DegaussError::unsupported(
+                    "shared games cache",
+                    "the library changed while it was being read; open it again",
+                )
+            };
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
             // A transient source read is not a complete observation to persist.
-            if data.played_error.is_none() && data.signatures.len() == request.sources.len() {
-                let stable = request.durable_signatures(cancelled);
-                if data.signatures != request.source_signatures(cancelled)
-                    || !pending.publish(&data, &stable, cancelled)?
-                {
-                    if cancelled.load(Ordering::Relaxed) {
-                        return Ok(None);
+            let complete =
+                data.played_error.is_none() && data.signatures.len() == request.sources.len();
+            if complete && data.signatures != request.observations(cancelled).live {
+                return Err(changed());
+            }
+            let write = match pending {
+                Ok(mut p) if complete => match p.publish(&data, &data.durable_sources, cancelled) {
+                    Ok(true) => {
+                        data.disk_ticket = Some(p.ticket);
+                        Ok(())
                     }
-                    return Err(DegaussError::unsupported(
-                        "shared games cache",
-                        "the library changed while it was being read; open it again",
-                    ));
-                }
-                data.disk_ticket = Some(pending.ticket);
+                    _ if cancelled.load(Ordering::Relaxed) => return Ok(None),
+                    Ok(false) => return Err(changed()),
+                    Err(e) => {
+                        if !disk::current(&request.cache_dir, &p.ticket)? {
+                            return Err(changed());
+                        }
+                        data.disk_ticket = Some(p.ticket);
+                        Err(e)
+                    }
+                },
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            // Reading the real rows and saving an acceleration file have
+            // independent outcomes. Never substitute old rows or report a
+            // successful write when the card was read-only or out of space.
+            if let Err(e) = write {
+                crate::note(&format!("search cache not saved: {e}"));
+                let cause = match e {
+                    DegaussError::Io { source, .. } => source.to_string(),
+                    other => other.to_string(),
+                };
+                data.save_error = Some(format!(
+                    "Search list not saved: {cause}. Indexed games are still available."
+                ));
             }
         }
         if cancelled.load(Ordering::Relaxed) {
@@ -1086,7 +1132,7 @@ impl SharedCatalogue {
 
 fn load_indexed(
     request: &Request,
-    mut signatures: BTreeMap<String, String>,
+    mut observed: Observations,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(String),
     held: &mut Option<Arc<Catalogue>>,
@@ -1096,7 +1142,7 @@ fn load_indexed(
     }
     if held
         .as_ref()
-        .is_some_and(|previous| previous.signatures == signatures)
+        .is_some_and(|previous| previous.signatures == observed.live)
     {
         let mut previous = Arc::unwrap_or_clone(held.take().expect("unchanged projection"));
         previous.rebuilt = false;
@@ -1120,8 +1166,8 @@ fn load_indexed(
         progress(source.name.clone());
         if held
             .as_ref()
-            .is_some_and(|last| last.signatures.get(&source.id) == signatures.get(&source.id))
-            && signatures.contains_key(&source.id)
+            .is_some_and(|last| last.signatures.get(&source.id) == observed.live.get(&source.id))
+            && observed.live.contains_key(&source.id)
         {
             reuse.insert(source.id.as_str());
             continue;
@@ -1131,10 +1177,7 @@ fn load_indexed(
         // Keep the root state observed at the actual read, including when a
         // drive connects or disconnects between the stamp and the worker.
         let available = source.available_roots();
-        signatures.insert(
-            source.id.clone(),
-            request.signature_with_storage(source, &available, source.revision),
-        );
+        observed.insert(&source.id, request.observe_source(source, &available));
         let (cache, provider) = match read_source_available(request, source, !available.is_empty())
         {
             Ok(data) => data,
@@ -1142,7 +1185,8 @@ fn load_indexed(
                 // A failed read is not an observation of this index's contents.
                 // Leave just its stamp unpublished so the next reader retries it.
                 if matches!(error, DegaussError::Io { .. }) {
-                    signatures.remove(&source.id);
+                    observed.live.remove(&source.id);
+                    observed.durable.remove(&source.id);
                 }
                 let notice = match error {
                     DegaussError::Unsupported {
@@ -1302,7 +1346,8 @@ fn load_indexed(
             }
         }
     }
-    catalogue.signatures = signatures;
+    catalogue.signatures = observed.live;
+    catalogue.durable_sources = observed.durable;
     catalogue.omitted = catalogue.notices.values().flatten().cloned().collect();
     catalogue.present_names(request.names, request.mra_filenames);
     Ok(Some(catalogue))

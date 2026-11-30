@@ -455,6 +455,7 @@ impl Ready {
 }
 pub enum Event {
     Progress(String),
+    CacheWarning(String),
     Confirm(Box<Ready>),
     Done(LocalGuide),
     Error(String),
@@ -494,6 +495,9 @@ impl Job {
                 .map_err(|e| e.to_string())?
                 .ok_or("Request cancelled.")?
                 .data;
+            if let Some(warning) = &catalogue.save_error {
+                let _ = tx.send(Event::CacheWarning(warning.clone()));
+            }
             if catalogue.entries.is_empty() {
                 return Err(
                     "No visible indexed games. Check Indexed Coverage in Explore Games.".into(),

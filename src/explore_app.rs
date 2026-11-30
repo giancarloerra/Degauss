@@ -355,6 +355,14 @@ impl App {
                                 None => coverage,
                             });
                         }
+                        if catalogue.rebuilt {
+                            if let Some(warning) = &catalogue.save_error {
+                                self.message = Some(match self.message.take() {
+                                    Some(m) => format!("{m}\n\n{warning}"),
+                                    None => warning.clone(),
+                                });
+                            }
+                        }
                     }
                 }
                 crate::explore::Event::Cancelled => {
@@ -733,6 +741,10 @@ impl App {
                             text.push_str("No omitted indexed sources.");
                         } else {
                             text.push_str(&catalogue.omitted.join("\n"));
+                        }
+                        if let Some(warning) = &catalogue.save_error {
+                            text.push_str("\n\n");
+                            text.push_str(warning);
                         }
                         text
                     });

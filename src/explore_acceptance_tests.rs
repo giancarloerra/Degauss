@@ -81,7 +81,22 @@ fn discover_reopens_the_shared_catalogue_on_device() {
         .as_str()
         .expect("confirmation before any provider call");
     assert!(notice.contains("titles") && notice.contains("played/unplayed"));
-    assert!(search.is_file() && export.is_file());
+    let expected_problem = std::env::var("DEGAUSS_TEST_SEARCH_WRITE_ERROR").ok();
+    assert!(export.is_file());
+    let warnings = view["warnings"].as_array().unwrap();
+    if let Some(cause) = &expected_problem {
+        assert!(!search.exists() && warnings.len() == 1);
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            warning.contains("Search list not saved") && warning.contains(cause),
+            "{warning}"
+        );
+        if !web {
+            assert!(app.ai_chrome().1.contains(warning));
+        }
+    } else {
+        assert!(search.is_file() && warnings.is_empty());
+    }
     if existing {
         assert!(
             !folder_progress,
@@ -89,7 +104,8 @@ fn discover_reopens_the_shared_catalogue_on_device() {
         );
     }
     println!(
-        "catalogue readiness: web={web} existing={existing} folders_read={folder_progress} ms={}",
+        "catalogue readiness: web={web} existing={existing} folders_read={folder_progress} write_warning={} ms={}",
+        expected_problem.is_some(),
         start.elapsed().as_millis()
     );
     if web {
@@ -247,9 +263,18 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .position(|(path, _)| path == &search_file)
         .expect("first Explore use must persist its searchable rows");
     assert!(!after.remove(search).1.is_empty());
+    let generation = after
+        .iter()
+        .position(|(p, _)| p == &app.cache_dir.join("explore-catalogue.generation"))
+        .unwrap();
+    assert_eq!(
+        after.remove(generation).1.len(),
+        16,
+        "one small freshness marker, not a second catalogue"
+    );
     assert_eq!(
         after, source_snapshot,
-        "first use adds only the search file; every ordinary index stays byte-for-byte unchanged"
+        "first use adds only the search file and its marker; every ordinary index stays byte-for-byte unchanged"
     );
     assert!(
         app.explore
