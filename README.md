@@ -3447,6 +3447,7 @@ have I never played?” There is no AI setting for this. The conversation receiv
 platform/title play marks when they change or a new conversation starts, not
 dates, session logs or card paths. Playing a game does not re-upload the catalogue.
 The file contains one system heading and one line per title, not ROMs, paths or artwork.
+If Discover needs to rebuild this list, “Reading indexed games” counts the folders checked on your MiSTer. This is local work, before the provider is contacted. Restarting Degauss reuses the saved list when the index and title rules are unchanged.
 After replacing a ZIP, rebuild that system's list to update its games in Explore and Discover. Individual prompts do not reread the archive.
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.

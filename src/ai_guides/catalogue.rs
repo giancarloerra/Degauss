@@ -150,7 +150,7 @@ impl ExportCache {
         catalogue: &Arc<Catalogue>,
         dir: &Path,
         stop: &AtomicBool,
-        progress: impl FnOnce(),
+        mut progress: impl FnMut(usize, usize),
     ) -> Result<Arc<Export>> {
         let mut last = self
             .0
@@ -204,8 +204,8 @@ impl ExportCache {
                 s.platforms
             }
             _ => {
-                progress();
-                let platforms = build(catalogue, stop)?;
+                progress(0, 0);
+                let platforms = build(catalogue, stop, &mut progress)?;
                 let saved = Saved {
                     revision,
                     platforms,
@@ -250,7 +250,12 @@ fn stem(p: &Path) -> String {
 // A case-insensitive mount may accept two spellings of the same canonical path.
 // Compare those live files rather than merging distinct names on case-sensitive media.
 type Spellings = HashMap<String, Vec<Arc<Path>>>;
-fn physical_target(real: PathBuf, link: bool, spellings: &mut Spellings) -> Result<Option<Target>> {
+fn physical_target(
+    real: PathBuf,
+    link: bool,
+    spellings: &mut Spellings,
+    listed_on_exfat: bool,
+) -> Result<Option<Target>> {
     let stem = stem(&real);
     let paths = spellings
         .entry(real.to_string_lossy().to_lowercase())
@@ -262,36 +267,41 @@ fn physical_target(real: PathBuf, link: bool, spellings: &mut Spellings) -> Resu
             link,
         }));
     }
-    let m = match fs::metadata(&real) {
-        Ok(v) => v,
-        Err(e) if missing(&e) => return Ok(None),
-        Err(e) => return Err(format!("Cannot inspect indexed game: {e}")),
-    };
-    if !m.is_file() {
-        return Ok(None);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if m.nlink() > 1 && m.ino() != 0 {
-            return Ok(Some(Target {
-                id: FileId::Inode(m.dev(), m.ino()),
-                stem,
-                link,
-            }));
+    // MiSTer's exFAT readdir distinguishes regular files from symbolic links;
+    // exFAT has no hard links. A second pathname lookup adds no information for
+    // an unambiguous regular entry. Case aliases and link targets still use stat.
+    if !listed_on_exfat || !paths.is_empty() {
+        let m = match fs::metadata(&real) {
+            Ok(v) => v,
+            Err(e) if missing(&e) => return Ok(None),
+            Err(e) => return Err(format!("Cannot inspect indexed game: {e}")),
+        };
+        if !m.is_file() {
+            return Ok(None);
         }
-        for path in paths.iter() {
-            let original = match fs::metadata(path) {
-                Ok(v) => v,
-                Err(e) if missing(&e) => continue,
-                Err(e) => return Err(format!("Cannot inspect indexed game: {e}")),
-            };
-            if m.ino() != 0 && (original.dev(), original.ino()) == (m.dev(), m.ino()) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if m.nlink() > 1 && m.ino() != 0 {
                 return Ok(Some(Target {
-                    id: FileId::Path(path.clone()),
+                    id: FileId::Inode(m.dev(), m.ino()),
                     stem,
                     link,
                 }));
+            }
+            for path in paths.iter() {
+                let original = match fs::metadata(path) {
+                    Ok(v) => v,
+                    Err(e) if missing(&e) => continue,
+                    Err(e) => return Err(format!("Cannot inspect indexed game: {e}")),
+                };
+                if m.ino() != 0 && (original.dev(), original.ino()) == (m.dev(), m.ino()) {
+                    return Ok(Some(Target {
+                        id: FileId::Path(path.clone()),
+                        stem,
+                        link,
+                    }));
+                }
             }
         }
     }
@@ -309,9 +319,30 @@ fn metadata_target(p: &Path, link: bool, spellings: &mut Spellings) -> Result<Op
         Err(e) if missing(&e) => return Ok(None),
         Err(e) => return Err(format!("Cannot resolve indexed game: {e}")),
     };
-    physical_target(real, link, spellings)
+    physical_target(real, link, spellings, false)
 }
-fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf, Target>> {
+fn resolve(
+    paths: HashSet<PathBuf>,
+    stop: &AtomicBool,
+    progress: &mut impl FnMut(usize, usize),
+) -> Result<HashMap<PathBuf, Target>> {
+    if paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+    #[cfg(target_os = "linux")]
+    let roots = crate::storage::Mounts::read(Path::new("/proc/self/mountinfo"))
+        .map_err(|e| e.to_string())?
+        .flat_exfat_roots();
+    #[cfg(not(target_os = "linux"))]
+    let roots = Vec::new();
+    resolve_entries(paths, stop, &roots, progress)
+}
+fn resolve_entries(
+    paths: HashSet<PathBuf>,
+    stop: &AtomicBool,
+    flat_exfat: &[PathBuf],
+    progress: &mut impl FnMut(usize, usize),
+) -> Result<HashMap<PathBuf, Target>> {
     let mut dirs: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
     for p in paths {
         if let (Some(d), Some(n)) = (p.parent(), p.file_name()) {
@@ -320,9 +351,16 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
     }
     let mut out = HashMap::new();
     let mut spellings = Spellings::new();
-    for (d, mut wanted) in dirs {
+    let total = dirs.len();
+    let mut last_percent = None;
+    for (done, (d, mut wanted)) in dirs.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             return Err("Request cancelled.".into());
+        }
+        let percent = done.saturating_mul(100) / total;
+        if last_percent != Some(percent) {
+            last_percent = Some(percent);
+            progress(done, total);
         }
         let ls = match fs::read_dir(&d) {
             Ok(ls) => ls,
@@ -331,6 +369,7 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
         };
         let real_dir =
             fs::canonicalize(&d).map_err(|e| format!("Cannot resolve game directory: {e}"))?;
+        let listed_on_exfat = flat_exfat.iter().any(|root| real_dir.starts_with(root));
         for de in ls {
             if wanted.is_empty() {
                 break;
@@ -353,9 +392,12 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
                     out.insert(p, t);
                 }
             } else if ty.is_file() {
-                if let Some(t) =
-                    physical_target(real_dir.join(de.file_name()), false, &mut spellings)?
-                {
+                if let Some(t) = physical_target(
+                    real_dir.join(de.file_name()),
+                    false,
+                    &mut spellings,
+                    listed_on_exfat,
+                )? {
                     out.insert(p, t);
                 }
             }
@@ -370,6 +412,9 @@ fn resolve(paths: HashSet<PathBuf>, stop: &AtomicBool) -> Result<HashMap<PathBuf
                 out.insert(p, t);
             }
         }
+    }
+    if total != 0 {
+        progress(total, total);
     }
     Ok(out)
 }
@@ -613,7 +658,11 @@ fn compact(name: &str, mra: bool) -> (String, Option<String>, bool) {
         timing_override,
     )
 }
-fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
+fn build(
+    c: &Catalogue,
+    stop: &AtomicBool,
+    progress: &mut impl FnMut(usize, usize),
+) -> Result<Platforms> {
     let paths = c
         .entries
         .iter()
@@ -626,7 +675,7 @@ fn build(c: &Catalogue, stop: &AtomicBool) -> Result<Platforms> {
             _ => None,
         })
         .collect();
-    let targets = resolve(paths, stop)?;
+    let targets = resolve(paths, stop, progress)?;
     // Multiple names/locations for the same physical target share one discovery row.
     // Prefer the real file over an organiser link for artwork and launch.
     type LaunchRows = Vec<(usize, String, bool)>;

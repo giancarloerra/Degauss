@@ -18,6 +18,7 @@ pub struct Mount {
     root: String,
     point: PathBuf,
     source: String,
+    fs_type: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -52,9 +53,27 @@ impl Mounts {
                 root: crate::network_wait::decode_mount_field(fields[3]),
                 point: crate::network_wait::decode_mount_field(fields[4]).into(),
                 source: crate::network_wait::decode_mount_field(tail[1]),
+                fs_type: tail[0].into(),
             });
         }
         Ok(Self(mounts))
+    }
+
+    /// Only a whole, unshadowed exFAT volume can certify its directory entries.
+    /// A file bind mount could otherwise put a hard-linked file inside it.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn flat_exfat_roots(&self) -> Vec<PathBuf> {
+        self.0
+            .iter()
+            .filter(|mount| {
+                mount.fs_type == "exfat"
+                    && !self.0.iter().any(|other| {
+                        other.point.starts_with(&mount.point)
+                            && (other.point != mount.point || other.fs_type != "exfat")
+                    })
+            })
+            .map(|mount| mount.point.clone())
+            .collect()
     }
 
     fn attachment(&self, paths: &[PathBuf]) -> Result<Vec<Mount>> {
@@ -1042,6 +1061,27 @@ mod tests {
         let attachments = mounts.attachment(&[f.path("card/games/NES")]).unwrap();
         assert_eq!(attachments.len(), 1);
         assert_eq!(attachments[0].point, Path::new("/"));
+    }
+
+    #[test]
+    fn discover_only_trusts_regular_entries_on_unshadowed_exfat_volumes() {
+        let f = Fixture::new();
+        let volumes = "1 0 1:1 / / rw - ext4 root rw\n2 1 2:1 / /media/fat rw - exfat card rw\n3 1 3:1 / /usb\\040disk rw - exfat usb rw\n4 1 4:1 / /share rw - cifs share rw\n";
+        let roots = |extra: &str| {
+            std::fs::write(f.mountinfo(), format!("{volumes}{extra}")).unwrap();
+            Mounts::read(&f.mountinfo()).unwrap().flat_exfat_roots()
+        };
+        assert_eq!(
+            roots(""),
+            [PathBuf::from("/media/fat"), PathBuf::from("/usb disk")]
+        );
+        for nested in [
+            "5 2 5:1 / /media/fat/games rw - ext4 usb rw\n",
+            "5 2 5:1 /one.rom /media/fat/games/one.rom rw - ext4 usb rw\n",
+            "5 2 5:1 / /media/fat rw - cifs share rw\n",
+        ] {
+            assert_eq!(roots(nested), [PathBuf::from("/usb disk")]);
+        }
     }
 
     #[test]

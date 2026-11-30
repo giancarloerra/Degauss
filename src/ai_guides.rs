@@ -461,8 +461,13 @@ impl Job {
                     "No visible indexed games. Check Indexed Coverage in Explore Games.".into(),
                 );
             }
-            let export = cache.get(&catalogue, &dir, &stop, || {
-                let _ = tx.send(Event::Progress("Reading indexed games".into()));
+            let export = cache.get(&catalogue, &dir, &stop, |done, total| {
+                let message = if total == 0 {
+                    "Reading indexed games".into()
+                } else {
+                    format!("Reading indexed games: {done}/{total} folders")
+                };
+                let _ = tx.send(Event::Progress(message));
             })?;
             let ready = Ready {
                 catalogue,
