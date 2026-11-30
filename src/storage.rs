@@ -63,13 +63,30 @@ impl Mounts {
     /// A file bind mount could otherwise put a hard-linked file inside it.
     #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn flat_exfat_roots(&self) -> Vec<PathBuf> {
+        // mountinfo also includes child mounts that an overmount on an ancestor
+        // has hidden. A bind of the identical volume and root is not a change.
+        let covered: Vec<_> = self
+            .0
+            .iter()
+            .filter_map(|m| {
+                self.0
+                    .iter()
+                    .any(|other| {
+                        other.point == m.point
+                            && (other.device != m.device
+                                || other.root != m.root
+                                || other.fs_type != m.fs_type)
+                    })
+                    .then_some(&m.point)
+            })
+            .collect();
         self.0
             .iter()
             .filter(|mount| {
                 mount.fs_type == "exfat"
+                    && !covered.iter().any(|point| mount.point.starts_with(point))
                     && !self.0.iter().any(|other| {
-                        other.point.starts_with(&mount.point)
-                            && (other.point != mount.point || other.fs_type != "exfat")
+                        other.point != mount.point && other.point.starts_with(&mount.point)
                     })
             })
             .map(|mount| mount.point.clone())
@@ -1079,9 +1096,18 @@ mod tests {
             "5 2 5:1 / /media/fat/games rw - ext4 usb rw\n",
             "5 2 5:1 /one.rom /media/fat/games/one.rom rw - ext4 usb rw\n",
             "5 2 5:1 / /media/fat rw - cifs share rw\n",
+            "5 2 2:1 /games /media/fat/games rw - exfat card rw\n6 1 6:1 / /media/fat rw - tmpfs tmpfs rw\n",
         ] {
             assert_eq!(roots(nested), [PathBuf::from("/usb disk")]);
         }
+        assert_eq!(
+            roots("5 2 2:1 / /media/fat ro - exfat card ro\n")
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            [PathBuf::from("/media/fat"), PathBuf::from("/usb disk")]
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]
