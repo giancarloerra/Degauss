@@ -21,6 +21,82 @@ fn testdir() -> PathBuf {
     d
 }
 #[test]
+fn matching_an_ai_pick_keeps_the_indexed_title_and_the_specific_launch() {
+    let mut cat = Catalogue::ranked_games(["First.nes", "Second.nes"].into_iter().map(|file| {
+        (
+            "NES".into(),
+            "NES".into(),
+            "Console".into(),
+            row("Same name", Kind::Play(Launch::File(file.into()))),
+        )
+    }));
+    cat.present_names(crate::name_display::GameNameDisplay::Full, false);
+    assert_eq!(cat.entries[0].row.name, "Same name · First.nes");
+    let export = Export::new(BTreeMap::from([(
+        "NES".into(),
+        BTreeMap::from([("Same name".into(), vec![0])]),
+    )]))
+    .unwrap();
+    let picks = crate::ai_guides::local_games(
+        vec![crate::ai_guides::Pick {
+            title: "Same name".into(),
+            system: "NES".into(),
+            note: "Pick.".into(),
+        }],
+        &export,
+        &cat,
+    )
+    .unwrap();
+    assert_eq!(picks[0].row.name, "Same name");
+    assert_eq!(picks[0].row.kind, cat.entries[0].row.kind);
+    assert_eq!(
+        cat.entries[0].row.name, "Same name · First.nes",
+        "Explore is unchanged"
+    );
+}
+
+#[test]
+fn old_answer_qualifiers_are_not_part_of_the_game_title() {
+    for (title, key, path, expected) in [
+        (
+            "Fighter · Fighter (World).mra",
+            "fighter",
+            "Arcade/Fighter (World).mra",
+            "Fighter",
+        ),
+        (
+            "Fighter · card/Fighter.nes",
+            "fighter (japan)",
+            "card/Fighter.nes",
+            "Fighter",
+        ),
+        (
+            "One · Two · Game · Set.md",
+            "one · two",
+            "games/Game · Set.md",
+            "One · Two",
+        ),
+        (
+            "One · Real.nes",
+            "one · real.nes",
+            "games/Real.nes",
+            "One · Real.nes",
+        ),
+        (
+            "One · Different.nes",
+            "one",
+            "games/Actual.nes",
+            "One · Different.nes",
+        ),
+    ] {
+        let mut saved = row(title, Kind::Play(Launch::File(path.into())));
+        saved.sort_key = key.into();
+        crate::ai_guides::restore_saved_title(&mut saved);
+        assert_eq!(saved.name, expected);
+    }
+}
+
+#[test]
 fn play_marks_do_not_change_the_catalogue_file_and_send_only_the_smaller_group() {
     let rows = ["First", "Second", "Third"].map(|name| {
         (

@@ -109,6 +109,45 @@ impl App {
             guides::similar_question(&row.name, &row.kind)
         }
     }
+    /// Start from the saved game titles, then distinguish same-titled editions
+    /// within this answer. Both interfaces use the same visible picks and order.
+    fn ai_answer_view(
+        &self,
+        games: impl Iterator<Item = guides::LocalGame>,
+    ) -> (Vec<(usize, String)>, crate::explore::Catalogue) {
+        let mut picks = Vec::new();
+        let mut view = crate::explore::Catalogue::ranked_games(games.enumerate().filter_map(
+            |(index, game)| {
+                if !self.ai_pick_visible(&game.system, &game.row) {
+                    return None;
+                }
+                picks.push((index, game.note));
+                let owner = self.all_systems.iter().find(|s| s.def.id == game.system);
+                let system_name =
+                    owner.map_or_else(|| game.system.clone(), |s| s.name().to_owned());
+                Some((
+                    game.system,
+                    system_name,
+                    owner
+                        .map(|s| {
+                            display_category(
+                                s,
+                                self.settings.separate_handheld_category.unwrap_or(false),
+                            )
+                            .to_owned()
+                        })
+                        .unwrap_or_default(),
+                    game.row,
+                ))
+            },
+        ));
+        view.present_names_in_order(
+            self.game_name_display,
+            self.settings.use_mra_filenames.unwrap_or(false),
+            false,
+        );
+        (picks, view)
+    }
     fn web_ai_guides(&mut self) -> std::result::Result<JsonValue, WebError> {
         if self.kiosk_locked {
             return Err(web_error("Discover with AI is locked."));
@@ -126,16 +165,21 @@ impl App {
         let saved = guides::prompts(&self.ai_user_file());
         // While polling a job the browser only displays progress or confirmation.
         let guide = if enabled && self.ai.job.is_none() && self.ai.ready.is_none() {
-            self.ai.guide.clone().map(|g|{
-            let items:Vec<_>=g.games.into_iter().filter_map(|p|{
-                let browse::Kind::Play(launch)=&p.row.kind else{return None};
-                if !self.ai_pick_visible(&p.system,&p.row) {return None;}
-                let id=self.web_register_as("guide-game",crate::home::Target::Game{system:p.system.clone(),launch:launch.clone()},Some(p.row.clone()));
-                let favorite=row_target(&p.row).is_some_and(|path|self.favorites.holds(&path));
-                let art=self.web_art(p.row.cover);
-                Some(json!({"id":id,"name":p.row.name,"system":p.system,"system_name":self.all_systems.iter().find(|s|s.def.id==p.system).map(|s|s.name()),"favorite":favorite,"genre":p.row.genre,"note":p.note,"art":art}))
-            }).collect();json!({"title":g.heading,"intro":g.intro,"games":items,"unmatched":g.unmatched,"ask_again_id":g.asked.map(|q| q.id)})
-        })
+            self.ai.guide.clone().map(|g| {
+                let (picks, view) = self.ai_answer_view(g.games.into_iter());
+                let items: Vec<_> = picks.into_iter().zip(view.entries).filter_map(|((_, note), e)| {
+                    let browse::Kind::Play(launch) = &e.row.kind else { return None; };
+                    let id = self.web_register_as("guide-game", crate::home::Target::Game {
+                        system: e.system.clone(), launch: launch.clone(),
+                    }, Some(e.row.clone()));
+                    let favorite = row_target(&e.row).is_some_and(|path| self.favorites.holds(&path));
+                    let art = self.web_art(e.row.cover);
+                    let system_name = self.all_systems.iter().find(|s| s.def.id == e.system).map(|s| s.name());
+                    Some(json!({"id":id,"name":e.row.name,"system":e.system,"system_name":system_name,
+                        "favorite":favorite,"genre":e.row.genre,"note":note,"art":art}))
+                }).collect();
+                json!({"title":g.heading,"intro":g.intro,"games":items,"unmatched":g.unmatched,"ask_again_id":g.asked.map(|q| q.id)})
+            })
         } else {
             None
         };
@@ -194,36 +238,14 @@ impl App {
                 format!("{}\n\n{}", ai_unmatched_text(guide), guide.intro)
             }
         });
-        let visible: Vec<_> = guide
-            .games
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| self.ai_pick_visible(&g.system, &g.row))
-            .collect();
+        let (visible, mut view) = self.ai_answer_view(guide.games.iter().cloned());
         let at = visible
             .iter()
             .position(|(id, _)| *id >= at)
             .unwrap_or_else(|| visible.len().saturating_sub(1));
-        let mut view =
-            crate::explore::Catalogue::ranked_games(visible.into_iter().map(|(_, game)| {
-                let owner = self.all_systems.iter().find(|s| s.def.id == game.system);
-                let mut row = game.row.clone();
-                row.details.desc.clone_from(&game.note);
-                (
-                    game.system.clone(),
-                    owner.map_or_else(|| game.system.clone(), |s| s.name().to_owned()),
-                    owner
-                        .map(|s| {
-                            display_category(
-                                s,
-                                self.settings.separate_handheld_category.unwrap_or(false),
-                            )
-                            .to_owned()
-                        })
-                        .unwrap_or_default(),
-                    row,
-                )
-            }));
+        for (e, (_, note)) in view.entries.iter_mut().zip(visible) {
+            e.row.details.desc = note;
+        }
         match crate::history::Played::load(&crate::history::path_beside(&self.settings_path)) {
             Ok(marks) => {
                 for e in &mut view.entries {
@@ -234,11 +256,6 @@ impl App {
             }
             Err(error) => view.played_error = Some(error.to_string()),
         }
-        view.present_names_in_order(
-            self.game_name_display,
-            self.settings.use_mra_filenames.unwrap_or(false),
-            false,
-        );
         if self.ai.previous_explore.is_none() {
             let origin = ExploreOrigin {
                 browsing: self.browsing,

@@ -3453,7 +3453,9 @@ Organiser links resolve to the real game. Regional copies and numbered dump revi
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
 The catalogue tells the provider what is installed. It uses its own game knowledge for recommendations, gameplay comparisons and history; you do not need scraped descriptions or genre tags. The provider decides which games to recommend and how many. Degauss checks each returned
 system and title against this catalogue before offering to launch it. Repeated
-recommendations for the same installed game appear once, in their original order. If a name has
+recommendations for the same installed game appear once, in their original order.
+Discover shows the game title on MiSTer and web. It adds a filename to distinguish
+editions only when the answer shows two games with the same title on the same system. If a name has
 no installed match, the other games remain playable. Open **Unmatched recommendations**
 in the web result or in **X Actions** on MiSTer to see those names. If none match, the
 list opens automatically. Viewing it does not make another paid request. If the catalogue does

@@ -364,10 +364,12 @@ fn local_games(
                         && matches!(e.row.kind, crate::browse::Kind::Play(_))
                 })
                 .ok_or("This game is no longer part of the installed catalogue.")?;
+            let mut row = e.row.clone();
+            e.guide_title().clone_into(&mut row.name);
             Ok(LocalGame {
                 system: e.system.clone(),
                 note: p.note,
-                row: e.row.clone(),
+                row,
             })
         })
         .collect()
@@ -391,11 +393,47 @@ pub struct LocalGuide {
 }
 pub fn last_guide(path: &Path) -> Result<Option<LocalGuide>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| "Cannot read the saved answer".into()),
+        Ok(bytes) => {
+            let mut guide: LocalGuide =
+                serde_json::from_slice(&bytes).map_err(|_| "Cannot read the saved answer")?;
+            for game in &mut guide.games {
+                restore_saved_title(&mut game.row);
+            }
+            Ok(Some(guide))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("Cannot read the last answer: {e}")),
+    }
+}
+
+/// 1.3.0 saved Explore's displayed label. Remove only its exact launch qualifier
+/// when the retained sort key or explicit MRA name confirms the preceding title.
+/// A real metadata title containing the separator is not a qualifier.
+fn restore_saved_title(row: &mut crate::browse::Row) {
+    use crate::browse::{Kind, Launch};
+    use crate::name_display::{row_name, GameNameDisplay};
+    if !row.name.contains(" · ") || row.name.to_lowercase() == row.sort_key {
+        return;
+    }
+    let strip = |tail: &str| row.name.strip_suffix(tail)?.strip_suffix(" · ");
+    let base = match &row.kind {
+        Kind::Play(Launch::File(path)) => {
+            strip(&path.to_string_lossy()).or_else(|| strip(&path.file_name()?.to_string_lossy()))
+        }
+        Kind::Play(Launch::AmigaVision { install, title }) => {
+            strip(&install.to_string_lossy()).or_else(|| strip(title))
+        }
+        _ => None,
+    };
+    if let Some(base) = base {
+        let key = base.to_lowercase();
+        if GameNameDisplay::ALL
+            .iter()
+            .any(|mode| mode.apply(&row.sort_key) == key)
+            || row_name(row, GameNameDisplay::Full, true) == base
+        {
+            row.name.truncate(base.len());
+        }
     }
 }
 pub struct Ready {

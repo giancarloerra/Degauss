@@ -684,6 +684,7 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
 
     let mut picked = information_row();
     picked.kind = browse::Kind::Play(browse::Launch::File(root.join("games/NES/First Game.nes")));
+    picked.sort_key = picked.name.to_lowercase();
     let cover = root.join("guide-cover.png");
     picked.cover = Some(cover.clone());
     let local = guides::LocalGuide {
@@ -699,9 +700,23 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         asked: None,
     };
     std::fs::create_dir_all(&app.cache_dir).unwrap();
-    std::fs::write(app.ai_guide_file(), serde_json::to_vec(&local).unwrap()).unwrap();
+    let mut legacy = local.clone();
+    legacy.games[0].row.name.push_str(" · First Game.nes");
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(app.ai_guide_file(), &legacy_bytes).unwrap();
     // The cached guide is durable, not a second copy of the library's visibility settings.
     let visible = app.web_ai_guides().unwrap();
+    assert_eq!(
+        visible["guide"]["games"][0]["name"],
+        local.games[0].row.name
+    );
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), legacy_bytes);
+    app.ai_show_results(0);
+    assert_eq!(
+        app.explore_selected().unwrap().row.name,
+        local.games[0].row.name
+    );
+    app.ai_leave_results();
     assert!(
         visible["guide"]["ask_again_id"].is_null(),
         "an older saved answer can be read but its question cannot be reconstructed"
@@ -775,6 +790,40 @@ fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         crate::explore::PlayHistory::Played
     );
     assert_eq!(app.explore.matches.len(), 1);
+    app.ai_leave_results();
+    // Same rendered title, different launches within this answer. Both interfaces
+    // retain the provider order and distinguish only the picks actually visible.
+    let mut editions = two.clone();
+    editions.games[1]
+        .row
+        .name
+        .clone_from(&local.games[0].row.name);
+    app.ai.guide = Some(editions);
+    app.ai_show_results(0);
+    let web = app.web_ai_guides().unwrap();
+    for (index, filename) in ["First Game.nes", "Second Game.nes"].iter().enumerate() {
+        let label = format!("{} · {filename}", local.games[0].row.name);
+        assert_eq!(
+            app.explore.catalogue.as_ref().unwrap().entries[index]
+                .row
+                .name,
+            label
+        );
+        assert_eq!(web["guide"]["games"][index]["name"], label);
+    }
+    let mut hidden = app.settings.clone();
+    hidden.hidden_paths.push(row_key(&two.games[1].row));
+    let both = app.settings.clone();
+    app.web_save(hidden).unwrap();
+    assert_eq!(
+        app.explore_selected().unwrap().row.name,
+        local.games[0].row.name
+    );
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["games"][0]["name"],
+        local.games[0].row.name
+    );
+    app.web_save(both).unwrap();
     app.ai_leave_results();
     app.ai.guide = Some(local.clone());
     let saved_bytes = std::fs::read(app.ai_guide_file()).unwrap();
