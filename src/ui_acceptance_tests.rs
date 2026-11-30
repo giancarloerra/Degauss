@@ -4986,6 +4986,7 @@ fn run_last_played_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     });
     history.save(&history_path).unwrap();
 
+    let reads = crate::cache::SYSTEM_CACHE_READS.get();
     let mut app = unopened_fixture_app(
         &root,
         window.clone(),
@@ -4994,6 +4995,16 @@ fn run_last_played_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             show_cores: Some(true),
             ..Settings::default()
         },
+    );
+    assert!(app.index.is_some());
+    assert_eq!(
+        app.category_logo(LAST_PLAYED_CATEGORY),
+        Some(media.join("second.png"))
+    );
+    assert_eq!(
+        crate::cache::SYSTEM_CACHE_READS.get() - reads,
+        1,
+        "cached Home must not decode the same system twice for its Last Played preview"
     );
     app.leave_splash();
     app.finish_background_work_for_headless();

@@ -657,6 +657,9 @@ pub struct CoreIndex {
     /// Launchable files found by the same shallow walk. The catalogue is
     /// derived from these after the systems table has supplied stable names.
     launchers: Vec<ScannedCore>,
+    /// Installed launchers that could supply a Dual SDRAM profile, by core name.
+    /// Indices refer to this same menu walk, never to a previous card snapshot.
+    dual_candidates: BTreeMap<String, Vec<usize>>,
     /// RA runtime binaries validate the launchers beside them, but are never
     /// rows in the Cores browser themselves.
     ra_support: Vec<String>,
@@ -843,6 +846,34 @@ impl CoreIndex {
             let label = name.trim_start_matches('_').to_string();
             index.walk(root, &path, &label, 0, checked)?;
         }
+        for (i, entry) in index.launchers.iter().enumerate() {
+            let folder_variant = entry.folder.ends_with(" (Dual SDRAM)");
+            let mut add = |stem: &str| {
+                let key = core_name(stem);
+                if folder_variant || key.ends_with("dualsdram") {
+                    let group = index.dual_candidates.entry(key).or_default();
+                    if group.last() != Some(&i) {
+                        group.push(i);
+                    }
+                }
+            };
+            match entry.kind {
+                ScannedCoreKind::Standard => add(&entry.stem),
+                ScannedCoreKind::Unstable => {
+                    add(&entry.stem);
+                    add(&unstable_core_name(&entry.stem));
+                }
+                ScannedCoreKind::RetroAchievements => {
+                    add(&entry.stem);
+                    if let Some((prefix, name)) = entry.stem.split_once('_') {
+                        if prefix.eq_ignore_ascii_case("RA") {
+                            add(name);
+                        }
+                    }
+                }
+                ScannedCoreKind::MenuLauncher => {}
+            }
+        }
         Ok(index)
     }
 
@@ -1025,6 +1056,9 @@ impl CoreIndex {
     /// These runtime profiles never rewrite a user's systems table or caches.
     fn with_dual_sdram_profiles(&self, system: &SystemDef) -> SystemDef {
         let mut result = system.clone();
+        if self.dual_candidates.is_empty() {
+            return result;
+        }
         let families = std::iter::once((
             system.rbf.as_str(),
             system.setname.as_ref(),
@@ -1079,25 +1113,27 @@ impl CoreIndex {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("");
-                let installed = self.launchers.iter().any(|entry| {
-                    entry.kind == ScannedCoreKind::Standard
-                        && entry.path.parent()
-                            == Some(
-                                self.root
-                                    .join(path.parent().unwrap_or(Path::new("")))
-                                    .as_path(),
-                            )
-                        && crate::core_variants::same_core_identity(&entry.stem, basename)
-                }) || (!dual_sdram_folder(&variant)
-                    && (self.launchers.iter().any(|entry| {
-                        entry.kind == ScannedCoreKind::Unstable
-                            && crate::core_choices::nightly_matches(&entry.stem, &variant)
-                    }) || (self.ra_support.contains(&core_name(basename))
-                        && self.launchers.iter().any(|entry| {
-                            entry.kind == ScannedCoreKind::RetroAchievements
+                let key = core_name(basename);
+                let Some(candidates) = self.dual_candidates.get(&key) else {
+                    continue;
+                };
+                let parent = self.root.join(path.parent().unwrap_or(Path::new("")));
+                let installed = candidates.iter().any(|&i| {
+                    let entry = &self.launchers[i];
+                    match entry.kind {
+                        ScannedCoreKind::Standard => entry.path.parent() == Some(parent.as_path()),
+                        ScannedCoreKind::Unstable => {
+                            crate::core_choices::nightly_matches(&entry.stem, &variant)
+                        }
+                        ScannedCoreKind::RetroAchievements => {
+                            !dual_sdram_folder(&variant)
+                                && self.ra_support.contains(&key)
                                 && (entry.stem.eq_ignore_ascii_case(basename)
                                     || entry.stem.eq_ignore_ascii_case(&format!("RA_{basename}")))
-                        }))));
+                        }
+                        ScannedCoreKind::MenuLauncher => false,
+                    }
+                });
                 if !installed {
                     continue;
                 }
@@ -3190,6 +3226,45 @@ extensions = ["md", "bin"]
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"fixture").unwrap();
+    }
+
+    #[test]
+    fn dual_lookup_only_considers_the_matching_family_and_preserves_version_rules() {
+        let menu = temp_dir("dual-lookup");
+        for name in [
+            "_Console/Ordinary.rbf",
+            "_Console/My-Core_DuAlSdRaM_20260901.rbf",
+            "_Unstable/Nightly_DualSDRAM_unstable_20260929_a1b2.rbf",
+            "_Unstable/Db9_DualSDRAM_unstable_20260929_1200_a1b2c3d_DB9.rbf",
+            "_Unstable/Bad_DualSDRAM_unstable_20260929_not-hex.rbf",
+            "_RA_Cores/rA_Retro_DualSDRAM.mgl",
+            "_RA_Cores/Cores/Retro_DualSDRAM.rbf",
+            "_RA_Cores/RA_Orphan_DualSDRAM.mgl",
+            "_Computer/WrongFolder_DualSDRAM.rbf",
+        ] {
+            dual_file(&menu, name);
+        }
+        let index = CoreIndex::read_checked(&menu).unwrap();
+        assert!(!index.dual_candidates.contains_key("ordinary"));
+        for (name, present) in [
+            ("MyCore", true),
+            ("Nightly", true),
+            ("Db9", true),
+            ("Retro", true),
+            ("Ordinary", false),
+            ("Bad", false),
+            ("Orphan", false),
+            ("WrongFolder", false),
+        ] {
+            let def = index.with_dual_sdram_profiles(&dual_fixture(name));
+            let expected = format!("_Console/{name}_DualSDRAM");
+            assert_eq!(
+                def.compatible_cores.iter().any(|p| p.rbf == expected),
+                present,
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(menu).unwrap();
     }
 
     #[test]

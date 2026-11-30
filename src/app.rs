@@ -5235,7 +5235,6 @@ impl App {
             dirty: true,
         };
         app.all_systems = std::mem::take(&mut app.systems);
-        app.rebuild_system_list();
         app.ui.set_about_version(SharedString::from(format!(
             "version {}",
             env!("CARGO_PKG_VERSION")
@@ -5254,6 +5253,9 @@ impl App {
             app.startup_problems = app.message.clone();
         }
         if app.network_plan.is_some() {
+            // The mount-wait screen can appear before the library is ready.
+            // Ordinary startup builds Home once, with its final counts and artwork.
+            app.rebuild_system_list();
             app.start_network_startup(false);
         } else {
             app.finish_startup_library(false);

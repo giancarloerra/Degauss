@@ -310,11 +310,18 @@ pub fn load_system(dir: &Path, id: &str) -> Option<SystemCache> {
     load_system_checked(dir, id).ok().flatten()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SYSTEM_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Read a system cache without reducing storage or current-format damage to
 /// an ordinary missing cache. Browsing retains the established optional
 /// wrapper above; background features use this form so their log keeps the
 /// failing layer visible.
 pub fn load_system_checked(dir: &Path, id: &str) -> Result<Option<SystemCache>> {
+    #[cfg(test)]
+    SYSTEM_CACHE_READS.set(SYSTEM_CACHE_READS.get() + 1);
     let path = system_path(dir, id);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
