@@ -272,9 +272,17 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         16,
         "one small freshness marker, not a second catalogue"
     );
+    let lock = after
+        .iter()
+        .position(|(p, _)| p == &app.cache_dir.join("explore-catalogue.lock"))
+        .unwrap();
+    assert!(
+        after.remove(lock).1.is_empty(),
+        "the writer lock contains no catalogue data"
+    );
     assert_eq!(
         after, source_snapshot,
-        "first use adds only the search file and its marker; every ordinary index stays byte-for-byte unchanged"
+        "first use adds one search file and its coordination files; every ordinary index stays byte-for-byte unchanged"
     );
     assert!(
         app.explore

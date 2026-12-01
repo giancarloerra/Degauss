@@ -215,6 +215,109 @@ fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
 }
 
 #[test]
+fn a_shortcut_changed_while_reopening_cannot_return_old_duplicate_groups() {
+    let (root, mut r) = fixture();
+    r.sources.truncate(1);
+    r.sources[0].config.extensions.push("mgl".into());
+    let first = root.path().join("NES/Original/Link.mgl");
+    let second = root.path().join("NES/Sorted/Link.mgl");
+    let text = |game: &str| {
+        format!("<mistergamedescription><rbf>NES</rbf><file path=\"{game}.nes\"/></mistergamedescription>")
+    };
+    for path in [&first, &second] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text("One")).unwrap();
+    }
+    publish(&r.sources[0], &r.cache_dir);
+    assert_eq!(count_launches(&cold(&r), "Link.mgl"), 1);
+    let stop = AtomicBool::new(false);
+    let stale = disk::open_before_acceptance(&r, &r.observations(&stop), &stop, || {
+        std::fs::write(&second, text("Two")).unwrap();
+    })
+    .unwrap();
+    assert!(stale.is_none(), "a shortcut changed before acceptance");
+    assert_eq!(count_launches(&cold(&r), "Link.mgl"), 2);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a non-root process on a filesystem with POSIX permissions"]
+fn posix_search_marker_permissions_do_not_block_an_ordinary_rebuild() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run as an unprivileged user");
+    let (root, r) = fixture();
+    let first = cold(&r);
+    let marker = r.cache_dir.join("explore-catalogue.generation");
+    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    std::fs::write(root.path().join("NES/Committed.nes"), b"game").unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    let current = cold(&r);
+    assert!(
+        current.entries.len() > first.entries.len()
+            && count_launches(&current, "Committed.nes") == 1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a filesystem with POSIX FIFOs"]
+fn posix_search_reader_rejects_a_non_regular_handle_without_waiting() {
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let (_root, r) = fixture();
+    let _first = cold(&r);
+    let search = r.cache_dir.join("explore-catalogue.bin");
+    std::fs::remove_file(&search).unwrap();
+    let name = std::ffi::CString::new(search.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (send, received) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let err = SharedCatalogue::default()
+                .read(request(&r), &AtomicBool::new(false), |_| {})
+                .err()
+                .map(|e| e.to_string());
+            send.send(err).unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(3));
+        if result.is_err() {
+            // Let an old, blocking reader exit before the failure is reported.
+            use std::io::Write;
+            let mut both = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&search)
+                .unwrap();
+            both.write_all(&[0; 21]).unwrap();
+        }
+        assert!(result
+            .unwrap()
+            .is_some_and(|e| e.contains("not a regular file")));
+    });
+}
+
+#[test]
+fn a_directory_is_not_a_saved_search_file() {
+    let (_root, r) = fixture();
+    let _first = cold(&r);
+    let path = r.cache_dir.join("explore-catalogue.bin");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let result = SharedCatalogue::default().read(request(&r), &AtomicBool::new(false), |_| {});
+    assert!(result
+        .err()
+        .is_some_and(|e| e.to_string().contains("not a regular file")));
+}
+
+#[test]
 fn old_and_incomplete_search_files_do_not_pass_as_current() {
     let (_root, r) = fixture();
     let rows = cold(&r).entries.len();
@@ -282,7 +385,7 @@ fn cancelling_a_reader_does_not_wait_for_another_cache_writer_to_unlock() {
             std::fs::remove_file(r.cache_dir.join("explore-catalogue.bin")).unwrap();
         }
         let path = if lock == "publication" {
-            r.cache_dir.join("explore-catalogue.generation")
+            r.cache_dir.join("explore-catalogue.lock")
         } else {
             r.cache_dir.clone()
         };
@@ -309,6 +412,46 @@ fn cancelling_a_reader_does_not_wait_for_another_cache_writer_to_unlock() {
             assert_eq!(result, Ok(true), "cancel while waiting for {lock}");
         });
     }
+}
+
+#[test]
+fn replacing_a_generation_never_allows_two_staging_writers_to_overlap() {
+    use std::{sync::mpsc, time::Duration};
+    let (root, r) = fixture();
+    let first = cold(&r);
+    let stop = AtomicBool::new(false);
+    let old = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
+    let saved_sources = first.durable_sources.clone();
+    let (staged, at_stage) = mpsc::channel();
+    let (release, continue_old) = mpsc::channel();
+    let (next_stage, at_next) = mpsc::channel();
+    std::thread::scope(|threads| {
+        let stop = &stop;
+        let earlier = threads.spawn(move || {
+            old.publish_observed(&first, &saved_sources, stop, || {
+                staged.send(()).unwrap();
+                continue_old.recv_timeout(Duration::from_secs(12)).unwrap();
+            })
+            .unwrap()
+        });
+        at_stage.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::fs::write(root.path().join("NES/New.nes"), b"game").unwrap();
+        publish(&r.sources[0], &r.cache_dir);
+        let new = disk::Pending::begin(&r.cache_dir, stop).unwrap().unwrap();
+        let data = load(request(&r), stop, |_| {}).unwrap().unwrap();
+        let newer = threads.spawn(move || {
+            new.publish_observed(&data, &data.durable_sources, stop, || {
+                next_stage.send(()).unwrap()
+            })
+            .unwrap()
+        });
+        let overlapping = at_next.recv_timeout(Duration::from_millis(200));
+        release.send(()).unwrap();
+        assert!(!earlier.join().unwrap());
+        assert!(newer.join().unwrap());
+        assert_eq!(overlapping, Err(mpsc::RecvTimeoutError::Timeout));
+    });
+    assert_eq!(count_launches(&cold(&r), "New.nes"), 1);
 }
 
 #[test]

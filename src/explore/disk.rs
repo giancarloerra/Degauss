@@ -11,6 +11,7 @@ use std::path::Path;
 const FILE: &str = "explore-catalogue.bin";
 const PART: &str = "explore-catalogue.part";
 const GENERATION: &str = "explore-catalogue.generation";
+const WRITER: &str = "explore-catalogue.lock";
 const MAGIC: &[u8; 4] = b"DGEC";
 const FORMAT: u8 = 1;
 pub(super) type Ticket = [u8; 16];
@@ -62,14 +63,10 @@ pub(crate) fn before_source_write(dir: &Path) -> Result<File> {
     let generation = dir.join(GENERATION);
     match std::fs::symlink_metadata(&generation) {
         Ok(m) if m.file_type().is_file() && m.len() == 16 => {
-            let marker = File::options()
-                .write(true)
-                .open(&generation)
-                .map_err(|e| ioerr(&generation, e))?;
-            marker
-                .set_len(0)
-                .and_then(|_| marker.sync_all())
-                .map_err(|e| ioerr(&generation, e))?;
+            // Invalidate the directory entry, not the contents of a potentially
+            // read-only file. Search writers coordinate on a separate stable lock.
+            remove_if_present(&generation)?;
+            guard.sync_all().map_err(|e| ioerr(dir, e))?;
         }
         Ok(_) => {} // Anything except a regular, complete marker is already invalid.
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -106,10 +103,38 @@ pub(super) fn descriptor(path: &Path) -> Result<(String, [u8; 32])> {
 }
 
 fn open_optional(p: &Path) -> Result<Option<File>> {
-    match File::open(p) {
-        Ok(f) => Ok(Some(f)),
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    match options.open(p) {
+        Ok(f) if f.metadata().map_err(|e| ioerr(p, e))?.is_file() => Ok(Some(f)),
+        Ok(_) => Err(DegaussError::malformed(
+            "shared games cache",
+            p,
+            "not a regular file",
+        )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ioerr(p, e)),
+    }
+}
+
+// Never removed by an index commit. Writers from different source generations
+// therefore still exclude one another while they use the same staging path.
+fn writer_lock_file(dir: &Path) -> Result<File> {
+    let path = dir.join(WRITER);
+    if let Some(file) = open_optional(&path)? {
+        return Ok(file);
+    }
+    match File::create_new(&path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            open_optional(&path)?.ok_or_else(|| ioerr(&path, io::ErrorKind::NotFound.into()))
+        }
+        Err(e) => Err(ioerr(&path, e)),
     }
 }
 
@@ -149,8 +174,10 @@ impl Pending {
             ticket
         } else {
             let p = dir.join(GENERATION);
-            let mut file = match std::fs::symlink_metadata(&p) {
-                Ok(m) if m.is_file() => File::options().write(true).open(&p),
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_file() => {
+                    remove_if_present(&p)?;
+                }
                 Ok(_) => {
                     return Err(DegaussError::malformed(
                         "shared games cache",
@@ -158,16 +185,15 @@ impl Pending {
                         "the generation marker is not a regular file",
                     ))
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => File::create_new(&p),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(ioerr(&p, e)),
             }
-            .map_err(|e| ioerr(&p, e))?;
+            let mut file = File::create_new(&p).map_err(|e| ioerr(&p, e))?;
             let mut value = [0; 16];
             SystemRandom::new().fill(&mut value).map_err(|_| {
                 DegaussError::unsupported("shared games cache", "cannot create source generation")
             })?;
-            file.set_len(0)
-                .and_then(|_| file.write_all(&value))
+            file.write_all(&value)
                 .and_then(|_| file.sync_all())
                 .and_then(|_| guard.sync_all())
                 .map_err(|e| ioerr(&p, e))?;
@@ -193,13 +219,10 @@ impl Pending {
         stop: &AtomicBool,
         staged: impl FnOnce(),
     ) -> Result<bool> {
-        // Writers of derived data share this advisory lock. Source publishers
-        // never take it: they durably clear the marker under the directory lock.
-        let marker = self.dir.join(GENERATION);
-        let Some(writer) = open_optional(&marker)? else {
-            return Ok(false);
-        };
-        if !search_lock(&writer, &marker, stop)? || !current(&self.dir, &self.ticket)? {
+        let writer = writer_lock_file(&self.dir)?;
+        if !search_lock(&writer, &self.dir.join(WRITER), stop)?
+            || !current(&self.dir, &self.ticket)?
+        {
             return Ok(false);
         }
         let p = self.dir.join(PART);
@@ -292,6 +315,14 @@ pub(super) fn open(
     observed: &Observations,
     stop: &AtomicBool,
 ) -> Result<Option<Catalogue>> {
+    open_before_acceptance(req, observed, stop, || {})
+}
+pub(super) fn open_before_acceptance(
+    req: &Request,
+    observed: &Observations,
+    stop: &AtomicBool,
+    before_lock: impl FnOnce(),
+) -> Result<Option<Catalogue>> {
     let Some(expected) = generation(&req.cache_dir)? else {
         return Ok(None);
     };
@@ -334,25 +365,6 @@ pub(super) fn open(
     if d.sources.as_ref() != &observed.durable {
         return Ok(None);
     }
-    for list in d.descriptors.values() {
-        for (p, old) in list {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            let current = match descriptor(p) {
-                Ok((_, hash)) => Some(hash),
-                Err(DegaussError::Io { source, .. })
-                    if source.kind() == io::ErrorKind::NotFound =>
-                {
-                    None
-                }
-                Err(e) => return Err(e),
-            };
-            if current != *old {
-                return Ok(None);
-            }
-        }
-    }
     let mut providers = BTreeMap::new();
     for id in d.providers {
         let src = req
@@ -376,9 +388,36 @@ pub(super) fn open(
                 || e.aliases.iter().any(|l| m.contains(&e.system, l))
         });
     }
-    let Some(_guard) = search_directory(&req.cache_dir, stop)? else {
-        return Ok(None);
-    };
+    before_lock();
+    {
+        let Some(_guard) = search_directory(&req.cache_dir, stop)? else {
+            return Ok(None);
+        };
+        if !current(&req.cache_dir, &expected)? {
+            return Ok(None);
+        }
+    }
+    // A shortcut can be edited while an index publisher holds the directory.
+    // Check it after the wait, without holding up the next source writer.
+    for list in d.descriptors.values() {
+        for (p, old) in list {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let current = match descriptor(p) {
+                Ok((_, hash)) => Some(hash),
+                Err(DegaussError::Io { source, .. })
+                    if source.kind() == io::ErrorKind::NotFound =>
+                {
+                    None
+                }
+                Err(e) => return Err(e),
+            };
+            if current != *old {
+                return Ok(None);
+            }
+        }
+    }
     let final_observation = req.observations(stop);
     if stop.load(Ordering::Relaxed)
         || d.sources.as_ref() != &final_observation.durable
