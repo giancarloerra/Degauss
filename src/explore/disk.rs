@@ -21,6 +21,22 @@ fn ioerr(path: &Path, e: io::Error) -> DegaussError {
     DegaussError::io("shared games cache", path, e)
 }
 
+pub(super) fn is_coordination_error(dir: &Path, error: &DegaussError) -> bool {
+    match error {
+        DegaussError::Io {
+            what: "shared games cache",
+            path,
+            ..
+        }
+        | DegaussError::Malformed {
+            what: "shared games cache",
+            path,
+            ..
+        } => path == dir || path == &dir.join(GENERATION),
+        _ => false,
+    }
+}
+
 fn locked(dir: &Path) -> Result<File> {
     let f = File::open(dir).map_err(|e| ioerr(dir, e))?;
     f.lock().map_err(|e| ioerr(dir, e))?;

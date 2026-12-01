@@ -27,6 +27,90 @@ fn web_recovers_the_original_index_when_a_concurrent_install_rolls_back() {
     crate::web::library::check_restored_index_after_web_miss(&r);
 }
 
+#[test]
+fn cancellation_during_final_source_observations_is_not_a_library_change() {
+    let (_root, r) = fixture();
+    let stop = AtomicBool::new(false);
+    let result = SharedCatalogue::default().read_observed(
+        request(&r),
+        &stop,
+        |_| {},
+        || {},
+        || stop.store(true, Ordering::Relaxed),
+    );
+    assert!(
+        matches!(result, Ok(None)),
+        "a cancelled final observation must not be reported as a failed index"
+    );
+    assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires real unprivileged POSIX permissions"]
+fn posix_search_unreadable_change_marker_warns_without_losing_authoritative_games() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, r) = fixture();
+    let warm = SharedCatalogue::default();
+    let stop = AtomicBool::new(false);
+    let first = warm.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    let marker = r.cache_dir.join("explore-catalogue.generation");
+    let accessible = marker.metadata().unwrap().permissions();
+    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0)).unwrap();
+    assert_eq!(
+        std::fs::read(&marker).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let cold_worker = SharedCatalogue::default();
+    for reader in [&warm, &cold_worker] {
+        let before = crate::cache::SYSTEM_CACHE_READS.get();
+        let result = reader.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+        assert!(
+            crate::cache::SYSTEM_CACHE_READS.get() > before,
+            "unverifiable saved rows cannot be used"
+        );
+        assert_eq!(result.entries.len(), first.entries.len());
+        assert_eq!(count_launches(&result, "Alpha.nes"), 1);
+        assert!(result.disk_ticket.is_none());
+        assert!(result
+            .save_error
+            .as_deref()
+            .unwrap()
+            .contains("Permission denied"));
+    }
+    std::fs::set_permissions(&marker, accessible).unwrap();
+    let repaired = warm.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(repaired.save_error.is_none() && repaired.disk_ticket.is_some());
+    assert!(!cold(&r).rebuilt);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a filesystem that permits a literal pipe in a directory name"]
+fn posix_search_hidden_files_and_folders_in_a_pipe_named_root_stay_hidden_on_reopen() {
+    let (root, mut r) = fixture();
+    r.sources.truncate(1);
+    let old = PathBuf::from(&r.sources[0].config.path);
+    let new = root.path().join("NES|Mods");
+    std::fs::rename(old, &new).unwrap();
+    r.sources[0].config.path = new.to_string_lossy().into_owned();
+    publish(&r.sources[0], &r.cache_dir);
+    assert_eq!(count_launches(&cold(&r), "Alpha.nes"), 1);
+    let file = new.join("Alpha.nes");
+    r.hidden.insert(format!("f:{}", file.display()));
+    let filtered = cold(&r);
+    assert_eq!(count_launches(&filtered, "Alpha.nes"), 0);
+    assert_eq!(count_launches(&filtered, "Secret.nes"), 1);
+    assert!(!cold(&r).rebuilt);
+    r.hidden.clear();
+    r.hidden
+        .insert(format!("d:{}", new.join("Hidden").display()));
+    let filtered = cold(&r);
+    assert_eq!(count_launches(&filtered, "Secret.nes"), 0);
+    assert_eq!(count_launches(&filtered, "Alpha.nes"), 1);
+    assert!(!cold(&r).rebuilt);
+}
+
 fn publish(source: &Source, dir: &std::path::Path) {
     let lib = crate::browse::Library::open(&source.config).unwrap();
     let rows = crate::cache::build_system_checked(&lib, &mut Vec::new()).unwrap();
@@ -606,7 +690,7 @@ fn a_commit_between_the_memory_check_and_reservation_cannot_relabel_old_rows() {
     let stamp = path.metadata().unwrap().modified().unwrap();
     r.sources[1].revision += 1;
     let next = shared
-        .read_at_reservation(
+        .read_observed(
             request(&r),
             &stop,
             |_| {},
@@ -621,6 +705,7 @@ fn a_commit_between_the_memory_check_and_reservation_cannot_relabel_old_rows() {
                     .unwrap();
                 assert_eq!(first.signatures["NES"], r.source_signature(&r.sources[0]));
             },
+            || {},
         )
         .unwrap()
         .unwrap();

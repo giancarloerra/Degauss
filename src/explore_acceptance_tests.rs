@@ -189,6 +189,19 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     );
     app.all_systems[1].paths = vec![root.join("games/SNES")];
     app.rebuild_system_list();
+    let prior_hidden = app.settings.hidden_paths.clone();
+    for (kind, hidden) in [
+        ("d", root.join("games/NES|Mods")),
+        ("f", root.join("games/NES|Mods/Alpha.nes")),
+    ] {
+        app.settings.hidden_paths = vec![format!("{kind}:{}", hidden.display())];
+        assert!(app.home_hidden_path("NES", &hidden));
+        assert!(!app.home_hidden_path("NES", &root.join("games/NES/Other.nes")));
+    }
+    let install = root.join("games/AmigaVision");
+    app.settings.hidden_paths = vec![format!("a:{}|Title", install.display())];
+    assert!(app.home_hidden_path("Amiga", &install));
+    app.settings.hidden_paths = prior_hidden;
     for system in &app.all_systems {
         let library = Library::open(&system.to_config()).unwrap();
         let cache = crate::cache::build_system(&library);

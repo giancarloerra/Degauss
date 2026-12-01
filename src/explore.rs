@@ -611,11 +611,8 @@ impl Request {
             .hidden
             .iter()
             .filter(|key| {
-                let Some((_, value)) = key.split_once(':') else {
-                    return false;
-                };
-                let path = std::path::Path::new(value.split('|').next().unwrap_or(value));
-                roots.iter().any(|root| path.starts_with(root))
+                crate::browse::hidden_key_paths(key)
+                    .any(|path| roots.iter().any(|root| path.starts_with(root)))
             })
             .collect();
         hidden.sort();
@@ -999,14 +996,15 @@ impl SharedCatalogue {
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
     ) -> Result<Option<Snapshot>> {
-        self.read_at_reservation(request, cancelled, progress, || {})
+        self.read_observed(request, cancelled, progress, || {}, || {})
     }
-    fn read_at_reservation(
+    fn read_observed(
         &self,
         request: Request,
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
         before_reserving: impl FnOnce(),
+        before_verification: impl FnOnce(),
     ) -> Result<Option<Snapshot>> {
         let mut slot = loop {
             if cancelled.load(Ordering::Relaxed) {
@@ -1035,8 +1033,15 @@ impl SharedCatalogue {
                 .is_ok();
         // A committed source write invalidates the persisted search even if a
         // replacement has exactly the former file size and modification time.
+        let mut coordination_error = None;
         let superseded = if let Some(ticket) = slot.as_ref().and_then(|c| c.disk_ticket.as_ref()) {
-            !disk::current(&request.cache_dir, ticket)?
+            match disk::current(&request.cache_dir, ticket) {
+                Ok(current) => !current,
+                Err(error) => {
+                    coordination_error = Some(error);
+                    true
+                }
+            }
         } else {
             false
         };
@@ -1062,13 +1067,20 @@ impl SharedCatalogue {
             }));
         }
         if slot.is_none() && !cancelled.load(Ordering::Relaxed) {
-            if let Some(data) = disk::open(&request, &observed, cancelled)? {
-                let data = Arc::new(data);
-                *slot = Some(Arc::clone(&data));
-                return Ok(Some(Snapshot {
-                    data,
-                    rebuilt: false,
-                }));
+            match disk::open(&request, &observed, cancelled) {
+                Ok(Some(data)) => {
+                    let data = Arc::new(data);
+                    *slot = Some(Arc::clone(&data));
+                    return Ok(Some(Snapshot {
+                        data,
+                        rebuilt: false,
+                    }));
+                }
+                Ok(None) => {}
+                Err(error) if disk::is_coordination_error(&request.cache_dir, &error) => {
+                    coordination_error = Some(error);
+                }
+                Err(error) => return Err(error),
             }
         }
         if cancelled.load(Ordering::Relaxed) {
@@ -1082,7 +1094,11 @@ impl SharedCatalogue {
             || needs_first_save
             || repaired
             || superseded;
-        let pending = if needs_file && request.cache_dir.is_dir() {
+        let pending = if let Some(error) = coordination_error {
+            // Never trust saved rows without their publication identity.
+            // The normal warning path still reports why only real indexes were used.
+            Some(Err(error))
+        } else if needs_file && request.cache_dir.is_dir() {
             before_reserving();
             match disk::Pending::begin(&request.cache_dir, cancelled).transpose() {
                 Some(result) => Some(result),
@@ -1128,8 +1144,15 @@ impl SharedCatalogue {
             // A transient source read is not a complete observation to persist.
             let complete =
                 data.played_error.is_none() && data.signatures.len() == request.sources.len();
-            if complete && data.signatures != request.observations(cancelled).live {
-                return Err(changed());
+            if complete {
+                before_verification();
+                let verified = request.observations(cancelled);
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                if data.signatures != verified.live {
+                    return Err(changed());
+                }
             }
             let (ticket, write) = match pending {
                 Ok(mut p) => {

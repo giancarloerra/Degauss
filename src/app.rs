@@ -3255,16 +3255,27 @@ fn browse_row_favorite(layout: Layout, favorite: bool, favorites_container: bool
     favorite || (favorites_container && matches!(layout, Layout::MultiList | Layout::Gallery))
 }
 
-/// The path inside a row's written-down name.
-///
-/// The name carries what kind of thing it is, because a folder and a game
-/// at the same path are different things.
+/// Files and directories are literal paths; the existing AmigaVision key
+/// represents an installation and title together for Home availability.
 fn key_path(key: &str) -> Option<PathBuf> {
-    let (kind, rest) = key.split_once(':')?;
+    let (kind, value) = key.split_once(':')?;
     match kind {
-        "d" | "a" | "f" => Some(PathBuf::from(rest.split('|').next().unwrap_or(rest))),
+        "d" | "f" => Some(PathBuf::from(value)),
+        "a" => Some(PathBuf::from(
+            value.split_once('|').map_or(value, |(install, _)| install),
+        )),
         _ => None,
     }
+}
+
+/// Keep the existing count scope: files, directories, archives and AmigaVision titles.
+fn hidden_count_owners<'a>(
+    systems: &'a [FoundSystem],
+    key: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    browse::hidden_key_paths(key)
+        .filter(move |_| !key.starts_with("l:"))
+        .filter_map(|path| owner_of_path(systems, path))
 }
 
 /// What a row launches, under the name that thing is known by.
@@ -10588,8 +10599,7 @@ impl App {
             .settings
             .hidden_paths
             .iter()
-            .filter_map(|key| key_path(key))
-            .filter_map(|path| self.owner_of(&path))
+            .flat_map(|key| hidden_count_owners(&self.all_systems, key))
             .collect();
         for id in affected {
             let Some(system) = self.all_systems.iter().find(|s| s.def.id == id) else {
@@ -28317,6 +28327,43 @@ mod tests {
 
     fn found_system(id: &str, paths: &[&str]) -> FoundSystem {
         found_system_with_extensions(id, paths.iter().map(PathBuf::from).collect(), &["rom"])
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "requires a filesystem that permits a literal pipe in a directory name"]
+    fn posix_search_hidden_count_owners_keep_literal_pipes_and_compound_install_paths() {
+        let outer = picker_temp("literal-pipe-hidden-owners");
+        let mods = outer.join("NES|Mods");
+        let folder = mods.join("Folder");
+        let game = mods.join("Orbit.nes");
+        let archive = mods.join("Example.zip");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&game, b"fixture").unwrap();
+        std::fs::write(&archive, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let systems = [
+            found_system_with_extensions("Outer", vec![outer.clone()], &["nes", "zip"]),
+            found_system_with_extensions("Mods", vec![mods.clone()], &["nes", "zip"]),
+        ];
+        for (kind, path) in [("f", &game), ("d", &folder)] {
+            assert_eq!(
+                hidden_count_owners(&systems, &format!("{kind}:{}", path.display()))
+                    .collect::<Vec<_>>(),
+                ["Mods"]
+            );
+        }
+        let owners: HashSet<_> =
+            hidden_count_owners(&systems, &format!("a:{}|Title|Edition", mods.display())).collect();
+        assert!(owners.contains("Mods"));
+        assert!(
+            hidden_count_owners(&systems, &format!("a:{}", archive.display())).any(|s| s == "Mods")
+        );
+        assert!(
+            hidden_count_owners(&systems, &format!("l:{}|Launcher", mods.display()))
+                .next()
+                .is_none()
+        );
+        std::fs::remove_dir_all(outer).unwrap();
     }
 
     fn found_system_with_extensions(
