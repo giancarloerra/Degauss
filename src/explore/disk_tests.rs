@@ -637,9 +637,56 @@ fn inability_to_begin_persistence_does_not_hide_readable_systems_or_the_error() 
         .as_deref()
         .unwrap()
         .contains("not a regular file"));
+    assert!(
+        !saved
+            .save_error
+            .as_deref()
+            .unwrap()
+            .contains(r.cache_dir.to_str().unwrap()),
+        "warnings shared with Web Access must not contain the local cache path"
+    );
     assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
     std::fs::remove_dir(&blocked).unwrap();
     assert!(cold(&r).save_error.is_none());
+}
+
+#[test]
+fn a_normal_rebuild_recovers_an_index_restored_with_identical_metadata() {
+    let (root, r) = fixture();
+    let a = root.path().join("NES/SaveA.nes");
+    let b = root.path().join("NES/SaveB.nes");
+    std::fs::write(&a, b"game").unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    assert_eq!(count_launches(&cold(&r), "SaveA.nes"), 1);
+    let path = crate::cache::system_path(&r.cache_dir, "NES");
+    let before = path.metadata().unwrap();
+    std::fs::rename(a, b).unwrap();
+    // Restore a genuinely different system index without involving the current writer.
+    let other = root.path().join("backup");
+    publish(&r.sources[0], &other);
+    let replacement = crate::cache::system_path(&other, "NES");
+    assert_ne!(
+        std::fs::read(&replacement).unwrap(),
+        std::fs::read(&path).unwrap()
+    );
+    std::fs::copy(replacement, &path).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(path.metadata().unwrap().len(), before.len());
+    assert_eq!(
+        path.metadata().unwrap().modified().unwrap(),
+        before.modified().unwrap()
+    );
+    publish(&r.sources[0], &r.cache_dir);
+    for _ in 0..2 {
+        let rows = cold(&r);
+        assert_eq!(count_launches(&rows, "SaveA.nes"), 0);
+        assert_eq!(count_launches(&rows, "SaveB.nes"), 1);
+    }
 }
 
 #[test]

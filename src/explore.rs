@@ -1185,6 +1185,7 @@ impl SharedCatalogue {
             let warning = write.err().map(|e| {
                 let cause = match &e {
                     DegaussError::Io { source, .. } => source.to_string(),
+                    DegaussError::Malformed { what, detail, .. } => format!("{what}: {detail}"),
                     other => other.to_string(),
                 };
                 let message =

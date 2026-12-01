@@ -318,6 +318,9 @@ saves it on the card. After restarting Degauss, the next visit reuses the
 saved list. Rebuilding a system or changing which games are visible makes
 Degauss refresh the list when you next use it; Home does not wait for this.
 Playing a game updates its Played mark without rebuilding the list.
+If you go back to an older Degauss or restore system indexes by hand, files
+replaced with the same size and timestamp can look unchanged. In that case,
+rebuild the affected system list once in Degauss 1.3.1.
 If Degauss cannot read the marker that tracks index changes, it ignores the
 saved search list and reads the system indexes instead. If the marker is
 unreadable or the list cannot be saved (for example, the card is full or

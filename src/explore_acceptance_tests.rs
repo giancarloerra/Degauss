@@ -133,6 +133,7 @@ fn discover_reopens_the_shared_catalogue_on_device() {
             warning.contains("Search list not saved") && warning.contains(cause),
             "{warning}"
         );
+        assert!(!warning.contains(directory.to_str().unwrap()));
         if !web {
             assert!(app.ai_chrome().1.contains(warning));
         }
