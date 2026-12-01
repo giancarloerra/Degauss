@@ -235,6 +235,18 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
+    fn matches_inputs(&self, request: &Request, stop: &AtomicBool) -> Result<bool> {
+        if self.signatures != request.observations(stop).live {
+            return Ok(false);
+        }
+        for list in self.descriptors.values() {
+            if !disk::descriptors_match(list, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(!stop.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn export_sources(&self) -> &BTreeMap<String, String> {
         self.saved_export_sources
             .as_ref()
@@ -1002,7 +1014,7 @@ impl SharedCatalogue {
         &self,
         request: Request,
         cancelled: &AtomicBool,
-        progress: impl FnMut(String),
+        mut progress: impl FnMut(String),
         before_reserving: impl FnOnce(),
         before_verification: impl FnOnce(),
     ) -> Result<Option<Snapshot>> {
@@ -1130,7 +1142,7 @@ impl SharedCatalogue {
             _ => true,
         };
         // Keep the published Arc until the new read succeeds, also on cancel.
-        let (mut data, rebuilt) = if let Some(current) = unchanged.filter(|_| reusable) {
+        let (mut data, mut rebuilt) = if let Some(current) = unchanged.filter(|_| reusable) {
             // Retry the optional write from the same real rows, without another index pass.
             (current, false)
         } else {
@@ -1139,7 +1151,8 @@ impl SharedCatalogue {
             } else {
                 slot.clone()
             };
-            let Some(data) = load_indexed(&request, observed, cancelled, progress, &mut previous)?
+            let Some(data) =
+                load_indexed(&request, observed, cancelled, &mut progress, &mut previous)?
             else {
                 return Ok(None);
             };
@@ -1157,42 +1170,84 @@ impl SharedCatalogue {
                 return Ok(None);
             }
             // A transient source read is not a complete observation to persist.
-            let complete =
-                data.played_error.is_none() && data.signatures.len() == request.sources.len();
+            let complete_rows = |rows: &Catalogue| {
+                rows.played_error.is_none() && rows.signatures.len() == request.sources.len()
+            };
+            let complete = complete_rows(&data);
             if complete {
                 before_verification();
-                let verified = request.observations(cancelled);
                 if cancelled.load(Ordering::Relaxed) {
                     return Ok(None);
                 }
-                if data.signatures != verified.live {
-                    return Err(changed());
-                }
             }
-            let (ticket, write) = match pending {
+            let mut validation = None;
+            let (ticket, outcome) = match pending {
                 Ok(mut p) => {
                     let result = if complete {
-                        p.publish(&data, &data.durable_sources, cancelled)
+                        p.publish(&data, &data.durable_sources, cancelled, || {
+                            let inputs = data.matches_inputs(&request, cancelled);
+                            let current = matches!(&inputs, Ok(true));
+                            validation = Some(inputs);
+                            current
+                        })
                     } else {
                         // Incomplete rows are not saved, but must still be invalidated in RAM.
                         disk::current(&request.cache_dir, &p.ticket)
                     };
-                    if cancelled.load(Ordering::Relaxed) {
-                        return Ok(None);
-                    }
-                    let write = match result {
-                        Ok(true) => Ok(()),
-                        Ok(false) => return Err(changed()),
-                        Err(e) => {
-                            if !disk::current(&request.cache_dir, &p.ticket)? {
-                                return Err(changed());
-                            }
-                            Err(e)
-                        }
-                    };
-                    (Some(p.ticket), write)
+                    (Some(p.ticket), result)
                 }
                 Err(e) => (None, Err(e)),
+            };
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            // A full card can prevent staging before any input check. Check the
+            // authoritative result before presenting it in that case as well.
+            if complete && (validation.is_some() || !matches!(&outcome, Ok(false))) {
+                let current =
+                    validation.unwrap_or_else(|| data.matches_inputs(&request, cancelled))?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                if !current {
+                    return Err(changed());
+                }
+            }
+            let (ticket, write) = match (ticket, outcome) {
+                (ticket, Ok(true)) => (ticket, Ok(())),
+                (_, Ok(false)) => return Err(changed()),
+                (None, Err(e)) => (None, Err(e)),
+                (Some(ticket), Err(e)) => match disk::current(&request.cache_dir, &ticket) {
+                    Ok(true) => (Some(ticket), Err(e)),
+                    Ok(false) => return Err(changed()),
+                    Err(check) => {
+                        // A failed verification is not a confirmed newer generation.
+                        // A cold read already used the real indexes. If a previous
+                        // snapshot could have contributed rows, reread without it.
+                        if slot.is_some() {
+                            let now = request.observations(cancelled);
+                            let Some(fresh) =
+                                load_indexed(&request, now, cancelled, &mut progress, &mut None)?
+                            else {
+                                return Ok(None);
+                            };
+                            if complete_rows(&fresh)
+                                && !fresh.matches_inputs(&request, cancelled)?
+                            {
+                                if cancelled.load(Ordering::Relaxed) {
+                                    return Ok(None);
+                                }
+                                return Err(changed());
+                            }
+                            data = Arc::new(fresh);
+                            rebuilt = true;
+                        }
+                        if e.to_string() != check.to_string() {
+                            crate::note(&format!("search cache write failed: {e}"));
+                        }
+                        (None, Err(check))
+                    }
+                },
             };
             // Reading the real rows and saving an acceleration file have
             // independent outcomes. Never substitute old rows or report a
@@ -2720,8 +2775,15 @@ mod tests {
         let prepared = crate::cache::artwork_pack_prepared_path(&search.cache_dir, "NES");
         let backup = prepared.with_extension("bak");
         std::fs::rename(&prepared, &backup).unwrap();
-        let missing = disk::open(&search, &observed, &cancel).err().unwrap();
+        let src = &search.sources[0];
+        let missing = prepared_provider(&search, src, src.pack.as_deref().unwrap())
+            .err()
+            .unwrap();
         assert!(missing.to_string().contains("prepared metadata is missing"));
+        assert!(
+            matches!(disk::open(&search, &observed, &cancel), Ok(None)),
+            "the source stamp changed after the initial observation"
+        );
         // A concurrent Pack transaction can move the prepared file before
         // the lookup and invalidate this reader before it accepts the result.
         let superseded = disk::open_before_acceptance(&search, &observed, &cancel, || {
@@ -2736,5 +2798,24 @@ mod tests {
             .unwrap()
             .providers
             .contains_key("NES"));
+        let observed = search.observations(&cancel);
+        let meta = prepared.metadata().unwrap();
+        std::fs::write(&prepared, vec![0xff; meta.len() as usize]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&prepared)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        assert_eq!(search.observations(&cancel).durable, observed.durable);
+        let actual = prepared_provider(&search, src, src.pack.as_deref().unwrap())
+            .err()
+            .unwrap();
+        let saved = disk::open(&search, &observed, &cancel).err().unwrap();
+        assert_eq!(
+            actual.to_string(),
+            saved.to_string(),
+            "a genuine Pack failure with unchanged stamps is preserved"
+        );
     }
 }

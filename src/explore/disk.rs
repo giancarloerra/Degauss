@@ -43,11 +43,22 @@ fn locked(dir: &Path) -> Result<File> {
     Ok(f)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static LOCK_CONTENDED: std::cell::Cell<Option<std::sync::mpsc::Sender<PathBuf>>> = const { std::cell::Cell::new(None) };
+}
+
 fn search_lock(file: &File, path: &Path, stop: &AtomicBool) -> Result<bool> {
     while !stop.load(Ordering::Relaxed) {
         match file.try_lock() {
             Ok(()) => return Ok(true),
             Err(std::fs::TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                if let Some(observer) = LOCK_CONTENDED.take() {
+                    observer
+                        .send(path.to_path_buf())
+                        .expect("lock test receiver");
+                }
                 std::thread::sleep(std::time::Duration::from_millis(40));
             }
             Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -260,8 +271,9 @@ impl Pending {
         c: &Catalogue,
         sources: &BTreeMap<String, String>,
         stop: &AtomicBool,
+        accept: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        self.publish_observed(c, sources, stop, || {})
+        self.publish_observed(c, sources, stop, || {}, accept)
     }
     pub(super) fn publish_observed(
         &self,
@@ -269,6 +281,7 @@ impl Pending {
         sources: &BTreeMap<String, String>,
         stop: &AtomicBool,
         staged: impl FnOnce(),
+        accept: impl FnOnce() -> bool,
     ) -> Result<bool> {
         let writer = writer_lock_file(&self.dir)?;
         if !search_lock(&writer, &self.dir.join(WRITER), stop)?
@@ -320,6 +333,11 @@ impl Pending {
             }
             written?;
             file.sync_all().map_err(|e| ioerr(&p, e))?;
+            // Staging may take time. Check the actual inputs now, without
+            // holding up source writers, and check their generation at rename.
+            if stop.load(Ordering::Relaxed) || !accept() {
+                return Ok(false);
+            }
             let Some(guard) = search_directory(&self.dir, stop)? else {
                 return Ok(false);
             };
@@ -457,9 +475,6 @@ pub(super) fn open_before_acceptance(
             return Ok(None);
         }
     }
-    // A publisher may temporarily move a prepared Pack file while replacing it.
-    // Only a lookup made against the still-current generation is authoritative.
-    let providers = providers?;
     // A shortcut can be edited while an index publisher holds the directory.
     // Check it after the wait, without holding up the next source writer.
     for list in d.descriptors.values() {
@@ -476,7 +491,9 @@ pub(super) fn open_before_acceptance(
     }
     let mut c = Catalogue {
         entries,
-        providers,
+        // A Pack file may move independently of the generation marker. Only
+        // report its lookup error after verifying the final source stamps too.
+        providers: providers?,
         notices: d.notices.into_owned(),
         descriptors: d.descriptors.into_owned(),
         signatures: final_observation.live,

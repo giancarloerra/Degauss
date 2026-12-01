@@ -82,6 +82,60 @@ fn posix_search_unreadable_change_marker_warns_without_losing_authoritative_game
     let repaired = warm.read(request(&r), &stop, |_| {}).unwrap().unwrap();
     assert!(repaired.save_error.is_none() && repaired.disk_ticket.is_some());
     assert!(!cold(&r).rebuilt);
+    // Losing read access *after* reserving a generation must not discard real
+    // rows or leave the unverifiable ticket eligible for later reuse.
+    std::fs::remove_file(r.cache_dir.join("explore-catalogue.bin")).unwrap();
+    let late = SharedCatalogue::default();
+    let permissions = marker.metadata().unwrap().permissions();
+    let result = late.read_observed(
+        request(&r),
+        &stop,
+        |_| {},
+        || {},
+        || {
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000)).unwrap();
+        },
+    );
+    std::fs::set_permissions(&marker, permissions).unwrap();
+    let result = result.unwrap().unwrap();
+    assert!(
+        result.disk_ticket.is_none()
+            && result
+                .save_error
+                .as_deref()
+                .unwrap()
+                .contains("Permission denied")
+    );
+    assert_eq!(count_launches(&result, "Alpha.nes"), 1);
+    assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
+    assert!(late
+        .read(request(&r), &stop, |_| {})
+        .unwrap()
+        .unwrap()
+        .save_error
+        .is_none());
+    let mut partial = request(&r);
+    partial.sources[0].revision += 1;
+    let before_loss = std::cell::Cell::new(0);
+    let permissions = marker.metadata().unwrap().permissions();
+    let result = late.read_observed(
+        partial,
+        &stop,
+        |_| {},
+        || {},
+        || {
+            before_loss.set(crate::cache::SYSTEM_CACHE_READS.get());
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000)).unwrap();
+        },
+    );
+    std::fs::set_permissions(&marker, permissions).unwrap();
+    let result = result.unwrap().unwrap();
+    assert!(result.save_error.is_some() && result.disk_ticket.is_none());
+    assert!(
+        crate::cache::SYSTEM_CACHE_READS.get() > before_loss.get(),
+        "unverifiable reused rows must be read from their source"
+    );
+    assert_eq!(count_launches(&result, "Alpha.nes"), 1);
 }
 
 #[cfg(unix)]
@@ -392,6 +446,50 @@ fn a_shortcut_changed_while_reopening_cannot_return_old_duplicate_groups() {
     .unwrap();
     assert!(stale.is_none(), "a shortcut changed before acceptance");
     assert_eq!(count_launches(&cold(&r), "Link.mgl"), 2);
+    std::fs::remove_file(r.cache_dir.join("explore-catalogue.bin")).unwrap();
+    std::fs::write(&second, text("One")).unwrap();
+    let shared = SharedCatalogue::default();
+    let result = shared.read_observed(
+        request(&r),
+        &stop,
+        |_| {},
+        || {},
+        || {
+            std::fs::write(&second, text("Two")).unwrap();
+        },
+    );
+    assert!(
+        result
+            .err()
+            .is_some_and(|error| error.to_string().contains("library changed")),
+        "a shortcut changed between deduplication and final verification"
+    );
+    assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
+    std::fs::write(&second, text("One")).unwrap();
+    let pending = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
+    let rows = load(request(&r), &stop, |_| {}).unwrap().unwrap();
+    let staged = pending
+        .publish_observed(
+            &rows,
+            &rows.durable_sources,
+            &stop,
+            || {
+                std::fs::write(&second, text("Two")).unwrap();
+            },
+            || rows.matches_inputs(&r, &stop).unwrap(),
+        )
+        .unwrap();
+    assert!(
+        !staged && !r.cache_dir.join("explore-catalogue.bin").exists(),
+        "a shortcut edited while staging cannot be published"
+    );
+    assert_eq!(
+        count_launches(
+            &shared.read(request(&r), &stop, |_| {}).unwrap().unwrap(),
+            "Link.mgl"
+        ),
+        2
+    );
 }
 
 #[cfg(unix)]
@@ -505,7 +603,7 @@ fn cancelled_or_superseded_reader_cannot_publish_a_search_file() {
     {
         let mut pending = disk::Pending::begin(&r.cache_dir, &flag).unwrap().unwrap();
         publish(&r.sources[0], &r.cache_dir);
-        assert!(!pending.publish(&first, &key, &flag).unwrap());
+        assert!(!pending.publish(&first, &key, &flag, || true).unwrap());
     }
     assert!(
         !path.exists(),
@@ -548,7 +646,7 @@ fn cancelling_a_reader_does_not_wait_for_another_cache_writer_to_unlock() {
         } else {
             r.cache_dir.clone()
         };
-        let holder = File::open(path).unwrap();
+        let holder = File::open(&path).unwrap();
         holder.lock().unwrap();
         let stop = AtomicBool::new(false);
         let (started, entered) = mpsc::channel();
@@ -556,18 +654,15 @@ fn cancelling_a_reader_does_not_wait_for_another_cache_writer_to_unlock() {
         std::thread::scope(|scope| {
             let stop = &stop;
             scope.spawn(move || {
-                started.send(()).unwrap();
+                disk::LOCK_CONTENDED.set(Some(started));
                 let result = SharedCatalogue::default().read(r, stop, |_| {});
                 completed.send(matches!(result, Ok(None))).unwrap();
             });
-            entered.recv().unwrap();
-            assert!(matches!(
-                observed.recv_timeout(Duration::from_millis(150)),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ));
+            let contention = entered.recv_timeout(Duration::from_secs(5));
             stop.store(true, Ordering::Relaxed);
             let result = observed.recv_timeout(Duration::from_secs(3));
             drop(holder);
+            assert_eq!(contention, Ok(path), "reader reached the {lock} lock");
             assert_eq!(result, Ok(true), "cancel while waiting for {lock}");
         });
     }
@@ -584,13 +679,20 @@ fn replacing_a_generation_never_allows_two_staging_writers_to_overlap() {
     let (staged, at_stage) = mpsc::channel();
     let (release, continue_old) = mpsc::channel();
     let (next_stage, at_next) = mpsc::channel();
+    let (contended, at_lock) = mpsc::channel();
     std::thread::scope(|threads| {
         let stop = &stop;
         let earlier = threads.spawn(move || {
-            old.publish_observed(&first, &saved_sources, stop, || {
-                staged.send(()).unwrap();
-                continue_old.recv_timeout(Duration::from_secs(12)).unwrap();
-            })
+            old.publish_observed(
+                &first,
+                &saved_sources,
+                stop,
+                || {
+                    staged.send(()).unwrap();
+                    continue_old.recv_timeout(Duration::from_secs(12)).unwrap();
+                },
+                || true,
+            )
             .unwrap()
         });
         at_stage.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -599,16 +701,24 @@ fn replacing_a_generation_never_allows_two_staging_writers_to_overlap() {
         let new = disk::Pending::begin(&r.cache_dir, stop).unwrap().unwrap();
         let data = load(request(&r), stop, |_| {}).unwrap().unwrap();
         let newer = threads.spawn(move || {
-            new.publish_observed(&data, &data.durable_sources, stop, || {
-                next_stage.send(()).unwrap()
-            })
+            disk::LOCK_CONTENDED.set(Some(contended));
+            new.publish_observed(
+                &data,
+                &data.durable_sources,
+                stop,
+                || next_stage.send(()).unwrap(),
+                || true,
+            )
             .unwrap()
         });
-        let overlapping = at_next.recv_timeout(Duration::from_millis(200));
+        let contention = at_lock.recv_timeout(Duration::from_secs(5));
+        let overlapping = at_next.try_recv();
         release.send(()).unwrap();
         assert!(!earlier.join().unwrap());
         assert!(newer.join().unwrap());
-        assert_eq!(overlapping, Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(contention, Ok(r.cache_dir.join("explore-catalogue.lock")));
+        assert_eq!(overlapping, Err(mpsc::TryRecvError::Empty));
+        assert_eq!(at_next.try_recv(), Ok(()));
     });
     assert_eq!(count_launches(&cold(&r), "New.nes"), 1);
 }
@@ -622,10 +732,10 @@ fn independent_readers_can_publish_the_same_source_generation() {
     let mut a = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
     let mut b = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
     assert!(
-        a.publish(&first, &sources, &stop).unwrap(),
+        a.publish(&first, &sources, &stop, || true).unwrap(),
         "another reader did not change any source"
     );
-    assert!(b.publish(&first, &sources, &stop).unwrap());
+    assert!(b.publish(&first, &sources, &stop, || true).unwrap());
     assert!(!cold(&r).rebuilt);
 }
 
@@ -989,7 +1099,9 @@ fn abrupt_worker_exit_recovers_committed_systems_and_ignores_partial_search() {
                 .unwrap();
             let cat = load(req, &stop, |_| {}).unwrap().unwrap();
             pending
-                .publish_observed(&cat, &cat.durable_sources, &stop, wait_to_be_killed)
+                .publish_observed(&cat, &cat.durable_sources, &stop, wait_to_be_killed, || {
+                    true
+                })
                 .unwrap();
         }
         unreachable!("the worker should have been interrupted");

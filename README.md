@@ -329,6 +329,8 @@ saved search list and reads the system indexes instead. If the marker is
 unreadable or the list cannot be saved (for example, the card is full or
 read-only), Degauss reports the reason. Opening Explore or Discover again
 retries without a restart.
+If the saved list itself is damaged, rebuild one system list to replace it. A
+full library rebuild is not needed.
 
 Combine title search, category, system, decade and the existing six metadata
 fields. Filters combine together; each value's count respects the other chosen
