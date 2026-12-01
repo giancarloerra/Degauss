@@ -9500,12 +9500,6 @@ impl App {
         self.last_played_rows.get(&row.sort_key)
     }
 
-    /// Which system's folders a path sits in, deepest first so a system
-    /// inside another system's folder answers for its own.
-    fn owner_of(&self, path: &Path) -> Option<String> {
-        owner_of_path(&self.all_systems, path)
-    }
-
     /// Correct the counts for anything hidden underneath.
     ///
     /// The counts written down were counted before anything was hidden, so
