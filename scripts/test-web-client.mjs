@@ -560,6 +560,19 @@ test('guide status failures retain Cancel, retry a read once, and never regenera
   assert.deepEqual(calls,['ai-guides','ai-guides','ai-guides']);
 });
 
+test('Discover reports a failed optional cache write without replacing the real consent or its controls', async () => {
+  const rendered=[];
+  const ctx=vm.createContext({state:{epoch:1},location:{hash:'#ai-guides'},$:()=>({append:(...items)=>rendered.push(...items)}),
+    header(){},notice:text=>text,button:label=>label});
+  vm.runInContext(section('async function aiGuidesPage(', '\nasync function checkCatalogue('),ctx);
+  const confirm='10 titles. Confirm?', warning='Search list not saved: No space left on device. Indexed games are still available.';
+  await ctx.aiGuidesPage({},1,{enabled:true,confirm,web_controls:true,warnings:[warning]});
+  assert.deepEqual(rendered,[warning,confirm,'Read whole catalogue','Back']);
+  rendered.length=0;
+  await ctx.aiGuidesPage({},1,{enabled:true,confirm,web_controls:true});
+  assert.deepEqual(rendered,[confirm,'Read whole catalogue','Back'],'older servers need no warnings field');
+});
+
 test('Native-owned Discover confirmations remain readable without offering unusable browser controls', async () => {
   const labels=[], timers=[];let line;
   const ctx=vm.createContext({state:{epoch:1,csrf:'test'},location:{hash:'#ai-guides'},

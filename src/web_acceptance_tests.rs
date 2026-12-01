@@ -525,6 +525,86 @@ pub(super) fn run(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
             }
         );
     }
+    // The browser may already hold both the public Explore row and its last
+    // system read when another process installs a replacement system index.
+    {
+        let dir = app.cache_dir.clone();
+        let publish = || {
+            let library = browse::Library::open(&config).unwrap();
+            let data = cache::build_system_checked(&library, &mut Vec::new()).unwrap();
+            let mut index = cache::load_index(&dir).unwrap_or_default();
+            index
+                .systems
+                .insert("NES".into(), data.summary(&library.start()));
+            cache::save_system_with_index(&dir, cache::CacheKind::Gamelist, "NES", &data, &index)
+                .unwrap();
+        };
+        for (refresh_explore, untrackable) in [(false, false), (true, false), (false, true)] {
+            publish();
+            let marker = dir.join("explore-catalogue.generation");
+            if untrackable {
+                std::fs::create_dir(&marker).unwrap();
+            }
+            let at = cache::system_path(&dir, "NES");
+            let before = at.metadata().unwrap();
+            let read = command(&mut app, json!({"action":"browse","system":"NES"}));
+            let rows = completed(&mut app, read);
+            assert_eq!(marker.is_file(), !untrackable);
+            assert!(
+                !dir.join("explore-catalogue.bin").exists(),
+                "browsing a system must not build the shared list"
+            );
+            let old_id = rows["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "Second.nes")
+                .unwrap()["id"]
+                .clone();
+            let read = command(
+                &mut app,
+                json!({"action":"explore","query":{"system":"NES"}}),
+            );
+            assert_eq!(completed(&mut app, read)["total"], 2);
+            let read = command(&mut app, json!({"action":"game","id":old_id}));
+            assert_eq!(completed(&mut app, read)["name"], "Second.nes");
+
+            std::fs::rename(games.join("Second.nes"), games.join("Fourth.nes")).unwrap();
+            publish();
+            std::fs::File::options()
+                .write(true)
+                .open(&at)
+                .unwrap()
+                .set_modified(before.modified().unwrap())
+                .unwrap();
+            assert_eq!(before.len(), at.metadata().unwrap().len());
+            if refresh_explore {
+                let read = command(
+                    &mut app,
+                    json!({"action":"explore","query":{"system":"NES","title":"Fourth"}}),
+                );
+                assert_eq!(completed(&mut app, read)["items"][0]["name"], "Fourth.nes");
+            }
+            let read = command(&mut app, json!({"action":"game","id":old_id}));
+            let job = read["job"].as_u64().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.web.jobs[&job]["state"] == "running" {
+                assert!(Instant::now() < deadline);
+                app.poll_web_jobs();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.web.jobs[&job]["state"], "failed");
+            assert!(app.web.jobs[&job]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer in the system index"));
+            std::fs::rename(games.join("Fourth.nes"), games.join("Second.nes")).unwrap();
+            publish();
+            if untrackable {
+                std::fs::remove_dir(marker).unwrap();
+            }
+        }
+    }
     let mut history = crate::history::History::default();
     for (system, name) in [
         ("NES", "Second"),

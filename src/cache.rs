@@ -310,11 +310,18 @@ pub fn load_system(dir: &Path, id: &str) -> Option<SystemCache> {
     load_system_checked(dir, id).ok().flatten()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SYSTEM_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Read a system cache without reducing storage or current-format damage to
 /// an ordinary missing cache. Browsing retains the established optional
 /// wrapper above; background features use this form so their log keeps the
 /// failing layer visible.
 pub fn load_system_checked(dir: &Path, id: &str) -> Result<Option<SystemCache>> {
+    #[cfg(test)]
+    SYSTEM_CACHE_READS.set(SYSTEM_CACHE_READS.get() + 1);
     let path = system_path(dir, id);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -972,6 +979,7 @@ impl StagedCacheFile {
 /// cache yet. Dropping the value cleans only this transaction's staging files.
 #[derive(Debug)]
 pub struct PreparedCacheGroup {
+    directory: PathBuf,
     caches: Vec<StagedSystemCache>,
     /// CRC32 of each staged cache's bytes, in the order of `caches`: the
     /// marker the installed file will carry, known before it is installed.
@@ -1135,6 +1143,7 @@ impl PreparedCacheGroup {
     /// loss between renames: no filesystem provides one atomic rename for
     /// this group, and no restart-recovery journal is written here.
     pub fn install(mut self) -> Result<(Vec<StagedSystemCache>, Vec<String>)> {
+        let _search_guard = crate::explore::disk::before_source_write(&self.directory)?;
         let _core_game_writer = self
             .files
             .iter()
@@ -1385,6 +1394,7 @@ fn stage_transactional_with_tag_observed(
         ));
     }
     let mut prepared = PreparedCacheGroup {
+        directory: dir.to_path_buf(),
         caches,
         markers: Vec::new(),
         files: Vec::new(),
@@ -1729,9 +1739,25 @@ pub fn load_pack_prepared_map(dir: &Path, id: &str) -> Result<Option<PackPrepare
     load_state_file(&artwork_pack_prepared_path(dir, id), decode_pack_prepared)
 }
 
+/// Attach an identity to the same bytes being decoded, without reopening the
+/// prepared map. Ordinary readers have no need to fingerprint their data.
+pub(crate) fn load_pack_prepared_map_with<T>(
+    dir: &Path,
+    id: &str,
+    identify: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<(PackPreparedMap, T)>> {
+    load_state_file(&artwork_pack_prepared_path(dir, id), |bytes| {
+        Ok(decode_pack_prepared(bytes)?.map(|map| (map, identify(bytes))))
+    })
+}
+
 /// The decision file alone: a decline, or a refreshed signature, changes
 /// nothing about the prepared rows.
 pub fn save_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {
+    let _guard = crate::explore::disk::before_source_write(dir)?;
+    write_pack_source_state(dir, id, state)
+}
+fn write_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {
     write(
         &artwork_pack_source_path(dir, id),
         &encode_pack_source(state)?,
@@ -1747,11 +1773,12 @@ pub fn save_pack_state(
     state: &PackSourceState,
     prepared: &PackPreparedMap,
 ) -> Result<()> {
+    let _guard = crate::explore::disk::before_source_write(dir)?;
     write(
         &artwork_pack_prepared_path(dir, id),
         &encode_pack_prepared(prepared)?,
     )?;
-    save_pack_source_state(dir, id, state)
+    write_pack_source_state(dir, id, state)
 }
 
 /// Stage a manual match and its settings using the existing rollback group.
@@ -1764,6 +1791,7 @@ pub fn prepare_pack_match(
     settings: &crate::settings::Settings,
 ) -> Result<PreparedCacheGroup> {
     let mut staged = PreparedCacheGroup {
+        directory: dir.to_path_buf(),
         caches: Vec::new(),
         markers: Vec::new(),
         files: Vec::new(),

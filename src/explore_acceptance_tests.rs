@@ -1,5 +1,227 @@
 use super::*;
 
+/// Run each surface in a separate process with private writable cache storage.
+/// The test configuration must use the inert key below and contain no provider
+/// sessions. Both paths stop at consent, without contacting a provider.
+#[test]
+#[ignore = "requires an explicitly isolated, indexed test configuration"]
+fn discover_reopens_the_shared_catalogue_on_device() {
+    let directory = PathBuf::from(
+        std::env::var_os("DEGAUSS_TEST_SEARCH_CONFIG").expect("isolated test configuration"),
+    );
+    assert_eq!(
+        std::fs::read(directory.join("search-test.marker")).unwrap(),
+        b"isolated catalogue acceptance\n"
+    );
+    let cache = directory.join("cache");
+    assert!(std::fs::read_dir(&cache).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("ai-session-")));
+    let web = match std::env::var("DEGAUSS_TEST_SEARCH_SURFACE")
+        .unwrap()
+        .as_str()
+    {
+        "web" => true,
+        "native" => false,
+        other => panic!("unexpected surface: {other}"),
+    };
+    let args = crate::Args {
+        config: Some(directory.join("degauss.toml")),
+        systems: Some(directory.join("systems.toml")),
+        ..Default::default()
+    };
+    let mut app = crate::build_app(
+        crate::load_everything(&args).unwrap(),
+        352,
+        240,
+        slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        guides::key(app.ai_dir(), app.ai_provider()).unwrap(),
+        "offline-catalogue-acceptance"
+    );
+    let search = cache.join("explore-catalogue.bin");
+    let export = cache.join("ai-catalogue-v1.bin");
+    let existing = search.is_file() && export.is_file();
+    let case = std::env::var("DEGAUSS_TEST_SEARCH_CASE").expect("explicit catalogue scenario");
+    let mut retained_system = None;
+    let expect_folder_read = match case.as_str() {
+        "fresh" | "read-only-request-error" => {
+            assert!(!search.exists() && !export.exists());
+            true
+        }
+        "reuse" => {
+            assert!(existing);
+            false
+        }
+        "mapping-only" => {
+            assert!(!search.exists() && export.is_file());
+            false
+        }
+        "changed" => {
+            assert!(existing);
+            let before = app.indexed_library_request(false);
+            let mut playable = before.sources.iter().filter(|source| {
+                !app.settings.hidden.contains(&source.id)
+                    && crate::explore::read_source(&before, source).is_ok_and(|(index, _)| {
+                        index.folders.values().any(|f| {
+                            f.rows
+                                .iter()
+                                .any(|row| matches!(row.kind, browse::Kind::Play(_)))
+                        })
+                    })
+            });
+            let id = playable
+                .next()
+                .expect("a visible playable system to hide")
+                .id
+                .clone();
+            let keep = playable
+                .next()
+                .expect("a second playable system must remain")
+                .id
+                .clone();
+            app.show_hidden = false;
+            app.settings.hidden.push(id.clone());
+            app.rebuild_system_list();
+            let after = app.indexed_library_request(false);
+            assert!(!after.sources.iter().any(|s| s.id == id));
+            assert!(after.sources.iter().any(|s| s.id == keep));
+            retained_system = Some(keep);
+            true
+        }
+        other => panic!("unexpected catalogue scenario: {other}"),
+    };
+    let start = Instant::now();
+    if web {
+        assert!(app
+            .web_command(WebCommand::AiGenerate {
+                question: "Which games are in my library?".into(),
+                whole: false
+            })
+            .is_ok());
+    } else {
+        app.ai_open(AiPage::Prompts);
+        let choice = app
+            .menu
+            .iter()
+            .position(|s| s == guides::PROMPTS[0].0)
+            .unwrap();
+        app.ai_choose(AiPage::Prompts, choice).unwrap();
+    }
+    let mut folder_progress = false;
+    while app.ai.job.is_some() {
+        app.ai_poll();
+        folder_progress |= app.ai.progress.starts_with("Reading indexed games:");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(420),
+            "catalogue preparation timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let view = app.web_ai_guides().unwrap();
+    assert_eq!(view["web_controls"], web);
+    if case == "read-only-request-error" {
+        let error = view["error"]
+            .as_str()
+            .expect("required AI catalogue write failed");
+        let warnings = view["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            error.contains("AI catalogue") && error.contains("Read-only file system"),
+            "{error}"
+        );
+        assert!(
+            warning.contains("Search list not saved") && warning.contains("Read-only file system"),
+            "{warning}"
+        );
+        assert!(view["confirm"].is_null() && !search.exists() && !export.exists());
+        if !web {
+            assert_eq!(app.message, Some(format!("{error}\n\n{warning}")));
+        }
+        println!("read-only request error and cache warning verified");
+        return;
+    }
+    assert!(view["error"].is_null(), "{}", view["error"]);
+    let notice = view["confirm"]
+        .as_str()
+        .expect("confirmation before any provider call");
+    if let Some(keep) = retained_system {
+        assert!(
+            app.ai
+                .ready
+                .as_ref()
+                .unwrap()
+                .catalogue
+                .entries
+                .iter()
+                .any(|e| e.system == keep && matches!(e.row.kind, browse::Kind::Play(_))),
+            "the second system contributed playable games to Discover"
+        );
+    }
+    assert!(notice.contains("titles") && notice.contains("played/unplayed"));
+    let expected_problem = std::env::var("DEGAUSS_TEST_SEARCH_WRITE_ERROR").ok();
+    assert!(export.is_file());
+    let warnings = view["warnings"].as_array().unwrap();
+    if let Some(cause) = &expected_problem {
+        assert!(!search.exists() && warnings.len() == 1);
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            warning.contains("Search list not saved") && warning.contains(cause),
+            "{warning}"
+        );
+        assert!(!warning.contains(directory.to_str().unwrap()));
+        if !web {
+            assert!(app.ai_chrome().1.contains(warning));
+        }
+    } else {
+        assert!(search.is_file() && warnings.is_empty());
+    }
+    assert_eq!(
+        folder_progress, expect_folder_read,
+        "Discover folder preparation in scenario {case}"
+    );
+    println!(
+        "catalogue readiness: web={web} existing={existing} folders_read={folder_progress} write_warning={} ms={}",
+        expected_problem.is_some(),
+        start.elapsed().as_millis()
+    );
+    if web {
+        assert!(app
+            .web_command(WebCommand::AiCancel {
+                operation_id: view["operation_id"].as_str().unwrap().into()
+            })
+            .is_ok());
+    } else {
+        app.ai_choose(AiPage::Confirm, 0).unwrap();
+    }
+    assert!(app.ai.ready.is_none() && app.ai.job.is_none());
+    if expected_problem.is_some() && cache.join("explore-catalogue.generation").is_file() {
+        let warning = warnings[0].as_str().unwrap();
+        for first in [true, false] {
+            app.open_explore(None);
+            app.finish_background_work_for_headless();
+            assert!(!app.explore.catalogue.as_ref().unwrap().rebuilt);
+            assert_eq!(
+                app.message.as_deref().is_some_and(|m| m.contains(warning)),
+                first
+            );
+            app.message = None;
+            app.leave_explore();
+        }
+    }
+    assert!(std::fs::read_dir(cache).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("ai-session-")));
+}
+
 pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     let root = root.join("explore-games");
     for system in ["NES", "SNES"] {
@@ -24,6 +246,19 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     );
     app.all_systems[1].paths = vec![root.join("games/SNES")];
     app.rebuild_system_list();
+    let prior_hidden = app.settings.hidden_paths.clone();
+    for (kind, hidden) in [
+        ("d", root.join("games/NES|Mods")),
+        ("f", root.join("games/NES|Mods/Alpha.nes")),
+    ] {
+        app.settings.hidden_paths = vec![format!("{kind}:{}", hidden.display())];
+        assert!(app.home_hidden_path("NES", &hidden));
+        assert!(!app.home_hidden_path("NES", &root.join("games/NES/Other.nes")));
+    }
+    let install = root.join("games/AmigaVision");
+    app.settings.hidden_paths = vec![format!("a:{}|Title", install.display())];
+    assert!(app.home_hidden_path("Amiga", &install));
+    app.settings.hidden_paths = prior_hidden;
     for system in &app.all_systems {
         let library = Library::open(&system.to_config()).unwrap();
         let cache = crate::cache::build_system(&library);
@@ -105,6 +340,11 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         Some(true)
     );
     let source_snapshot = cache_snapshot(&app.cache_dir);
+    let search_file = app.cache_dir.join("explore-catalogue.bin");
+    assert!(
+        !search_file.exists(),
+        "Home and ordinary indexing do not build the search catalogue"
+    );
     let origin = app.position();
     app.open_explore(None);
     paint_index_frame(&mut app);
@@ -127,10 +367,32 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         "identical titles keep their system owners"
     );
     assert!(app.explore.catalogue.as_ref().unwrap().omitted.is_empty());
+    let mut after = cache_snapshot(&app.cache_dir);
+    let search = after
+        .iter()
+        .position(|(path, _)| path == &search_file)
+        .expect("first Explore use must persist its searchable rows");
+    assert!(!after.remove(search).1.is_empty());
+    let generation = after
+        .iter()
+        .position(|(p, _)| p == &app.cache_dir.join("explore-catalogue.generation"))
+        .unwrap();
     assert_eq!(
-        cache_snapshot(&app.cache_dir),
-        source_snapshot,
-        "Explore must not scan or rewrite indexes"
+        after.remove(generation).1.len(),
+        16,
+        "one small freshness marker, not a second catalogue"
+    );
+    let lock = after
+        .iter()
+        .position(|(p, _)| p == &app.cache_dir.join("explore-catalogue.lock"))
+        .unwrap();
+    assert!(
+        after.remove(lock).1.is_empty(),
+        "the writer lock contains no catalogue data"
+    );
+    assert_eq!(
+        after, source_snapshot,
+        "first use adds one search file and its coordination files; every ordinary index stays byte-for-byte unchanged"
     );
     assert!(
         app.explore
@@ -336,6 +598,41 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         coverage,
         "the complete coverage report remains available after cached reopening"
     );
+    app.leave_explore();
+    // Discover and Explore share rows; Explore's first visit still reports a
+    // failed save even when its own retry reuses another reader's catalogue.
+    app.settings.hidden.push("SNES".into());
+    app.rebuild_system_list();
+    let part = app.cache_dir.join("explore-catalogue.part");
+    std::fs::create_dir(&part).unwrap();
+    let shared = app
+        .explore
+        .shared
+        .read(
+            app.indexed_library_request(false),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+    let warning = shared.save_error.as_ref().unwrap().clone();
+    drop(shared);
+    for first in [true, false] {
+        app.open_explore(None);
+        app.finish_background_work_for_headless();
+        assert!(!app.explore.catalogue.as_ref().unwrap().rebuilt);
+        assert_eq!(
+            app.message.as_deref().is_some_and(|m| m.contains(&warning)),
+            first,
+            "show the current save failure once in Explore"
+        );
+        app.message = None;
+        app.leave_explore();
+    }
+    std::fs::remove_dir(part).unwrap();
+    app.open_explore(None);
+    app.finish_background_work_for_headless();
+    assert!(app.explore.catalogue.as_ref().unwrap().save_error.is_none() && app.message.is_none());
     app.leave_explore();
     app.settings.show_explore = Some(false);
     app.rebuild_system_list();

@@ -103,6 +103,23 @@ impl Place {
     }
 }
 
+/// A saved row key may name a literal path, including a pipe. Archive and
+/// AmigaVision keys share a prefix, so try the whole path before any possible
+/// install/title boundary. Ordinary file and directory keys have no separator.
+pub(crate) fn hidden_key_paths(key: &str) -> impl Iterator<Item = &Path> {
+    let (kind, value) = key.split_once(':').unwrap_or(("", ""));
+    let literal = matches!(kind, "d" | "f" | "a" | "l").then_some(value);
+    let composite = matches!(kind, "a" | "l").then_some(value);
+    literal
+        .into_iter()
+        .chain(
+            composite
+                .into_iter()
+                .flat_map(|text| text.rmatch_indices('|').map(move |(at, _)| &text[..at])),
+        )
+        .map(Path::new)
+}
+
 /// How a game is started.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Launch {

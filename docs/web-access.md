@@ -207,7 +207,9 @@ Commands reject unknown fields.
 
 ### Native data contracts
 
-- **Discover with AI:** Provider values are `OpenAi` and `Claude`. Read `ai-guides` for
+- **Discover with AI:** Provider values are `OpenAi` and `Claude`. A `warnings`
+  array reports a search-cache write problem separately from a failed request;
+  readable games remain available. Read `ai-guides` for
   `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
   `guide`. The first upload, a changed title catalogue, or a session approved before the notice mentioned play status stops at `confirm`. Show the notice naming titles and played/unplayed status; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
   from that exact estimate. When `web_controls` is false, a native-owned request can be watched from the browser, but must be confirmed or cancelled on MiSTer. Pass the displayed `operation_id` to cancel a browser-owned request. An old

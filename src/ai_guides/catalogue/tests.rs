@@ -21,6 +21,82 @@ fn testdir() -> PathBuf {
     d
 }
 #[test]
+fn matching_an_ai_pick_keeps_the_indexed_title_and_the_specific_launch() {
+    let mut cat = Catalogue::ranked_games(["First.nes", "Second.nes"].into_iter().map(|file| {
+        (
+            "NES".into(),
+            "NES".into(),
+            "Console".into(),
+            row("Same name", Kind::Play(Launch::File(file.into()))),
+        )
+    }));
+    cat.present_names(crate::name_display::GameNameDisplay::Full, false);
+    assert_eq!(cat.entries[0].row.name, "Same name · First.nes");
+    let export = Export::new(BTreeMap::from([(
+        "NES".into(),
+        BTreeMap::from([("Same name".into(), vec![0])]),
+    )]))
+    .unwrap();
+    let picks = crate::ai_guides::local_games(
+        vec![crate::ai_guides::Pick {
+            title: "Same name".into(),
+            system: "NES".into(),
+            note: "Pick.".into(),
+        }],
+        &export,
+        &cat,
+    )
+    .unwrap();
+    assert_eq!(picks[0].row.name, "Same name");
+    assert_eq!(picks[0].row.kind, cat.entries[0].row.kind);
+    assert_eq!(
+        cat.entries[0].row.name, "Same name · First.nes",
+        "Explore is unchanged"
+    );
+}
+
+#[test]
+fn old_answer_qualifiers_are_not_part_of_the_game_title() {
+    for (title, key, path, expected) in [
+        (
+            "Fighter · Fighter (World).mra",
+            "fighter",
+            "Arcade/Fighter (World).mra",
+            "Fighter",
+        ),
+        (
+            "Fighter · card/Fighter.nes",
+            "fighter (japan)",
+            "card/Fighter.nes",
+            "Fighter",
+        ),
+        (
+            "One · Two · Game · Set.md",
+            "one · two",
+            "games/Game · Set.md",
+            "One · Two",
+        ),
+        (
+            "One · Real.nes",
+            "one · real.nes",
+            "games/Real.nes",
+            "One · Real.nes",
+        ),
+        (
+            "One · Different.nes",
+            "one",
+            "games/Actual.nes",
+            "One · Different.nes",
+        ),
+    ] {
+        let mut saved = row(title, Kind::Play(Launch::File(path.into())));
+        saved.sort_key = key.into();
+        crate::ai_guides::restore_saved_title(&mut saved);
+        assert_eq!(saved.name, expected);
+    }
+}
+
+#[test]
 fn play_marks_do_not_change_the_catalogue_file_and_send_only_the_smaller_group() {
     let rows = ["First", "Second", "Third"].map(|name| {
         (
@@ -137,7 +213,16 @@ fn disk_targets_links_zip_members_and_disk_listings_become_titles_without_direct
     ));
     let cache = ExportCache::default();
     let stop = AtomicBool::new(false);
-    let exp = cache.get(&c, &root, &stop, || {}).unwrap();
+    let mut progress = Vec::new();
+    let exp = cache
+        .get(&c, &root, &stop, |done, total| progress.push((done, total)))
+        .unwrap();
+    assert_eq!(progress.first(), Some(&(0, 0)));
+    let (finished, folders) = *progress.last().unwrap();
+    assert!(
+        folders > 0 && finished == folders,
+        "only a real rebuild reports completed directories"
+    );
     assert_eq!(
         exp.text,
         "[Amiga]\nAn Amiga title\n\n[NES]\nMember\nReal Name\n"
@@ -151,7 +236,7 @@ fn disk_targets_links_zip_members_and_disk_listings_become_titles_without_direct
     assert!(Arc::ptr_eq(
         &exp,
         &cache
-            .get(&c, &root, &stop, || panic!(
+            .get(&c, &root, &stop, |_, _| panic!(
                 "warm prompts must not revisit the game directories"
             ))
             .unwrap()
@@ -159,7 +244,7 @@ fn disk_targets_links_zip_members_and_disk_listings_become_titles_without_direct
     let restarted = ExportCache::default();
     assert_eq!(
         restarted
-            .get(&Arc::new((*c).clone()), &root, &stop, || panic!(
+            .get(&Arc::new((*c).clone()), &root, &stop, |_, _| panic!(
                 "unchanged index after restart must use disk cache"
             ))
             .unwrap()
@@ -186,7 +271,7 @@ fn identical_filenames_with_distinct_indexed_games_remain_selectable_without_lea
     }
     let c = Arc::new(Catalogue::ranked_games(v.into_iter()));
     let e = ExportCache::default()
-        .get(&c, &root, &AtomicBool::new(false), || {})
+        .get(&c, &root, &AtomicBool::new(false), |_, _| {})
         .unwrap();
     assert_eq!(e.count, 2);
     assert_eq!(e.lookup("Amiga", "Alpha"), Some(0));
@@ -231,7 +316,7 @@ fn compact_names_keep_edition_names_middle_parentheses_and_ambiguous_years() {
     }
     let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
     let exp = ExportCache::default()
-        .get(&c, &root, &AtomicBool::new(false), || {})
+        .get(&c, &root, &AtomicBool::new(false), |_, _| {})
         .unwrap();
     assert_eq!(exp.count, 3);
     assert_eq!(exp.platforms["NES"]["Quest (1987)"].len(), 3);
@@ -310,7 +395,9 @@ fn mra_board_revisions_and_timing_overrides_share_the_normal_arcade_launch() {
         postcard::to_stdvec(&old).unwrap(),
     )
     .unwrap();
-    let e = ExportCache::default().get(&c, &root, &stop, || {}).unwrap();
+    let e = ExportCache::default()
+        .get(&c, &root, &stop, |_, _| {})
+        .unwrap();
     assert_eq!(e.count, 2);
     assert_eq!(e.lookup("Arcade", "Road Rivals"), Some(2));
     assert_eq!(e.platforms["Arcade"]["Road Rivals"].len(), 4);
@@ -352,7 +439,7 @@ fn real_arcade_index_names_and_alternate_market_names_remain_verbatim_in_the_cat
     }
     let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
     let e = ExportCache::default()
-        .get(&c, &root, &AtomicBool::new(false), || {})
+        .get(&c, &root, &AtomicBool::new(false), |_, _| {})
         .unwrap();
     for (t, id) in [
         ("Orbit Pilot", 1),
@@ -404,7 +491,7 @@ fn an_ambiguous_arcade_filename_does_not_merge_two_different_indexed_games() {
     ));
     let c = Arc::new(Catalogue::ranked_games(rows.into_iter()));
     let e = ExportCache::default()
-        .get(&c, &root, &AtomicBool::new(false), || {})
+        .get(&c, &root, &AtomicBool::new(false), |_, _| {})
         .unwrap();
     assert!(e.lookup("Arcade", "Interlude").is_none());
     assert_eq!(e.lookup("Arcade", "Blue Moon (Interlude)"), Some(1));
@@ -454,7 +541,8 @@ fn catalogue_primary_console_title_keeps_its_own_launch_over_a_generated_filenam
                 ),
             )
         }));
-        let exported = Export::new(build(&c, &AtomicBool::new(false)).unwrap()).unwrap();
+        let exported =
+            Export::new(build(&c, &AtomicBool::new(false), &mut |_, _| {}).unwrap()).unwrap();
         for (name, expected) in [
             ("Quest", 0),
             ("Quest Deluxe", 2),
@@ -503,11 +591,68 @@ fn indexed_group_names_and_normal_arcade_timing_beat_generated_aliases() {
         ));
     }
     let c = Catalogue::ranked_games(rows.into_iter());
-    let e = Export::new(build(&c, &AtomicBool::new(false)).unwrap()).unwrap();
+    let e = Export::new(build(&c, &AtomicBool::new(false), &mut |_, _| {}).unwrap()).unwrap();
     assert!(e.lookup("NES", "Quest Deluxe").is_none());
     assert_eq!(e.lookup("NES", "Quest (Quest Deluxe)"), Some(1));
     assert_eq!(e.lookup("NES", "Quest Deluxe A"), Some(2));
     assert_eq!(e.lookup("Arcade", "Orbit Pilot"), Some(5));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn listed_regular_files_match_full_checks_without_trusting_links_or_missing_games() {
+    use std::os::unix::fs::symlink;
+    let root = testdir();
+    let flat = fs::canonicalize(&root).unwrap().join("Card");
+    fs::create_dir(&flat).unwrap();
+    let file = flat.join("Orbit.nes");
+    let archive = flat.join("Games.zip");
+    for p in [&file, &archive] {
+        fs::write(p, b"indexed file").unwrap();
+    }
+    let real = root.join("External.nes");
+    fs::write(&real, b"other game").unwrap();
+    let hard = root.join("Other name.nes");
+    fs::hard_link(&real, &hard).unwrap();
+    let linked = flat.join("Organised.nes");
+    symlink(&file, &linked).unwrap();
+    let outside = flat.join("External link.nes");
+    symlink(&real, &outside).unwrap();
+    let broken = flat.join("Broken.nes");
+    symlink(flat.join("Removed.nes"), &broken).unwrap();
+    let missing = flat.join("Not installed.nes");
+    let paths: HashSet<_> = [
+        &file, &archive, &real, &hard, &linked, &outside, &broken, &missing,
+    ]
+    .into_iter()
+    .cloned()
+    .collect();
+    let stop = AtomicBool::new(false);
+    let reference = resolve_entries(paths.clone(), &stop, &[], &mut |_, _| {}).unwrap();
+    let mut seen = Vec::new();
+    let checked = resolve_entries(
+        paths.clone(),
+        &stop,
+        std::slice::from_ref(&flat),
+        &mut |n, t| seen.push((n, t)),
+    )
+    .unwrap();
+    assert_eq!(reference.len(), 6);
+    assert_eq!(checked.len(), reference.len());
+    for (p, v) in &reference {
+        let current = &checked[p];
+        assert!(v.id == current.id && v.stem == current.stem && v.link == current.link);
+    }
+    assert!(checked[&file].id == checked[&linked].id);
+    assert!(checked[&real].id == checked[&hard].id && checked[&real].id == checked[&outside].id);
+    assert!(!checked.contains_key(&missing) && !checked.contains_key(&broken));
+    let total = seen[0].1;
+    assert_eq!(seen, [(0, total), (1, total), (total, total)]);
+    let stopped = resolve_entries(paths, &stop, &[flat], &mut |_, _| {
+        stop.store(true, Ordering::Relaxed)
+    });
+    assert!(matches!(stopped,Err(e) if e=="Request cancelled."));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -547,8 +692,13 @@ fn physical_targets_are_stable_for_links_and_case_aliases() {
         second.clone(),
     ];
     let cancelled = AtomicBool::new(false);
-    let first = resolve(paths.iter().cloned().collect(), &cancelled).unwrap();
-    let second_read = resolve(paths.iter().rev().cloned().collect(), &cancelled).unwrap();
+    let first = resolve(paths.iter().cloned().collect(), &cancelled, &mut |_, _| {}).unwrap();
+    let second_read = resolve(
+        paths.iter().rev().cloned().collect(),
+        &cancelled,
+        &mut |_, _| {},
+    )
+    .unwrap();
     // MiSTer's exFAT directory iterator can emit a new inode on every read of an
     // unchanged ordinary file. Never use those numbers to identify the launch.
     assert!(matches!(first[&game].id, FileId::Path(_)));

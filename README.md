@@ -312,6 +312,29 @@ Library actions before reopening Explore if it has not yet been indexed.
 Games missing since indexing are skipped with a warning; healthy entries remain
 available, and Indexed Coverage lists the missing paths.
 
+Explore Games and Discover with AI share one list on MiSTer and Web Access.
+Whichever you open first prepares it from your existing system indexes and
+saves it on the card. After restarting Degauss, the next visit reuses the
+saved list. Rebuilding a system or changing which games are visible makes
+Degauss refresh the list when you next use it; Home does not wait for this.
+Playing a game updates its Played mark without rebuilding the list.
+When reusing the list, Degauss checks its indexed MGL shortcuts because editing
+a shortcut can change which entries are duplicates. This does not read ROMs or
+unpack ZIPs.
+When reopening saved Artwork Pack results, Degauss checks that they match the
+prepared Pack metadata it is loading. It does not reopen the artwork images to
+make this check.
+If you go back to an older Degauss or restore system indexes by hand, files
+replaced with the same size and timestamp can look unchanged. In that case,
+rebuild the affected system list once in Degauss 1.3.1.
+If Degauss cannot read the marker that tracks index changes, it ignores the
+saved search list and reads the system indexes instead. If the marker is
+unreadable or the list cannot be saved (for example, the card is full or
+read-only), Degauss reports the reason. Opening Explore or Discover again
+retries without a restart.
+If the saved list itself is damaged, rebuild one system list to replace it. A
+full library rebuild is not needed.
+
 Combine title search, category, system, decade and the existing six metadata
 fields. Filters combine together; each value's count respects the other chosen
 filters. **Unknown** selects games without that field. Identically named games
@@ -1292,9 +1315,13 @@ CUE or CHD. Preserve its existing PROM and EEPROM files. The newer GX colour
 option needs PROM Rev 3.0.1; Update All does not overwrite an existing
 `boot0.rom`. See the [Sun-3 instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/main/docs/Sun-3/README.md#the-cd-rom).
 
-Cray X-MP entries are MGL launchers, not separate support files. Unpack the
-official `games/Cray-XMP/Cray-XMP_COS-1.17.zip` as described in its supplied
-README, then copy [this COS 1.17 launcher](docs/launchers/Cray-XMP-COS117.mgl)
+Cray X-MP entries are MGL launchers, not separate support files. For the
+`20261126` core, use the [matching COS 1.17 bundle](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/796ce7e5f06afab59fab3ff42e8ad37f39dc5f8a/games/Cray-XMP/Cray-XMP_COS-1.17.zip).
+An older archive has the same filename, but its `cos117.ios` uses `XMPBOOT1`;
+this core requires `XMPBOOT2`. Back up existing writable disks and printer
+output before replacing files. Unpack the matching `cos117.ios`, `exp_disk.img`
+and `drives.img` together as described in the supplied README, then copy
+[this COS 1.17 launcher](docs/launchers/Cray-XMP-COS117.mgl)
 into `games/Cray-XMP`. It mounts the expander disk, drives and printer before
 loading `cos117.ios` through the core's native boot-file entry. Keep that order;
 the two `.img` files have different slots. Existing disks and printer output
@@ -3443,12 +3470,15 @@ have I never played?” There is no AI setting for this. The conversation receiv
 platform/title play marks when they change or a new conversation starts, not
 dates, session logs or card paths. Playing a game does not re-upload the catalogue.
 The file contains one system heading and one line per title, not ROMs, paths or artwork.
+If Discover needs to rebuild this list, “Reading indexed games” counts the folders checked on your MiSTer. This is local work, before the provider is contacted. Restarting Degauss reuses the saved list when the index and title rules are unchanged.
 After replacing a ZIP, rebuild that system's list to update its games in Explore and Discover. Individual prompts do not reread the archive.
 Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
 Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
 The catalogue tells the provider what is installed. It uses its own game knowledge for recommendations, gameplay comparisons and history; you do not need scraped descriptions or genre tags. The provider decides which games to recommend and how many. Degauss checks each returned
 system and title against this catalogue before offering to launch it. Repeated
-recommendations for the same installed game appear once, in their original order. If a name has
+recommendations for the same installed game appear once, in their original order.
+Discover shows the game title on MiSTer and web. It adds a filename to distinguish
+editions only when the answer shows two games with the same title on the same system. If a name has
 no installed match, the other games remain playable. Open **Unmatched recommendations**
 in the web result or in **X Actions** on MiSTer to see those names. If none match, the
 list opens automatically. Viewing it does not make another paid request. If the catalogue does
