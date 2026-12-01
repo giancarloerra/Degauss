@@ -356,6 +356,126 @@ fn a_second_changed_system_cannot_hide_a_same_stamp_replacement() {
 }
 
 #[test]
+fn a_commit_between_the_memory_check_and_reservation_cannot_relabel_old_rows() {
+    let (root, mut r) = fixture();
+    let stop = AtomicBool::new(false);
+    let a = root.path().join("NES/CacheA.nes");
+    let b = root.path().join("NES/CacheB.nes");
+    std::fs::write(&a, b"game").unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    let shared = SharedCatalogue::default();
+    let first = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    let path = crate::cache::system_path(&r.cache_dir, "NES");
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    r.sources[1].revision += 1;
+    let next = shared
+        .read_at_reservation(
+            request(&r),
+            &stop,
+            |_| {},
+            || {
+                std::fs::rename(&a, &b).unwrap();
+                publish(&r.sources[0], &r.cache_dir);
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(stamp)
+                    .unwrap();
+                assert_eq!(first.signatures["NES"], r.source_signature(&r.sources[0]));
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            count_launches(&next, "CacheA.nes"),
+            count_launches(&next, "CacheB.nes")
+        ),
+        (0, 1)
+    );
+    assert_eq!(
+        count_launches(&cold(&r), "CacheB.nes"),
+        1,
+        "a fresh process must see the replacement too"
+    );
+}
+
+#[test]
+fn recovery_from_a_write_error_saves_the_same_rows_without_a_restart() {
+    let (_root, r) = fixture();
+    let stage = r.cache_dir.join("explore-catalogue.part");
+    std::fs::create_dir(&stage).unwrap();
+    let shared = SharedCatalogue::default();
+    let stop = AtomicBool::new(false);
+    let first = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(first.save_error.is_some() && first.disk_ticket.is_some());
+    let blocked = shared
+        .read(request(&r), &stop, |_| panic!("unchanged rows reread"))
+        .unwrap()
+        .unwrap();
+    assert!(blocked.save_error.is_some());
+    std::fs::remove_dir(&stage).unwrap();
+    let again = shared
+        .read(request(&r), &stop, |_| {
+            panic!("recovering storage must not rescan games")
+        })
+        .unwrap()
+        .unwrap();
+    assert!(again.save_error.is_none() && !again.rebuilt);
+    assert!(r.cache_dir.join("explore-catalogue.bin").is_file());
+    assert_eq!(again.entries.len(), first.entries.len());
+    assert!(!cold(&r).rebuilt);
+}
+
+#[test]
+fn recovery_from_a_bad_play_ledger_never_reuses_superseded_games() {
+    let (root, r) = fixture();
+    let stop = AtomicBool::new(false);
+    let a = root.path().join("NES/CacheA.nes");
+    let b = root.path().join("NES/CacheB.nes");
+    std::fs::write(&a, b"game").unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    let ledger = r.cache_dir.with_file_name("played-games.toml");
+    std::fs::write(&ledger, "[broken").unwrap();
+    let shared = SharedCatalogue::default();
+    let first = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(first.played_error.is_some());
+    let path = crate::cache::system_path(&r.cache_dir, "NES");
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    std::fs::rename(&a, &b).unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert_eq!(first.signatures["NES"], r.source_signature(&r.sources[0]));
+    let changed = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(changed.played_error.is_some());
+    assert_eq!(
+        (
+            count_launches(&changed, "CacheA.nes"),
+            count_launches(&changed, "CacheB.nes")
+        ),
+        (0, 1)
+    );
+    assert!(
+        !r.cache_dir.join("explore-catalogue.bin").exists(),
+        "a partial catalogue must not be persisted"
+    );
+    std::fs::remove_file(&ledger).unwrap();
+    assert!(shared
+        .read(request(&r), &stop, |_| {})
+        .unwrap()
+        .unwrap()
+        .played_error
+        .is_none());
+    assert!(!cold(&r).rebuilt);
+}
+
+#[test]
 fn reopened_rows_can_never_be_labelled_with_an_earlier_offline_observation() {
     let (root, r) = fixture();
     let stop = AtomicBool::new(false);

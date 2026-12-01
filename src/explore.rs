@@ -994,6 +994,15 @@ impl SharedCatalogue {
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
     ) -> Result<Option<Snapshot>> {
+        self.read_at_reservation(request, cancelled, progress, || {})
+    }
+    fn read_at_reservation(
+        &self,
+        request: Request,
+        cancelled: &AtomicBool,
+        progress: impl FnMut(String),
+        before_reserving: impl FnOnce(),
+    ) -> Result<Option<Snapshot>> {
         let mut slot = loop {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
@@ -1026,13 +1035,17 @@ impl SharedCatalogue {
         } else {
             false
         };
-        if let Some(previous) = slot.as_ref().filter(|c| {
-            !repaired
-                && !superseded
-                && c.signatures == observed.live
-                && c.names == request.names
-                && c.mra_filenames == request.mra_filenames
-        }) {
+        let unchanged = slot
+            .as_ref()
+            .filter(|c| {
+                !repaired
+                    && !superseded
+                    && c.signatures == observed.live
+                    && c.names == request.names
+                    && c.mra_filenames == request.mra_filenames
+            })
+            .cloned();
+        if let Some(previous) = unchanged.as_ref().filter(|c| c.save_error.is_none()) {
             return Ok(Some(Snapshot {
                 data: Arc::clone(previous),
                 rebuilt: false,
@@ -1051,25 +1064,42 @@ impl SharedCatalogue {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        // Reserve before reading the sources. Publications remove this ticket
+        // Reserve before reading the sources. Publications clear this ticket
         // before modifying any index. No library lock is held during the read.
-        let needs_file =
-            slot.as_ref().is_none_or(|c| c.signatures != observed.live) || repaired || superseded;
+        let needs_file = slot
+            .as_ref()
+            .is_none_or(|c| c.signatures != observed.live || c.save_error.is_some())
+            || repaired
+            || superseded;
         let pending = if needs_file && request.cache_dir.is_dir() {
+            before_reserving();
             Some(disk::Pending::begin(&request.cache_dir))
         } else {
             None
         };
-        // The former Arc remains published until the new read and optional
-        // write are complete. Cancellation cannot consume its unchanged systems.
-        let mut previous = if repaired || superseded {
-            None
-        } else {
-            slot.clone()
+        // A source may commit after the fast-path check and before reservation.
+        // Only carry old rows into a write for their own source generation.
+        let reusable = match (&pending, slot.as_deref()) {
+            (Some(Ok(p)), Some(c)) => c.disk_ticket == Some(p.ticket),
+            (Some(Err(_)), _) => false,
+            _ => true,
         };
-        let Some(mut data) = load_indexed(&request, observed, cancelled, progress, &mut previous)?
-        else {
-            return Ok(None);
+        // Keep the published Arc until the new read succeeds, also on cancel.
+        let (mut data, rebuilt) = if let Some(current) = unchanged.filter(|_| reusable) {
+            // Retry the optional write from the same real rows, without another index pass.
+            (current, false)
+        } else {
+            let mut previous = if repaired || superseded || !reusable {
+                None
+            } else {
+                slot.clone()
+            };
+            let Some(data) = load_indexed(&request, observed, cancelled, progress, &mut previous)?
+            else {
+                return Ok(None);
+            };
+            let rebuilt = data.rebuilt;
+            (Arc::new(data), rebuilt)
         };
         if let Some(pending) = pending {
             let changed = || {
@@ -1087,44 +1117,55 @@ impl SharedCatalogue {
             if complete && data.signatures != request.observations(cancelled).live {
                 return Err(changed());
             }
-            let write = match pending {
-                Ok(mut p) if complete => match p.publish(&data, &data.durable_sources, cancelled) {
-                    Ok(true) => {
-                        data.disk_ticket = Some(p.ticket);
-                        Ok(())
+            let (ticket, write) = match pending {
+                Ok(mut p) => {
+                    let result = if complete {
+                        p.publish(&data, &data.durable_sources, cancelled)
+                    } else {
+                        // Incomplete rows are not saved, but must still be invalidated in RAM.
+                        disk::current(&request.cache_dir, &p.ticket)
+                    };
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Ok(None);
                     }
-                    _ if cancelled.load(Ordering::Relaxed) => return Ok(None),
-                    Ok(false) => return Err(changed()),
-                    Err(e) => {
-                        if !disk::current(&request.cache_dir, &p.ticket)? {
-                            return Err(changed());
+                    let write = match result {
+                        Ok(true) => Ok(()),
+                        Ok(false) => return Err(changed()),
+                        Err(e) => {
+                            if !disk::current(&request.cache_dir, &p.ticket)? {
+                                return Err(changed());
+                            }
+                            Err(e)
                         }
-                        data.disk_ticket = Some(p.ticket);
-                        Err(e)
-                    }
-                },
-                Ok(_) => Ok(()),
-                Err(e) => Err(e),
+                    };
+                    (Some(p.ticket), write)
+                }
+                Err(e) => (None, Err(e)),
             };
             // Reading the real rows and saving an acceleration file have
             // independent outcomes. Never substitute old rows or report a
             // successful write when the card was read-only or out of space.
-            if let Err(e) = write {
-                crate::note(&format!("search cache not saved: {e}"));
-                let cause = match e {
+            let warning = write.err().map(|e| {
+                let cause = match &e {
                     DegaussError::Io { source, .. } => source.to_string(),
                     other => other.to_string(),
                 };
-                data.save_error = Some(format!(
-                    "Search list not saved: {cause}. Indexed games are still available."
-                ));
+                let message =
+                    format!("Search list not saved: {cause}. Indexed games are still available.");
+                if data.save_error.as_ref() != Some(&message) {
+                    crate::note(&format!("search cache not saved: {e}"));
+                }
+                message
+            });
+            if data.disk_ticket != ticket || data.save_error != warning {
+                let updated = Arc::make_mut(&mut data);
+                updated.disk_ticket = ticket;
+                updated.save_error = warning;
             }
         }
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let rebuilt = data.rebuilt;
-        let data = Arc::new(data);
         *slot = Some(Arc::clone(&data));
         Ok(Some(Snapshot { data, rebuilt }))
     }
