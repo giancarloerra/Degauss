@@ -21,6 +21,12 @@ fn cold(old: &Request) -> Snapshot {
         .unwrap()
 }
 
+#[test]
+fn web_recovers_the_original_index_when_a_concurrent_install_rolls_back() {
+    let (_root, r) = fixture();
+    crate::web::library::check_restored_index_after_web_miss(&r);
+}
+
 fn publish(source: &Source, dir: &std::path::Path) {
     let lib = crate::browse::Library::open(&source.config).unwrap();
     let rows = crate::cache::build_system_checked(&lib, &mut Vec::new()).unwrap();

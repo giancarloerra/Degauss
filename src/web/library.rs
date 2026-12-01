@@ -175,6 +175,8 @@ struct SourceCache {
 #[derive(Default)]
 struct LibraryState {
     source: Option<(String, SourceCache)>,
+    #[cfg(test)]
+    before_source_read: Option<Box<dyn FnOnce() + Send>>,
     descriptions: crate::information_job::DescriptionCache,
     projection: Option<Projection>,
 }
@@ -282,10 +284,17 @@ impl LibraryState {
         if self.source.as_ref().is_none_or(|(id, cache)| {
             id != &source.id
                 || cache.signature != signature
-                || (cache.cache.is_some() && (ticket.is_none() || ticket != cache.ticket))
+                // A rollback may restore the identical file after a transient
+                // miss. A miss belongs to its publication just as a hit does.
+                || cache.ticket != ticket
+                || (ticket.is_none() && (cache.cache.is_some() || index.is_file()))
         }) {
             if let Some(problem) = &source.error {
                 return Err(error(problem));
+            }
+            #[cfg(test)]
+            if let Some(boundary) = self.before_source_read.take() {
+                boundary();
             }
             let (cache, provider) = if source.pack.is_some() {
                 let (cache, provider) = explore::read_source(request, source).map_err(error)?;
@@ -840,6 +849,82 @@ impl LibraryState {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_restored_index_after_web_miss(request: &explore::Request) {
+    let source = request.sources.iter().find(|s| s.id == "NES").unwrap();
+    let dir = &request.cache_dir;
+    let index = crate::cache::system_path(dir, &source.id);
+    let marker = dir.join("explore-catalogue.generation");
+    let backup = index.with_extension("rollback-test");
+    let stop = AtomicBool::new(false);
+    for tracked in [true, false] {
+        drop(explore::disk::before_source_write(dir).unwrap());
+        if !tracked {
+            std::fs::create_dir(&marker).unwrap();
+        }
+        let before = index.metadata().unwrap();
+        let signature = request.source_signature(source);
+        let (send, receive) = mpsc::channel();
+        let (pending, from, back) = (dir.clone(), index.clone(), backup.clone());
+        let mut worker = LibraryState {
+            before_source_read: Some(Box::new(move || {
+                let guard = explore::disk::before_source_write(&pending).unwrap();
+                assert!(!back.exists());
+                std::fs::rename(&from, &back).unwrap();
+                assert_eq!(
+                    std::fs::rename(from.with_extension("unstaged"), &from)
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::NotFound
+                );
+                send.send(guard).unwrap();
+            })),
+            ..Default::default()
+        };
+        let missed = worker.source(request, source, &stop).unwrap();
+        assert!(missed.cache.is_none() && !index.exists());
+        assert_eq!(missed.ticket.is_some(), tracked);
+        let held = receive.try_recv().unwrap();
+        std::fs::rename(&backup, &index).unwrap();
+        drop(held);
+        assert_eq!(
+            index.metadata().unwrap().modified().unwrap(),
+            before.modified().unwrap()
+        );
+        assert_eq!(signature, request.source_signature(source));
+        assert!(
+            worker
+                .source(request, source, &stop)
+                .unwrap()
+                .cache
+                .is_some(),
+            "restored index must replace the transient miss (tracked: {tracked})"
+        );
+        if !tracked {
+            std::fs::remove_dir(&marker).unwrap();
+        }
+    }
+    // Genuinely unindexed browsing still reuses its live library instead of
+    // trying to open the same absent system file for every page.
+    let held = explore::disk::before_source_write(dir).unwrap();
+    std::fs::rename(&index, &backup).unwrap();
+    drop(held);
+    let mut worker = LibraryState::default();
+    assert!(worker
+        .source(request, source, &stop)
+        .unwrap()
+        .cache
+        .is_none());
+    let count = crate::cache::SYSTEM_CACHE_READS.get();
+    assert!(worker
+        .source(request, source, &stop)
+        .unwrap()
+        .cache
+        .is_none());
+    assert_eq!(crate::cache::SYSTEM_CACHE_READS.get(), count);
+    std::fs::rename(backup, index).unwrap();
 }
 
 #[cfg(test)]
