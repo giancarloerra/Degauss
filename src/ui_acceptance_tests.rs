@@ -1341,7 +1341,9 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         assert!(presenter.draw(&app.window, &mut surface).unwrap().is_some());
         surface.present().unwrap();
         first_write.set(None);
-        app.ai.job = Some(guides::Job::with_queued_answer(answer.clone()));
+        app.ai.job = Some(guides::Job::with_queued_events([guides::Event::Done(
+            answer.clone(),
+        )]));
         let mut input_frame = 0;
         let mut owner_frames = 0;
         let outcome = app
@@ -1420,6 +1422,24 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
                 app.message
             );
         }
+    }
+    // A failed request does not cancel a separately failed search-cache save.
+    let warning = "Search list not saved: Read-only file system.";
+    let error = "Could not save the AI catalogue: Read-only file system.";
+    for web in [false, true] {
+        app.ai.web_only = web;
+        app.ai.cache_warning = None;
+        app.ai.error = None;
+        app.message = None;
+        app.ai.job = Some(guides::Job::with_queued_events([
+            guides::Event::CacheWarning(warning.into()),
+            guides::Event::Error(error.into()),
+        ]));
+        app.ai_poll();
+        let state = app.web_ai_guides().unwrap();
+        assert_eq!(state["error"], error);
+        assert_eq!(state["warnings"], serde_json::json!([warning]));
+        assert_eq!(app.message, (!web).then(|| format!("{error}\n\n{warning}")));
     }
     app.ui.hide().unwrap();
 }

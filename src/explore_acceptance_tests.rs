@@ -48,8 +48,9 @@ fn discover_reopens_the_shared_catalogue_on_device() {
     let export = cache.join("ai-catalogue-v1.bin");
     let existing = search.is_file() && export.is_file();
     let case = std::env::var("DEGAUSS_TEST_SEARCH_CASE").expect("explicit catalogue scenario");
+    let mut retained_system = None;
     let expect_folder_read = match case.as_str() {
-        "fresh" => {
+        "fresh" | "read-only-request-error" => {
             assert!(!search.exists() && !export.exists());
             true
         }
@@ -63,28 +64,34 @@ fn discover_reopens_the_shared_catalogue_on_device() {
         }
         "changed" => {
             assert!(existing);
-            let id = app
-                .indexed_library_request(false)
-                .sources
-                .into_iter()
-                .find(|source| {
-                    !app.settings.hidden.contains(&source.id)
-                        && if source.pack.is_some() {
-                            crate::cache::artwork_pack_system_path(&cache, &source.id).is_file()
-                        } else {
-                            crate::cache::system_path(&cache, &source.id).is_file()
-                        }
-                })
-                .expect("a visible indexed system for the changed-input case")
-                .id;
+            let before = app.indexed_library_request(false);
+            let mut playable = before.sources.iter().filter(|source| {
+                !app.settings.hidden.contains(&source.id)
+                    && crate::explore::read_source(&before, source).is_ok_and(|(index, _)| {
+                        index.folders.values().any(|f| {
+                            f.rows
+                                .iter()
+                                .any(|row| matches!(row.kind, browse::Kind::Play(_)))
+                        })
+                    })
+            });
+            let id = playable
+                .next()
+                .expect("a visible playable system to hide")
+                .id
+                .clone();
+            let keep = playable
+                .next()
+                .expect("a second playable system must remain")
+                .id
+                .clone();
             app.show_hidden = false;
             app.settings.hidden.push(id.clone());
             app.rebuild_system_list();
-            assert!(!app
-                .indexed_library_request(false)
-                .sources
-                .iter()
-                .any(|source| source.id == id));
+            let after = app.indexed_library_request(false);
+            assert!(!after.sources.iter().any(|s| s.id == id));
+            assert!(after.sources.iter().any(|s| s.id == keep));
+            retained_system = Some(keep);
             true
         }
         other => panic!("unexpected catalogue scenario: {other}"),
@@ -118,10 +125,45 @@ fn discover_reopens_the_shared_catalogue_on_device() {
     }
     let view = app.web_ai_guides().unwrap();
     assert_eq!(view["web_controls"], web);
+    if case == "read-only-request-error" {
+        let error = view["error"]
+            .as_str()
+            .expect("required AI catalogue write failed");
+        let warnings = view["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            error.contains("AI catalogue") && error.contains("Read-only file system"),
+            "{error}"
+        );
+        assert!(
+            warning.contains("Search list not saved") && warning.contains("Read-only file system"),
+            "{warning}"
+        );
+        assert!(view["confirm"].is_null() && !search.exists() && !export.exists());
+        if !web {
+            assert_eq!(app.message, Some(format!("{error}\n\n{warning}")));
+        }
+        println!("read-only request error and cache warning verified");
+        return;
+    }
     assert!(view["error"].is_null(), "{}", view["error"]);
     let notice = view["confirm"]
         .as_str()
         .expect("confirmation before any provider call");
+    if let Some(keep) = retained_system {
+        assert!(
+            app.ai
+                .ready
+                .as_ref()
+                .unwrap()
+                .catalogue
+                .entries
+                .iter()
+                .any(|e| e.system == keep && matches!(e.row.kind, browse::Kind::Play(_))),
+            "the second system contributed playable games to Discover"
+        );
+    }
     assert!(notice.contains("titles") && notice.contains("played/unplayed"));
     let expected_problem = std::env::var("DEGAUSS_TEST_SEARCH_WRITE_ERROR").ok();
     assert!(export.is_file());

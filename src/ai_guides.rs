@@ -466,10 +466,11 @@ pub struct Job {
 }
 impl Job {
     #[cfg(test)]
-    pub(crate) fn with_queued_answer(answer: LocalGuide) -> Self {
+    pub(crate) fn with_queued_events(events: impl IntoIterator<Item = Event>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(Event::Done(answer))
-            .unwrap_or_else(|_| unreachable!());
+        for event in events {
+            tx.send(event).unwrap_or_else(|_| unreachable!());
+        }
         Self {
             rx,
             stop: Arc::default(),

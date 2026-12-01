@@ -282,7 +282,7 @@ impl Pending {
         c: &Catalogue,
         sources: &BTreeMap<String, String>,
         stop: &AtomicBool,
-        accept: impl FnOnce() -> bool,
+        accept: impl FnMut() -> bool,
     ) -> Result<bool> {
         self.publish_observed(c, sources, stop, || {}, accept)
     }
@@ -292,7 +292,7 @@ impl Pending {
         sources: &BTreeMap<String, String>,
         stop: &AtomicBool,
         staged: impl FnOnce(),
-        accept: impl FnOnce() -> bool,
+        mut accept: impl FnMut() -> bool,
     ) -> Result<bool> {
         let writer = writer_lock_file(&self.dir)?;
         if !search_lock(&writer, &self.dir.join(WRITER), stop)?
@@ -348,17 +348,28 @@ impl Pending {
             }
             written?;
             file.sync_all().map_err(|e| ioerr(&p, e))?;
-            let Some(guard) = search_directory(&self.dir, stop)? else {
-                return Ok(false);
-            };
-            // Staging and waiting for this lock may both take time. Validate
-            // at commit, not before either wait. Game indexing and staging
-            // themselves do not run under this directory lock.
-            if stop.load(Ordering::Relaxed)
-                || !current(&self.dir, &self.ticket)?
-                || !accept()
-                || stop.load(Ordering::Relaxed)
-            {
+            let guard = File::open(&self.dir).map_err(|e| ioerr(&self.dir, e))?;
+            // Looking up games can wait on another drive. Do it without the
+            // system writers' lock, and repeat if we had to wait after checking.
+            loop {
+                if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? || !accept() {
+                    return Ok(false);
+                }
+                match guard.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        if !search_lock(&guard, &self.dir, stop)? {
+                            return Ok(false);
+                        }
+                        guard.unlock().map_err(|e| ioerr(&self.dir, e))?;
+                    }
+                    Err(std::fs::TryLockError::Error(e))
+                        if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(std::fs::TryLockError::Error(e)) => return Err(ioerr(&self.dir, e)),
+                }
+            }
+            // A system rebuilt during validation must win over this staged list.
+            if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? {
                 return Ok(false);
             }
             let dest = self.dir.join(FILE);

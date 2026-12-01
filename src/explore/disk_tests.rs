@@ -29,14 +29,30 @@ fn web_recovers_the_original_index_when_a_concurrent_install_rolls_back() {
 
 #[test]
 fn cancellation_during_final_source_observations_is_not_a_library_change() {
-    let (_root, r) = fixture();
-    let stop = AtomicBool::new(false);
+    let (root, mut r) = fixture();
+    r.sources[0].config.extensions.push("mgl".into());
+    std::fs::write(
+        root.path().join("NES/Link.mgl"),
+        r#"<mistergamedescription><rbf>NES</rbf><file path="Alpha.nes"/></mistergamedescription>"#,
+    )
+    .unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    let stop = Arc::new(AtomicBool::new(false));
+    let during_validation = Arc::clone(&stop);
     let result = SharedCatalogue::default().read_observed(
         request(&r),
         &stop,
         |_| {},
         || {},
-        || stop.store(true, Ordering::Relaxed),
+        || {
+            disk::CHECKED_SHORTCUTS.set(Some(Box::new(move || {
+                during_validation.store(true, Ordering::Relaxed);
+            })));
+        },
+    );
+    assert!(
+        stop.load(Ordering::Relaxed),
+        "game file validation was reached"
     );
     assert!(
         matches!(result, Ok(None)),
@@ -187,6 +203,38 @@ fn count_launches(c: &Catalogue, suffix: &str) -> usize {
         .iter()
         .filter(|e| matches!(&e.row.kind, Kind::Play(Launch::File(p)) if p.ends_with(suffix)))
         .count()
+}
+
+#[test]
+fn an_independent_system_can_publish_while_search_verifies_game_files() {
+    let (_root, r) = fixture();
+    let stop = AtomicBool::new(false);
+    let mut pending = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
+    let rows = load(request(&r), &stop, |_| {}).unwrap().unwrap();
+    let mut system_published = false;
+    let saved = pending
+        .publish(&rows, &rows.durable_sources, &stop, || {
+            assert!(rows.matches_inputs(&r, &stop).unwrap());
+            let file = std::fs::File::open(&r.cache_dir).unwrap();
+            match file.try_lock() {
+                Ok(()) => drop(file),
+                Err(std::fs::TryLockError::WouldBlock) => return false,
+                Err(error) => panic!("checking system writer lock: {error}"),
+            }
+            publish(&r.sources[1], &r.cache_dir);
+            system_published = true;
+            true
+        })
+        .unwrap();
+    assert!(
+        system_published,
+        "a game lookup must not lock out a system rebuild"
+    );
+    assert!(
+        !saved,
+        "a search staged before the rebuild cannot replace it"
+    );
+    assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
 }
 
 #[test]

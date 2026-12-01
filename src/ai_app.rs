@@ -688,11 +688,15 @@ impl App {
                     }
                     return;
                 }
-                guides::Event::Error(e) => {
+                guides::Event::Error(mut e) => {
                     self.ai.job = None;
                     self.ai.error = Some(e.clone());
                     if !self.ai.web_only {
                         self.ai_return_from_request();
+                        if let Some(warning) = &self.ai.cache_warning {
+                            e.push_str("\n\n");
+                            e.push_str(warning);
+                        }
                         self.ai_fail(e);
                     }
                     return;
