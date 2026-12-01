@@ -1022,7 +1022,7 @@ impl SharedCatalogue {
                 }
             }
         };
-        let observed = request.observations(cancelled);
+        let mut observed = request.observations(cancelled);
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -1045,6 +1045,21 @@ impl SharedCatalogue {
         } else {
             false
         };
+        if let Some(previous) = slot.as_ref().filter(|_| !repaired && !superseded) {
+            for (id, descriptors) in &previous.descriptors {
+                if observed.live.contains_key(id)
+                    && previous.signatures.get(id) == observed.live.get(id)
+                    && !disk::descriptors_match(descriptors, cancelled)?
+                {
+                    // Only this system's shortcut groups are stale. Its normal
+                    // index read puts the real source signature back.
+                    observed.live.remove(id);
+                }
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+            }
+        }
         let unchanged = slot
             .as_ref()
             .filter(|c| {

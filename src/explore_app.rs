@@ -19,6 +19,7 @@ struct ExploreBrowser {
     restore_selection: Option<(Option<String>, usize)>,
     pending_resume: Option<crate::state::State>,
     match_warning: Option<String>,
+    shown_save_warning: Option<String>,
     pivots: Vec<(crate::explore::Query, usize)>,
     collection_edits: Vec<crate::explore::CollectionEdit>,
     selection: usize,
@@ -355,7 +356,8 @@ impl App {
                                 None => coverage,
                             });
                         }
-                        if catalogue.rebuilt {
+                        if self.explore.shown_save_warning != catalogue.save_error {
+                            self.explore.shown_save_warning.clone_from(&catalogue.save_error);
                             if let Some(warning) = &catalogue.save_error {
                                 self.message = Some(match self.message.take() {
                                     Some(m) => format!("{m}\n\n{warning}"),

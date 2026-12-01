@@ -290,7 +290,6 @@ fn a_partly_published_rebuild_never_reopens_the_old_search() {
 #[test]
 fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
     let (root, mut r) = fixture();
-    r.sources.truncate(1);
     let config = &mut r.sources[0].config;
     config.extensions.push("mgl".into());
     let a = root.path().join("NES/Original/Link.mgl");
@@ -304,6 +303,17 @@ fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
     }
     publish(&r.sources[0], &r.cache_dir);
     assert_eq!(count_launches(&cold(&r), "Link.mgl"), 1);
+    let warm = SharedCatalogue::default();
+    let partial = SharedCatalogue::default();
+    let read = |worker: &SharedCatalogue, req: &Request| {
+        worker
+            .read(request(req), &AtomicBool::new(false), |_| {})
+            .unwrap()
+            .unwrap()
+    };
+    for worker in [&warm, &partial] {
+        assert_eq!(count_launches(&read(worker, &r), "Link.mgl"), 1);
+    }
     let when = b.metadata().unwrap().modified().unwrap();
     std::fs::write(&b, body("Two")).unwrap();
     std::fs::File::options()
@@ -317,9 +327,27 @@ fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
         2,
         "same size and timestamp is not the same shortcut"
     );
+    let reads = crate::cache::SYSTEM_CACHE_READS.get();
+    assert_eq!(
+        count_launches(&read(&warm, &r), "Link.mgl"),
+        2,
+        "a warm reader must see the same shortcut edit as a cold reader"
+    );
+    assert_eq!(
+        crate::cache::SYSTEM_CACHE_READS.get() - reads,
+        1,
+        "only the system owning the edited shortcut is reread"
+    );
+    r.sources[1].revision += 1;
+    assert_eq!(
+        count_launches(&read(&partial, &r), "Link.mgl"),
+        2,
+        "refreshing a different system cannot carry over stale shortcut groups"
+    );
     std::fs::remove_file(&b).unwrap();
     let removed = cold(&r);
     assert_eq!(count_launches(&removed, "Link.mgl"), 1);
+    assert_eq!(count_launches(&read(&warm, &r), "Link.mgl"), 1);
     assert!(removed
         .omitted
         .iter()
@@ -327,11 +355,18 @@ fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
     std::fs::write(&b, body("Two")).unwrap();
     let restored = cold(&r);
     assert_eq!(count_launches(&restored, "Link.mgl"), 2);
+    assert_eq!(count_launches(&read(&warm, &r), "Link.mgl"), 2);
     assert!(!restored
         .omitted
         .iter()
         .any(|s| s.contains("missing indexed game")));
     assert!(!cold(&r).rebuilt);
+    std::fs::write(&b, b"<mistergamedescription><rbf").unwrap();
+    assert!(
+        warm.read(request(&r), &AtomicBool::new(false), |_| {})
+            .is_err(),
+        "an invalid edited descriptor must not return the previous results"
+    );
 }
 
 #[test]

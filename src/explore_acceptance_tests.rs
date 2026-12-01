@@ -159,6 +159,20 @@ fn discover_reopens_the_shared_catalogue_on_device() {
         app.ai_choose(AiPage::Confirm, 0).unwrap();
     }
     assert!(app.ai.ready.is_none() && app.ai.job.is_none());
+    if expected_problem.is_some() && cache.join("explore-catalogue.generation").is_file() {
+        let warning = warnings[0].as_str().unwrap();
+        for first in [true, false] {
+            app.open_explore(None);
+            app.finish_background_work_for_headless();
+            assert!(!app.explore.catalogue.as_ref().unwrap().rebuilt);
+            assert_eq!(
+                app.message.as_deref().is_some_and(|m| m.contains(warning)),
+                first
+            );
+            app.message = None;
+            app.leave_explore();
+        }
+    }
     assert!(std::fs::read_dir(cache).unwrap().all(|e| !e
         .unwrap()
         .file_name()
@@ -542,6 +556,41 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         coverage,
         "the complete coverage report remains available after cached reopening"
     );
+    app.leave_explore();
+    // Discover and Explore share rows; Explore's first visit still reports a
+    // failed save even when its own retry reuses another reader's catalogue.
+    app.settings.hidden.push("SNES".into());
+    app.rebuild_system_list();
+    let part = app.cache_dir.join("explore-catalogue.part");
+    std::fs::create_dir(&part).unwrap();
+    let shared = app
+        .explore
+        .shared
+        .read(
+            app.indexed_library_request(false),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+    let warning = shared.save_error.as_ref().unwrap().clone();
+    drop(shared);
+    for first in [true, false] {
+        app.open_explore(None);
+        app.finish_background_work_for_headless();
+        assert!(!app.explore.catalogue.as_ref().unwrap().rebuilt);
+        assert_eq!(
+            app.message.as_deref().is_some_and(|m| m.contains(&warning)),
+            first,
+            "show the current save failure once in Explore"
+        );
+        app.message = None;
+        app.leave_explore();
+    }
+    std::fs::remove_dir(part).unwrap();
+    app.open_explore(None);
+    app.finish_background_work_for_headless();
+    assert!(app.explore.catalogue.as_ref().unwrap().save_error.is_none() && app.message.is_none());
     app.leave_explore();
     app.settings.show_explore = Some(false);
     app.rebuild_system_list();

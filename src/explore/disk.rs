@@ -118,6 +118,25 @@ pub(super) fn descriptor(path: &Path) -> Result<(String, [u8; 32])> {
     Ok((text, signature))
 }
 
+pub(super) fn descriptors_match(list: &Descriptors, stop: &AtomicBool) -> Result<bool> {
+    for (path, expected) in list {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let actual = match descriptor(path) {
+            Ok((_, hash)) => Some(hash),
+            Err(DegaussError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        if actual != *expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn open_optional(p: &Path) -> Result<Option<File>> {
     let mut options = File::options();
     options.read(true);
@@ -444,22 +463,8 @@ pub(super) fn open_before_acceptance(
     // A shortcut can be edited while an index publisher holds the directory.
     // Check it after the wait, without holding up the next source writer.
     for list in d.descriptors.values() {
-        for (p, old) in list {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            let current = match descriptor(p) {
-                Ok((_, hash)) => Some(hash),
-                Err(DegaussError::Io { source, .. })
-                    if source.kind() == io::ErrorKind::NotFound =>
-                {
-                    None
-                }
-                Err(e) => return Err(e),
-            };
-            if current != *old {
-                return Ok(None);
-            }
+        if !descriptors_match(list, stop)? {
+            return Ok(None);
         }
     }
     let final_observation = req.observations(stop);

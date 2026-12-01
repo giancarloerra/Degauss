@@ -318,6 +318,9 @@ saves it on the card. After restarting Degauss, the next visit reuses the
 saved list. Rebuilding a system or changing which games are visible makes
 Degauss refresh the list when you next use it; Home does not wait for this.
 Playing a game updates its Played mark without rebuilding the list.
+When reusing the list, Degauss checks its indexed MGL shortcuts because editing
+a shortcut can change which entries are duplicates. This does not read ROMs or
+unpack ZIPs.
 If you go back to an older Degauss or restore system indexes by hand, files
 replaced with the same size and timestamp can look unchanged. In that case,
 rebuild the affected system list once in Degauss 1.3.1.
