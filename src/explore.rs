@@ -282,6 +282,10 @@ impl Catalogue {
         mra_filenames: bool,
     ) {
         self.present_names_in_order(names, mra_filenames, true);
+        #[cfg(test)]
+        if let Some(observe) = disk::PRESENTED_NAMES.take() {
+            observe();
+        }
     }
     pub fn present_names_in_order(
         &mut self,
@@ -1043,8 +1047,45 @@ impl SharedCatalogue {
         let repaired = slot.as_ref().is_some_and(|c| c.played_error.is_some())
             && crate::history::Played::load(&request.cache_dir.with_file_name("last-played.toml"))
                 .is_ok();
-        // A committed source write invalidates the persisted search even if a
-        // replacement has exactly the former file size and modification time.
+        let needs_first_save =
+            slot.as_ref().is_some_and(|c| c.disk_ticket.is_none()) && request.cache_dir.is_dir();
+        let mut candidate = slot
+            .as_ref()
+            .filter(|c| !repaired && c.signatures == observed.live)
+            .cloned();
+        let ready = !needs_first_save && candidate.as_ref().is_some_and(|c| c.save_error.is_none());
+        if let Some(c) = candidate.as_mut().filter(|c| {
+            ready && (c.names != request.names || c.mra_filenames != request.mra_filenames)
+        }) {
+            let c = Arc::make_mut(c);
+            c.rebuilt = false;
+            c.present_names(request.names, request.mra_filenames);
+        }
+        let mut shortcut_error = None;
+        if let Some(previous) = slot.as_ref().filter(|_| !repaired) {
+            for (id, descriptors) in &previous.descriptors {
+                if observed.live.contains_key(id)
+                    && previous.signatures.get(id) == observed.live.get(id)
+                {
+                    match disk::descriptors_match(descriptors, cancelled) {
+                        Ok(true) => (),
+                        Ok(false) => {
+                            observed.live.remove(id);
+                            candidate = None;
+                        }
+                        Err(e) => {
+                            shortcut_error = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+            }
+        }
+        // A source publication can happen during shortcut checks or naming.
+        // Only accept the prepared rows (or a shortcut error) for a current ticket.
         let mut coordination_error = None;
         let superseded = if let Some(ticket) = slot.as_ref().and_then(|c| c.disk_ticket.as_ref()) {
             match disk::current(&request.cache_dir, ticket) {
@@ -1057,42 +1098,25 @@ impl SharedCatalogue {
         } else {
             false
         };
-        if let Some(previous) = slot.as_ref().filter(|_| !repaired && !superseded) {
-            for (id, descriptors) in &previous.descriptors {
-                if observed.live.contains_key(id)
-                    && previous.signatures.get(id) == observed.live.get(id)
-                    && !disk::descriptors_match(descriptors, cancelled)?
-                {
-                    // Only this system's shortcut groups are stale. Its normal
-                    // index read puts the real source signature back.
-                    observed.live.remove(id);
-                }
-                if cancelled.load(Ordering::Relaxed) {
-                    return Ok(None);
-                }
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if superseded {
+            candidate = None;
+        } else {
+            if let Some(e) = shortcut_error {
+                return Err(e);
+            }
+            if let Some(data) = candidate.take_if(|_| ready) {
+                *slot = Some(Arc::clone(&data));
+                return Ok(Some(Snapshot {
+                    data,
+                    rebuilt: false,
+                }));
             }
         }
-        let unchanged = slot
-            .as_ref()
-            .filter(|c| {
-                !repaired
-                    && !superseded
-                    && c.signatures == observed.live
-                    && c.names == request.names
-                    && c.mra_filenames == request.mra_filenames
-            })
-            .cloned();
-        let needs_first_save =
-            slot.as_ref().is_some_and(|c| c.disk_ticket.is_none()) && request.cache_dir.is_dir();
-        if let Some(previous) = unchanged
-            .as_ref()
-            .filter(|c| c.save_error.is_none() && !needs_first_save)
-        {
-            return Ok(Some(Snapshot {
-                data: Arc::clone(previous),
-                rebuilt: false,
-            }));
-        }
+        let unchanged = candidate
+            .filter(|c| c.names == request.names && c.mra_filenames == request.mra_filenames);
         if slot.is_none() && !cancelled.load(Ordering::Relaxed) {
             match disk::open(&request, &observed, cancelled) {
                 Ok(Some(data)) => {
@@ -2675,6 +2699,7 @@ mod tests {
     #[test]
     fn selected_pack_uses_prepared_metadata_and_never_falls_back_to_gamelist() {
         let (root, mut request) = fixture();
+        let healthy = request.sources[1].clone();
         request.sources.truncate(1);
         let pack = root.path().join("docs");
         std::fs::create_dir_all(&pack).unwrap();
@@ -2687,6 +2712,7 @@ mod tests {
         let (_unused, mut request) = fixture();
         request.cache_dir = root.path().join("cache");
         request.sources.truncate(1);
+        request.sources.push(healthy);
         request.sources[0].config.path = root.path().join("NES").to_string_lossy().into_owned();
         request.sources[0].pack = Some(pack.clone());
         let library = crate::browse::Library::open_source_neutral(
@@ -2755,7 +2781,7 @@ mod tests {
         assert!(!catalogue
             .entries
             .iter()
-            .any(|entry| entry.row.name == "Gamelist title"));
+            .any(|entry| entry.system == "NES" && entry.row.name == "Gamelist title"));
         for first in [true, false] {
             let saved = SharedCatalogue::default()
                 .read(disk_cases::request(&search), &cancel, |_| {})
@@ -2800,6 +2826,12 @@ mod tests {
             .contains_key("NES"));
         let observed = search.observations(&cancel);
         let meta = prepared.metadata().unwrap();
+        let valid_state = crate::cache::load_pack_source_state(&search.cache_dir, "NES")
+            .unwrap()
+            .unwrap();
+        let valid_map = crate::cache::load_pack_prepared_map(&search.cache_dir, "NES")
+            .unwrap()
+            .unwrap();
         std::fs::write(&prepared, vec![0xff; meta.len() as usize]).unwrap();
         std::fs::File::options()
             .write(true)
@@ -2811,11 +2843,24 @@ mod tests {
         let actual = prepared_provider(&search, src, src.pack.as_deref().unwrap())
             .err()
             .unwrap();
-        let saved = disk::open(&search, &observed, &cancel).err().unwrap();
-        assert_eq!(
-            actual.to_string(),
-            saved.to_string(),
-            "a genuine Pack failure with unchanged stamps is preserved"
+        let result = SharedCatalogue::default().read(disk_cases::request(&search), &cancel, |_| {});
+        let rows = result
+            .expect("a failing saved Pack must not discard healthy systems")
+            .unwrap();
+        assert!(rows.entries.iter().any(|e| e.system == "SNES"));
+        assert!(!rows.entries.iter().any(|e| e.system == "NES"));
+        assert!(
+            rows.omitted
+                .iter()
+                .any(|notice| notice.contains(&actual.to_string())),
+            "the failing system retains its real Pack error"
         );
+        crate::cache::save_pack_state(&search.cache_dir, "NES", &valid_state, &valid_map).unwrap();
+        let restored = SharedCatalogue::default()
+            .read(disk_cases::request(&search), &cancel, |_| {})
+            .unwrap()
+            .unwrap();
+        assert!(restored.omitted.is_empty() && restored.providers.contains_key("NES"));
+        assert!(restored.entries.iter().any(|e| e.system == "SNES"));
     }
 }

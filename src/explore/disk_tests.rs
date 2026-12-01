@@ -424,6 +424,74 @@ fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
 }
 
 #[test]
+fn a_commit_during_warm_shortcut_validation_cannot_return_old_rows_or_names() {
+    for (rename_only, during_names, restart) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let (root, mut r) = fixture();
+        r.sources[0].config.extensions.push("mgl".into());
+        let a = root.path().join("NES/CacheA.nes");
+        let b = root.path().join("NES/CacheB.nes");
+        std::fs::write(&a, b"game").unwrap();
+        std::fs::write(
+            root.path().join("NES/Link.mgl"),
+            "<mistergamedescription><rbf>NES</rbf></mistergamedescription>",
+        )
+        .unwrap();
+        publish(&r.sources[0], &r.cache_dir);
+        let shared = SharedCatalogue::default();
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            count_launches(
+                &shared.read(request(&r), &stop, |_| {}).unwrap().unwrap(),
+                "CacheA.nes"
+            ),
+            1
+        );
+        let dir = r.cache_dir.clone();
+        let source = r.sources[0].clone();
+        let path = crate::cache::system_path(&dir, "NES");
+        let meta = path.metadata().unwrap();
+        let change: Box<dyn FnOnce()> = Box::new(move || {
+            std::fs::rename(a, b).unwrap();
+            publish(&source, &dir);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(meta.modified().unwrap())
+                .unwrap();
+            assert_eq!(meta.len(), path.metadata().unwrap().len());
+        });
+        if during_names {
+            disk::PRESENTED_NAMES.set(Some(change));
+        } else {
+            disk::CHECKED_SHORTCUTS.set(Some(change));
+        }
+        if rename_only {
+            r.names = crate::name_display::GameNameDisplay::RemoveParentheses;
+        }
+        let reader = if restart {
+            SharedCatalogue::default()
+        } else {
+            shared
+        };
+        let current = reader.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+        assert_eq!(
+            (
+                count_launches(&current, "CacheA.nes"),
+                count_launches(&current, "CacheB.nes")
+            ),
+            (0, 1),
+            "validate source publication at final warm acceptance, naming change: {rename_only}"
+        );
+    }
+}
+
+#[test]
 fn a_shortcut_changed_while_reopening_cannot_return_old_duplicate_groups() {
     let (root, mut r) = fixture();
     r.sources.truncate(1);
@@ -483,6 +551,35 @@ fn a_shortcut_changed_while_reopening_cannot_return_old_duplicate_groups() {
         !staged && !r.cache_dir.join("explore-catalogue.bin").exists(),
         "a shortcut edited while staging cannot be published"
     );
+    // The directory may be contended after staging too. Change the shortcut
+    // only once the writer is actually waiting on that specific lock.
+    std::fs::write(&second, text("One")).unwrap();
+    let hold = std::fs::File::open(&r.cache_dir).unwrap();
+    hold.lock().unwrap();
+    let (observed, waiting) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            disk::LOCK_CONTENDED.set(Some(observed));
+            pending
+                .publish_observed(
+                    &rows,
+                    &rows.durable_sources,
+                    &stop,
+                    || {},
+                    || rows.matches_inputs(&r, &stop).unwrap(),
+                )
+                .unwrap()
+        });
+        let contended = waiting.recv_timeout(std::time::Duration::from_secs(5));
+        std::fs::write(&second, text("Two")).unwrap();
+        drop(hold);
+        assert_eq!(contended, Ok(r.cache_dir.clone()));
+        assert!(
+            !task.join().unwrap(),
+            "a shortcut edited while waiting for commit cannot be published"
+        );
+    });
+    assert!(!r.cache_dir.join("explore-catalogue.bin").exists());
     assert_eq!(
         count_launches(
             &shared.read(request(&r), &stop, |_| {}).unwrap().unwrap(),

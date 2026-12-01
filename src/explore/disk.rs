@@ -46,6 +46,8 @@ fn locked(dir: &Path) -> Result<File> {
 #[cfg(test)]
 std::thread_local! {
     pub(super) static LOCK_CONTENDED: std::cell::Cell<Option<std::sync::mpsc::Sender<PathBuf>>> = const { std::cell::Cell::new(None) };
+    pub(super) static CHECKED_SHORTCUTS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(super) static PRESENTED_NAMES: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn search_lock(file: &File, path: &Path, stop: &AtomicBool) -> Result<bool> {
@@ -144,6 +146,10 @@ pub(super) fn descriptors_match(list: &Descriptors, stop: &AtomicBool) -> Result
         if actual != *expected {
             return Ok(false);
         }
+    }
+    #[cfg(test)]
+    if let Some(observe) = CHECKED_SHORTCUTS.take() {
+        observe();
     }
     Ok(true)
 }
@@ -333,15 +339,17 @@ impl Pending {
             }
             written?;
             file.sync_all().map_err(|e| ioerr(&p, e))?;
-            // Staging may take time. Check the actual inputs now, without
-            // holding up source writers, and check their generation at rename.
-            if stop.load(Ordering::Relaxed) || !accept() {
-                return Ok(false);
-            }
             let Some(guard) = search_directory(&self.dir, stop)? else {
                 return Ok(false);
             };
-            if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? {
+            // Staging and waiting for this lock may both take time. Validate
+            // at commit, not before either wait. Game indexing and staging
+            // themselves do not run under this directory lock.
+            if stop.load(Ordering::Relaxed)
+                || !current(&self.dir, &self.ticket)?
+                || !accept()
+                || stop.load(Ordering::Relaxed)
+            {
                 return Ok(false);
             }
             let dest = self.dir.join(FILE);
@@ -440,21 +448,27 @@ pub(super) fn open_before_acceptance(
     if d.sources.as_ref() != &observed.durable {
         return Ok(None);
     }
-    let providers = d
-        .providers
-        .into_iter()
-        .map(|id| {
-            let src = req
-                .sources
-                .iter()
-                .find(|s| s.id == id)
-                .and_then(|s| s.pack.as_ref().map(|root| (s, root)))
-                .ok_or_else(|| {
-                    DegaussError::malformed("shared games cache", &path, "unknown artwork source")
-                })?;
-            Ok((id, prepared_provider(req, src.0, src.1)?))
-        })
-        .collect::<Result<BTreeMap<_, _>>>();
+    let mut providers = BTreeMap::new();
+    let mut pack_error = None;
+    for id in d.providers {
+        let (src, root) = req
+            .sources
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.pack.as_ref().map(|root| (s, root)))
+            .ok_or_else(|| {
+                DegaussError::malformed("shared games cache", &path, "unknown artwork source")
+            })?;
+        match prepared_provider(req, src, root) {
+            Ok(provider) => {
+                providers.insert(id, provider);
+            }
+            Err(error) => {
+                pack_error = Some(error);
+                break;
+            }
+        }
+    }
     let marks = crate::history::Played::load(&req.cache_dir.with_file_name("last-played.toml"));
     let mut entries = d.entries.into_owned();
     for e in &mut entries {
@@ -475,28 +489,17 @@ pub(super) fn open_before_acceptance(
             return Ok(None);
         }
     }
-    // A shortcut can be edited while an index publisher holds the directory.
-    // Check it after the wait, without holding up the next source writer.
-    for list in d.descriptors.values() {
-        if !descriptors_match(list, stop)? {
-            return Ok(None);
-        }
-    }
-    let final_observation = req.observations(stop);
-    if stop.load(Ordering::Relaxed)
-        || d.sources.as_ref() != &final_observation.durable
-        || !current(&req.cache_dir, &expected)?
-    {
+    if let Some(error) = pack_error {
+        // The system-index reader reports Pack failures per system and keeps
+        // healthy systems available. Do not substitute another artwork source.
+        crate::note(&format!("rechecking indexed artwork source: {error}"));
         return Ok(None);
     }
     let mut c = Catalogue {
         entries,
-        // A Pack file may move independently of the generation marker. Only
-        // report its lookup error after verifying the final source stamps too.
-        providers: providers?,
+        providers,
         notices: d.notices.into_owned(),
         descriptors: d.descriptors.into_owned(),
-        signatures: final_observation.live,
         durable_sources: d.sources.into_owned(),
         saved_export_sources: Some(d.export_sources.into_owned()),
         disk_ticket: Some(expected),
@@ -509,6 +512,21 @@ pub(super) fn open_before_acceptance(
     if c.names != req.names || c.mra_filenames != req.mra_filenames {
         c.present_names(req.names, req.mra_filenames);
     }
+    // Reconstruct names before accepting the snapshot. Validate external
+    // shortcuts after any wait/projection and the source ticket last.
+    for list in c.descriptors.values() {
+        if !descriptors_match(list, stop)? {
+            return Ok(None);
+        }
+    }
+    let final_observation = req.observations(stop);
+    if stop.load(Ordering::Relaxed)
+        || c.durable_sources != final_observation.durable
+        || !current(&req.cache_dir, &expected)?
+    {
+        return Ok(None);
+    }
+    c.signatures = final_observation.live;
     Ok(Some(c))
 }
 
