@@ -321,6 +321,9 @@ Playing a game updates its Played mark without rebuilding the list.
 When reusing the list, Degauss checks its indexed MGL shortcuts because editing
 a shortcut can change which entries are duplicates. This does not read ROMs or
 unpack ZIPs.
+When reopening saved Artwork Pack results, Degauss checks that they match the
+prepared Pack metadata it is loading. It does not reopen the artwork images to
+make this check.
 If you go back to an older Degauss or restore system indexes by hand, files
 replaced with the same size and timestamp can look unchanged. In that case,
 rebuild the affected system list once in Degauss 1.3.1.

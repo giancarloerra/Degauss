@@ -223,7 +223,7 @@ pub struct Catalogue {
     pub omitted: Vec<String>,
     /// This load rebuilt the projection rather than returning it unchanged.
     pub rebuilt: bool,
-    pub providers: BTreeMap<String, crate::artwork_pack::Provider>,
+    providers: BTreeMap<String, PreparedPack<[u8; 32]>>,
     pub signatures: BTreeMap<String, String>,
     durable_sources: BTreeMap<String, String>,
     saved_export_sources: Option<BTreeMap<String, String>>,
@@ -235,6 +235,9 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
+    pub(crate) fn provider(&self, system: &str) -> Option<&crate::artwork_pack::Provider> {
+        self.providers.get(system).map(|(provider, _)| provider)
+    }
     fn matches_inputs(&self, request: &Request, stop: &AtomicBool) -> Result<bool> {
         if self.signatures != request.observations(stop).live {
             return Ok(false);
@@ -730,6 +733,9 @@ fn hidden_key(row: &Row) -> String {
     }
 }
 
+type PreparedPack<T> = (crate::artwork_pack::Provider, T);
+type IndexedSystem<T> = (crate::cache::SystemCache, Option<PreparedPack<T>>);
+
 pub(crate) fn read_source(
     request: &Request,
     source: &Source,
@@ -737,17 +743,16 @@ pub(crate) fn read_source(
     crate::cache::SystemCache,
     Option<crate::artwork_pack::Provider>,
 )> {
-    read_source_available(request, source, source.storage_available())
+    let (cache, pack) = read_source_available(request, source, source.storage_available(), |_| ())?;
+    Ok((cache, pack.map(|(provider, ())| provider)))
 }
 
-fn read_source_available(
+fn read_source_available<T>(
     request: &Request,
     source: &Source,
     available: bool,
-) -> Result<(
-    crate::cache::SystemCache,
-    Option<crate::artwork_pack::Provider>,
-)> {
+    identify: impl FnOnce(&[u8]) -> T,
+) -> Result<IndexedSystem<T>> {
     if let Some(error) = &source.error {
         return Err(DegaussError::unsupported("selected data source", error));
     }
@@ -767,7 +772,7 @@ fn read_source_available(
                 )
             });
     };
-    let provider = prepared_provider(request, source, root)?;
+    let provider = prepared_provider(request, source, root, identify)?;
     let data = crate::cache::load_artwork_pack_data_checked(&request.cache_dir, &source.id)?
         .ok_or_else(|| DegaussError::unsupported("Artwork Pack index", "not indexed"))?;
     Ok((
@@ -776,11 +781,12 @@ fn read_source_available(
     ))
 }
 
-fn prepared_provider(
+fn prepared_provider<T>(
     request: &Request,
     source: &Source,
     root: &std::path::Path,
-) -> Result<crate::artwork_pack::Provider> {
+    identify: impl FnOnce(&[u8]) -> T,
+) -> Result<PreparedPack<T>> {
     let state = crate::cache::load_pack_source_state(&request.cache_dir, &source.id)?
         .ok_or_else(|| DegaussError::unsupported("Artwork Pack", "not prepared"))?;
     let accepted = state
@@ -796,8 +802,11 @@ fn prepared_provider(
             "selected source is unusable",
         ));
     }
-    let prepared = crate::cache::load_pack_prepared_map(&request.cache_dir, &source.id)?
-        .ok_or_else(|| DegaussError::unsupported("Artwork Pack", "prepared metadata is missing"))?;
+    let (prepared, identity) =
+        crate::cache::load_pack_prepared_map_with(&request.cache_dir, &source.id, identify)?
+            .ok_or_else(|| {
+                DegaussError::unsupported("Artwork Pack", "prepared metadata is missing")
+            })?;
     let language = state
         .declined
         .as_ref()
@@ -805,8 +814,11 @@ fn prepared_provider(
         .map_or(accepted.language.as_deref(), |_| {
             request.language.as_deref()
         });
-    Ok(crate::artwork_pack::Provider::from_prepared_state(
-        &source.id, root, language, accepted, prepared,
+    Ok((
+        crate::artwork_pack::Provider::from_prepared_state(
+            &source.id, root, language, accepted, prepared,
+        ),
+        identity,
     ))
 }
 
@@ -984,24 +996,27 @@ impl SharedCatalogue {
         launch: &Launch,
     ) -> Option<(Row, Option<crate::artwork_pack::Provider>)> {
         let catalogue = Arc::clone(self.0.try_lock().ok()?.as_ref()?);
-        if !disk::current(&request.cache_dir, catalogue.disk_ticket.as_ref()?)
-            .is_ok_and(|current| current)
-        {
-            return None;
-        }
-        if catalogue.signatures.get(&source.id)? != &request.source_signature(source) {
-            return None;
-        }
+        let ticket = catalogue.disk_ticket?;
+        let signature = catalogue.signatures.get(&source.id)?;
         let entry = catalogue.entries.iter().find(|e| {
             e.system == source.id && matches!(&e.row.kind, Kind::Play(target) if target == launch)
         })?;
         let provider = if source.pack.is_some() {
-            Some(catalogue.providers.get(&source.id)?.clone())
+            Some(catalogue.provider(&source.id)?.clone())
         } else {
             None
         };
         let mut row = entry.row.clone();
         row.name.clone_from(&entry.original_name);
+        #[cfg(test)]
+        if let Some(observe) = disk::PREPARED_GAME.take() {
+            observe();
+        }
+        if signature != &request.source_signature(source)
+            || !disk::current(&request.cache_dir, &ticket).is_ok_and(|current| current)
+        {
+            return None;
+        }
         Some((row, provider))
     }
     /// Called on workers only. Concurrent first reads coalesce; waiting never
@@ -1054,35 +1069,36 @@ impl SharedCatalogue {
             .filter(|c| !repaired && c.signatures == observed.live)
             .cloned();
         let ready = !needs_first_save && candidate.as_ref().is_some_and(|c| c.save_error.is_none());
+        let mut reobserve = false;
         if let Some(c) = candidate.as_mut().filter(|c| {
             ready && (c.names != request.names || c.mra_filenames != request.mra_filenames)
         }) {
             let c = Arc::make_mut(c);
             c.rebuilt = false;
             c.present_names(request.names, request.mra_filenames);
+            reobserve = true;
         }
-        let mut shortcut_error = None;
+        let mut shortcut_changes = Vec::new();
         if let Some(previous) = slot.as_ref().filter(|_| !repaired) {
             for (id, descriptors) in &previous.descriptors {
-                if observed.live.contains_key(id)
+                let checked = if observed.live.contains_key(id)
                     && previous.signatures.get(id) == observed.live.get(id)
                 {
-                    match disk::descriptors_match(descriptors, cancelled) {
-                        Ok(true) => (),
-                        Ok(false) => {
-                            observed.live.remove(id);
-                            candidate = None;
-                        }
-                        Err(e) => {
-                            shortcut_error = Some(e);
-                            break;
-                        }
-                    }
+                    reobserve = true;
+                    disk::descriptors_match(descriptors, cancelled)
+                } else {
+                    Ok(false)
+                };
+                if !matches!(&checked, Ok(true)) {
+                    shortcut_changes.push((id.clone(), checked));
                 }
                 if cancelled.load(Ordering::Relaxed) {
                     return Ok(None);
                 }
             }
+        }
+        if reobserve {
+            observed = request.observations(cancelled);
         }
         // A source publication can happen during shortcut checks or naming.
         // Only accept the prepared rows (or a shortcut error) for a current ticket.
@@ -1104,9 +1120,15 @@ impl SharedCatalogue {
         if superseded {
             candidate = None;
         } else {
-            if let Some(e) = shortcut_error {
-                return Err(e);
+            for (id, checked) in shortcut_changes {
+                if observed.live.contains_key(&id)
+                    && slot.as_ref().and_then(|c| c.signatures.get(&id)) == observed.live.get(&id)
+                    && !checked?
+                {
+                    observed.live.remove(&id);
+                }
             }
+            candidate = candidate.filter(|c| c.signatures == observed.live);
             if let Some(data) = candidate.take_if(|_| ready) {
                 *slot = Some(Arc::clone(&data));
                 return Ok(Some(Snapshot {
@@ -1351,27 +1373,27 @@ fn load_indexed(
         // drive connects or disconnects between the stamp and the worker.
         let available = source.available_roots();
         observed.insert(&source.id, request.observe_source(source, &available));
-        let (cache, provider) = match read_source_available(request, source, !available.is_empty())
-        {
-            Ok(data) => data,
-            Err(error) => {
-                // A failed read is not an observation of this index's contents.
-                // Leave just its stamp unpublished so the next reader retries it.
-                if matches!(error, DegaussError::Io { .. }) {
-                    observed.live.remove(&source.id);
-                    observed.durable.remove(&source.id);
+        let (cache, provider) =
+            match read_source_available(request, source, !available.is_empty(), disk::content_id) {
+                Ok(data) => data,
+                Err(error) => {
+                    // A failed read is not an observation of this index's contents.
+                    // Leave just its stamp unpublished so the next reader retries it.
+                    if matches!(error, DegaussError::Io { .. }) {
+                        observed.live.remove(&source.id);
+                        observed.durable.remove(&source.id);
+                    }
+                    let notice = match error {
+                        DegaussError::Unsupported {
+                            what: "Gamelist index",
+                            detail,
+                        } => format!("{}: Game list {detail}", source.name),
+                        error => format!("{}: {error}", source.name),
+                    };
+                    catalogue.notices.insert(source.id.clone(), vec![notice]);
+                    continue;
                 }
-                let notice = match error {
-                    DegaussError::Unsupported {
-                        what: "Gamelist index",
-                        detail,
-                    } => format!("{}: Game list {detail}", source.name),
-                    error => format!("{}: {error}", source.name),
-                };
-                catalogue.notices.insert(source.id.clone(), vec![notice]);
-                continue;
-            }
-        };
+            };
         let mut offline_roots = Vec::new();
         let mut pending = vec![crate::browse::start_for(&source.config)];
         let mut visited = HashSet::new();
@@ -1391,7 +1413,7 @@ fn load_indexed(
                 continue;
             };
             let mut rows = folder.rows.clone();
-            if let Some(provider) = &provider {
+            if let Some((provider, _)) = &provider {
                 provider.apply_prepared(&mut rows);
             }
             for mut row in rows {
@@ -2802,7 +2824,7 @@ mod tests {
         let backup = prepared.with_extension("bak");
         std::fs::rename(&prepared, &backup).unwrap();
         let src = &search.sources[0];
-        let missing = prepared_provider(&search, src, src.pack.as_deref().unwrap())
+        let missing = prepared_provider(&search, src, src.pack.as_deref().unwrap(), |_| ())
             .err()
             .unwrap();
         assert!(missing.to_string().contains("prepared metadata is missing"));
@@ -2840,7 +2862,7 @@ mod tests {
             .set_modified(meta.modified().unwrap())
             .unwrap();
         assert_eq!(search.observations(&cancel).durable, observed.durable);
-        let actual = prepared_provider(&search, src, src.pack.as_deref().unwrap())
+        let actual = prepared_provider(&search, src, src.pack.as_deref().unwrap(), |_| ())
             .err()
             .unwrap();
         let result = SharedCatalogue::default().read(disk_cases::request(&search), &cancel, |_| {});
@@ -2862,5 +2884,29 @@ mod tests {
             .unwrap();
         assert!(restored.omitted.is_empty() && restored.providers.contains_key("NES"));
         assert!(restored.entries.iter().any(|e| e.system == "SNES"));
+        let meta = prepared.metadata().unwrap();
+        let mut replacement = valid_map.clone();
+        replacement.values_mut().next().unwrap().name = Some("Next title".into());
+        let bytes = crate::cache::encode_pack_prepared(&replacement).unwrap();
+        assert_eq!(bytes.len() as u64, meta.len());
+        std::fs::write(&prepared, bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&prepared)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        let current = SharedCatalogue::default()
+            .read(disk_cases::request(&search), &cancel, |_| {})
+            .unwrap()
+            .unwrap();
+        assert!(
+            current
+                .entries
+                .iter()
+                .any(|e| e.system == "NES" && e.original_name == "Next title"),
+            "a valid replacement Pack must not be paired with rows from the old preparation"
+        );
+        assert!(current.entries.iter().any(|e| e.system == "SNES"));
     }
 }

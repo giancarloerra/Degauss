@@ -203,15 +203,24 @@ fn game_details_cannot_reuse_a_row_after_an_equal_stamp_index_replacement() {
     assert!(shared.cached_game(&r, source, &target).is_some());
     let file = crate::cache::system_path(&r.cache_dir, &source.id);
     let before = file.metadata().unwrap();
-    std::fs::rename(old_name, root.path().join("NES/CacheB.nes")).unwrap();
-    publish(source, &r.cache_dir);
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(before.modified().unwrap())
-        .unwrap();
-    assert_eq!(before.len(), file.metadata().unwrap().len());
+    let renamed = root.path().join("NES/CacheB.nes");
+    let dir = r.cache_dir.clone();
+    let changed_source = source.clone();
+    disk::PREPARED_GAME.set(Some(Box::new(move || {
+        std::fs::rename(old_name, renamed).unwrap();
+        publish(&changed_source, &dir);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_eq!(before.len(), file.metadata().unwrap().len());
+    })));
+    assert!(
+        shared.cached_game(&r, source, &target).is_none(),
+        "Game Information must not return a row removed during lookup"
+    );
     assert_eq!(saved.signatures[&source.id], r.source_signature(source));
     assert!(
         shared.cached_game(&r, source, &target).is_none(),
@@ -421,6 +430,75 @@ fn edited_removed_and_restored_mgl_are_observed_without_a_rom_scan() {
             .is_err(),
         "an invalid edited descriptor must not return the previous results"
     );
+}
+
+#[test]
+fn a_drive_detached_during_shortcut_validation_is_excluded_without_a_ticket_change() {
+    let (root, mut r) = fixture();
+    r.sources[0].config.extensions.push("mgl".into());
+    let dir = root.path().join("NES");
+    let offline = root.path().join("detached");
+    std::fs::write(
+        dir.join("Link.mgl"),
+        "<mistergamedescription><rbf>NES</rbf></mistergamedescription>",
+    )
+    .unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    let shared = SharedCatalogue::default();
+    let stop = AtomicBool::new(false);
+    assert!(shared
+        .read(request(&r), &stop, |_| {})
+        .unwrap()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.system == "NES"));
+    let a = dir.clone();
+    let b = offline.clone();
+    disk::CHECKED_SHORTCUTS.set(Some(Box::new(move || std::fs::rename(a, b).unwrap())));
+    let detached = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(
+        !detached.entries.iter().any(|e| e.system == "NES"),
+        "do not return a root detached during a warm read"
+    );
+    assert!(detached.entries.iter().any(|e| e.system == "SNES"));
+    std::fs::rename(offline, dir).unwrap();
+    assert!(shared
+        .read(request(&r), &stop, |_| {})
+        .unwrap()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.system == "NES"));
+}
+
+#[test]
+fn descriptor_failure_from_a_superseded_saved_catalogue_is_not_a_current_source_failure() {
+    let (root, mut r) = fixture();
+    r.sources[0].config.extensions.push("mgl".into());
+    let shortcut = root.path().join("NES/Link.mgl");
+    std::fs::write(
+        &shortcut,
+        "<mistergamedescription><rbf>NES</rbf></mistergamedescription>",
+    )
+    .unwrap();
+    publish(&r.sources[0], &r.cache_dir);
+    assert_eq!(count_launches(&cold(&r), "Link.mgl"), 1);
+    let dir = r.cache_dir.clone();
+    let source = r.sources[0].clone();
+    r.names = crate::name_display::GameNameDisplay::RemoveParentheses;
+    disk::PRESENTED_NAMES.set(Some(Box::new(move || {
+        std::fs::remove_file(&shortcut).unwrap();
+        publish(&source, &dir);
+        std::fs::create_dir(&shortcut).unwrap();
+    })));
+    let stop = AtomicBool::new(false);
+    let result = SharedCatalogue::default().read(request(&r), &stop, |_| {});
+    let current = result
+        .expect("an obsolete descriptor failure must not abort the current catalogue")
+        .unwrap();
+    assert_eq!(count_launches(&current, "Link.mgl"), 0);
+    assert_eq!(count_launches(&current, "Alpha.nes"), 1);
 }
 
 #[test]
@@ -677,7 +755,7 @@ fn old_and_incomplete_search_files_do_not_pass_as_current() {
     let rows = cold(&r).entries.len();
     let path = r.cache_dir.join("explore-catalogue.bin");
     let mut bytes = std::fs::read(&path).unwrap();
-    bytes[20] = 0; // older disk format; ordinary indexes remain valid
+    bytes[20] = 1; // the earlier shared catalogue had no prepared Pack identity
     std::fs::write(&path, &bytes).unwrap();
     assert!(cold(&r).rebuilt);
     std::fs::write(&path, b"truncated").unwrap();

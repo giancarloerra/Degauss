@@ -13,7 +13,7 @@ const PART: &str = "explore-catalogue.part";
 const GENERATION: &str = "explore-catalogue.generation";
 const WRITER: &str = "explore-catalogue.lock";
 const MAGIC: &[u8; 4] = b"DGEC";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 pub(crate) type Ticket = [u8; 16];
 pub(super) type Descriptors = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
@@ -48,6 +48,7 @@ std::thread_local! {
     pub(super) static LOCK_CONTENDED: std::cell::Cell<Option<std::sync::mpsc::Sender<PathBuf>>> = const { std::cell::Cell::new(None) };
     pub(super) static CHECKED_SHORTCUTS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static PRESENTED_NAMES: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(super) static PREPARED_GAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn search_lock(file: &File, path: &Path, stop: &AtomicBool) -> Result<bool> {
@@ -118,16 +119,20 @@ struct DiskData<'a> {
     export_sources: Cow<'a, BTreeMap<String, String>>,
     entries: Cow<'a, [Entry]>,
     notices: Cow<'a, BTreeMap<String, Vec<String>>>,
-    providers: Vec<String>,
+    providers: BTreeMap<String, [u8; 32]>,
     descriptors: Cow<'a, BTreeMap<String, Descriptors>>,
     names: crate::name_display::GameNameDisplay,
     mra_filenames: bool,
 }
 
-pub(super) fn descriptor(path: &Path) -> Result<(String, [u8; 32])> {
+pub(super) fn content_id(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+pub(super) fn descriptor(path: &Path) -> Result<(String, [u8; 32])> {
     let text = crate::favorites::read_mgl_text(path, "Explore MGL")?;
-    let signature = Sha256::digest(text.as_bytes()).into();
+    let signature = content_id(text.as_bytes());
     Ok((text, signature))
 }
 
@@ -309,7 +314,11 @@ impl Pending {
                 export_sources: Cow::Borrowed(c.export_sources()),
                 entries: Cow::Borrowed(&c.entries),
                 notices: Cow::Borrowed(&c.notices),
-                providers: c.providers.keys().cloned().collect(),
+                providers: c
+                    .providers
+                    .iter()
+                    .map(|(id, (_, digest))| (id.clone(), *digest))
+                    .collect(),
                 descriptors: Cow::Borrowed(&c.descriptors),
                 names: c.names,
                 mra_filenames: c.mra_filenames,
@@ -450,7 +459,7 @@ pub(super) fn open_before_acceptance(
     }
     let mut providers = BTreeMap::new();
     let mut pack_error = None;
-    for id in d.providers {
+    for (id, expected_pack) in d.providers {
         let (src, root) = req
             .sources
             .iter()
@@ -459,10 +468,11 @@ pub(super) fn open_before_acceptance(
             .ok_or_else(|| {
                 DegaussError::malformed("shared games cache", &path, "unknown artwork source")
             })?;
-        match prepared_provider(req, src, root) {
-            Ok(provider) => {
+        match prepared_provider(req, src, root, content_id) {
+            Ok(provider) if provider.1 == expected_pack => {
                 providers.insert(id, provider);
             }
+            Ok(_) => return Ok(None),
             Err(error) => {
                 pack_error = Some(error);
                 break;
@@ -514,9 +524,11 @@ pub(super) fn open_before_acceptance(
     }
     // Reconstruct names before accepting the snapshot. Validate external
     // shortcuts after any wait/projection and the source ticket last.
+    let mut shortcuts = Ok(true);
     for list in c.descriptors.values() {
-        if !descriptors_match(list, stop)? {
-            return Ok(None);
+        shortcuts = descriptors_match(list, stop);
+        if !matches!(&shortcuts, Ok(true)) {
+            break;
         }
     }
     let final_observation = req.observations(stop);
@@ -524,6 +536,9 @@ pub(super) fn open_before_acceptance(
         || c.durable_sources != final_observation.durable
         || !current(&req.cache_dir, &expected)?
     {
+        return Ok(None);
+    }
+    if !shortcuts? {
         return Ok(None);
     }
     c.signatures = final_observation.live;

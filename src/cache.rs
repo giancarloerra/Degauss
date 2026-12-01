@@ -1739,6 +1739,18 @@ pub fn load_pack_prepared_map(dir: &Path, id: &str) -> Result<Option<PackPrepare
     load_state_file(&artwork_pack_prepared_path(dir, id), decode_pack_prepared)
 }
 
+/// Attach an identity to the same bytes being decoded, without reopening the
+/// prepared map. Ordinary readers have no need to fingerprint their data.
+pub(crate) fn load_pack_prepared_map_with<T>(
+    dir: &Path,
+    id: &str,
+    identify: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<(PackPreparedMap, T)>> {
+    load_state_file(&artwork_pack_prepared_path(dir, id), |bytes| {
+        Ok(decode_pack_prepared(bytes)?.map(|map| (map, identify(bytes))))
+    })
+}
+
 /// The decision file alone: a decline, or a refreshed signature, changes
 /// nothing about the prepared rows.
 pub fn save_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {

@@ -6141,7 +6141,7 @@ impl App {
                 .catalogue
                 .as_ref()
                 .filter(|_| self.explore.active)
-                .and_then(|catalogue| catalogue.providers.get(&id))
+                .and_then(|catalogue| catalogue.provider(&id))
                 .or_else(|| self.artwork_provider_cache.get(&id))
                 .cloned()
                 .or_else(|| {
