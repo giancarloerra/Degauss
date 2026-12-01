@@ -56,7 +56,7 @@ fn posix_search_unreadable_change_marker_warns_without_losing_authoritative_game
     let first = warm.read(request(&r), &stop, |_| {}).unwrap().unwrap();
     let marker = r.cache_dir.join("explore-catalogue.generation");
     let accessible = marker.metadata().unwrap().permissions();
-    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(
         std::fs::read(&marker).unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
