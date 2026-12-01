@@ -365,18 +365,21 @@ pub(super) fn open_before_acceptance(
     if d.sources.as_ref() != &observed.durable {
         return Ok(None);
     }
-    let mut providers = BTreeMap::new();
-    for id in d.providers {
-        let src = req
-            .sources
-            .iter()
-            .find(|s| s.id == id)
-            .and_then(|s| s.pack.as_ref().map(|root| (s, root)))
-            .ok_or_else(|| {
-                DegaussError::malformed("shared games cache", &path, "unknown artwork source")
-            })?;
-        providers.insert(id, prepared_provider(req, src.0, src.1)?);
-    }
+    let providers = d
+        .providers
+        .into_iter()
+        .map(|id| {
+            let src = req
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.pack.as_ref().map(|root| (s, root)))
+                .ok_or_else(|| {
+                    DegaussError::malformed("shared games cache", &path, "unknown artwork source")
+                })?;
+            Ok((id, prepared_provider(req, src.0, src.1)?))
+        })
+        .collect::<Result<BTreeMap<_, _>>>();
     let marks = crate::history::Played::load(&req.cache_dir.with_file_name("last-played.toml"));
     let mut entries = d.entries.into_owned();
     for e in &mut entries {
@@ -397,6 +400,9 @@ pub(super) fn open_before_acceptance(
             return Ok(None);
         }
     }
+    // A publisher may temporarily move a prepared Pack file while replacing it.
+    // Only a lookup made against the still-current generation is authoritative.
+    let providers = providers?;
     // A shortcut can be edited while an index publisher holds the directory.
     // Check it after the wait, without holding up the next source writer.
     for list in d.descriptors.values() {

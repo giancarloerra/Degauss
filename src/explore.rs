@@ -969,8 +969,17 @@ impl SharedCatalogue {
         request: &Request,
         source: &Source,
         launch: &Launch,
+        on_superseded: impl FnOnce(),
     ) -> Option<(Row, Option<crate::artwork_pack::Provider>)> {
         let catalogue = Arc::clone(self.0.try_lock().ok()?.as_ref()?);
+        if catalogue.disk_ticket.as_ref().is_some_and(|ticket| {
+            !disk::current(&request.cache_dir, ticket).is_ok_and(|current| current)
+        }) {
+            // The browser's last single-system read can refer to the same old
+            // publication, even when sizes and timestamps have been preserved.
+            on_superseded();
+            return None;
+        }
         if catalogue.signatures.get(&source.id)? != &request.source_signature(source) {
             return None;
         }
@@ -2337,14 +2346,16 @@ mod tests {
         };
         let owner = initial.sources.iter().find(|s| s.id == "NES").unwrap();
         let (row, provider) = shared
-            .cached_game(&initial, owner, launch)
+            .cached_game(&initial, owner, launch, || panic!("current generation"))
             .expect("a displayed game must not need a second copy of its whole system index");
         assert_eq!(row.name, entry.original_name);
         assert!(provider.is_none());
         let mut newer = owner.clone();
         newer.revision += 1;
         assert!(
-            shared.cached_game(&initial, &newer, launch).is_none(),
+            shared
+                .cached_game(&initial, &newer, launch, || panic!("current generation"))
+                .is_none(),
             "a changed index must read the authoritative game data"
         );
         for _ in 0..3 {
@@ -2672,5 +2683,25 @@ mod tests {
                 .iter()
                 .any(|e| e.row.name == "Pack title" && e.row.genre.as_deref() == Some("Puzzle")));
         }
+        let observed = search.observations(&cancel);
+        let prepared = crate::cache::artwork_pack_prepared_path(&search.cache_dir, "NES");
+        let backup = prepared.with_extension("bak");
+        std::fs::rename(&prepared, &backup).unwrap();
+        let missing = disk::open(&search, &observed, &cancel).err().unwrap();
+        assert!(missing.to_string().contains("prepared metadata is missing"));
+        // A concurrent Pack transaction can move the prepared file before
+        // the lookup and invalidate this reader before it accepts the result.
+        let superseded = disk::open_before_acceptance(&search, &observed, &cancel, || {
+            let _guard = disk::before_source_write(&search.cache_dir).unwrap();
+            std::fs::rename(&backup, &prepared).unwrap();
+        })
+        .unwrap();
+        assert!(superseded.is_none());
+        assert!(SharedCatalogue::default()
+            .read(disk_cases::request(&search), &cancel, |_| {})
+            .unwrap()
+            .unwrap()
+            .providers
+            .contains_key("NES"));
     }
 }

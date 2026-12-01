@@ -353,7 +353,7 @@ impl LibraryState {
                 }
                 let (mut row, provider) = if let Some(current) = snapshot
                     .shared_catalogue
-                    .cached_game(&snapshot.library, source, &launch)
+                    .cached_game(&snapshot.library, source, &launch, || self.source = None)
                 {
                     current
                 } else {

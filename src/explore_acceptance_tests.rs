@@ -47,6 +47,48 @@ fn discover_reopens_the_shared_catalogue_on_device() {
     let search = cache.join("explore-catalogue.bin");
     let export = cache.join("ai-catalogue-v1.bin");
     let existing = search.is_file() && export.is_file();
+    let case = std::env::var("DEGAUSS_TEST_SEARCH_CASE").expect("explicit catalogue scenario");
+    let expect_folder_read = match case.as_str() {
+        "fresh" => {
+            assert!(!search.exists() && !export.exists());
+            true
+        }
+        "reuse" => {
+            assert!(existing);
+            false
+        }
+        "mapping-only" => {
+            assert!(!search.exists() && export.is_file());
+            false
+        }
+        "changed" => {
+            assert!(existing);
+            let id = app
+                .indexed_library_request(false)
+                .sources
+                .into_iter()
+                .find(|source| {
+                    !app.settings.hidden.contains(&source.id)
+                        && if source.pack.is_some() {
+                            crate::cache::artwork_pack_system_path(&cache, &source.id).is_file()
+                        } else {
+                            crate::cache::system_path(&cache, &source.id).is_file()
+                        }
+                })
+                .expect("a visible indexed system for the changed-input case")
+                .id;
+            app.show_hidden = false;
+            app.settings.hidden.push(id.clone());
+            app.rebuild_system_list();
+            assert!(!app
+                .indexed_library_request(false)
+                .sources
+                .iter()
+                .any(|source| source.id == id));
+            true
+        }
+        other => panic!("unexpected catalogue scenario: {other}"),
+    };
     let start = Instant::now();
     if web {
         assert!(app
@@ -97,12 +139,10 @@ fn discover_reopens_the_shared_catalogue_on_device() {
     } else {
         assert!(search.is_file() && warnings.is_empty());
     }
-    if existing {
-        assert!(
-            !folder_progress,
-            "a valid saved mapping must not reread game directories"
-        );
-    }
+    assert_eq!(
+        folder_progress, expect_folder_read,
+        "Discover folder preparation in scenario {case}"
+    );
     println!(
         "catalogue readiness: web={web} existing={existing} folders_read={folder_progress} write_warning={} ms={}",
         expected_problem.is_some(),

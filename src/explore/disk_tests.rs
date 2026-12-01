@@ -46,6 +46,42 @@ fn count_launches(c: &Catalogue, suffix: &str) -> usize {
 }
 
 #[test]
+fn game_details_cannot_reuse_a_row_after_an_equal_stamp_index_replacement() {
+    let (root, r) = fixture();
+    let stop = AtomicBool::new(false);
+    let shared = SharedCatalogue::default();
+    let source = &r.sources[0];
+    let old_name = root.path().join("NES/CacheA.nes");
+    std::fs::write(&old_name, b"game").unwrap();
+    publish(source, &r.cache_dir);
+    let saved = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    let target = Launch::File(old_name.clone());
+    assert!(shared
+        .cached_game(&r, source, &target, || panic!("current generation"))
+        .is_some());
+    let file = crate::cache::system_path(&r.cache_dir, &source.id);
+    let before = file.metadata().unwrap();
+    std::fs::rename(old_name, root.path().join("NES/CacheB.nes")).unwrap();
+    publish(source, &r.cache_dir);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    assert_eq!(before.len(), file.metadata().unwrap().len());
+    assert_eq!(saved.signatures[&source.id], r.source_signature(source));
+    let mut discarded_old_system = false;
+    assert!(
+        shared
+            .cached_game(&r, source, &target, || discarded_old_system = true)
+            .is_none(),
+        "the removed row must not reach Game Information"
+    );
+    assert!(discarded_old_system);
+}
+
+#[test]
 fn fresh_reader_reuses_one_file_and_updates_play_via_a_duplicate() {
     let (root, mut r) = fixture();
     r.sources.truncate(1);
