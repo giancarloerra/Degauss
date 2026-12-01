@@ -56,9 +56,7 @@ fn game_details_cannot_reuse_a_row_after_an_equal_stamp_index_replacement() {
     publish(source, &r.cache_dir);
     let saved = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
     let target = Launch::File(old_name.clone());
-    assert!(shared
-        .cached_game(&r, source, &target, || panic!("current generation"))
-        .is_some());
+    assert!(shared.cached_game(&r, source, &target).is_some());
     let file = crate::cache::system_path(&r.cache_dir, &source.id);
     let before = file.metadata().unwrap();
     std::fs::rename(old_name, root.path().join("NES/CacheB.nes")).unwrap();
@@ -71,14 +69,10 @@ fn game_details_cannot_reuse_a_row_after_an_equal_stamp_index_replacement() {
         .unwrap();
     assert_eq!(before.len(), file.metadata().unwrap().len());
     assert_eq!(saved.signatures[&source.id], r.source_signature(source));
-    let mut discarded_old_system = false;
     assert!(
-        shared
-            .cached_game(&r, source, &target, || discarded_old_system = true)
-            .is_none(),
+        shared.cached_game(&r, source, &target).is_none(),
         "the removed row must not reach Game Information"
     );
-    assert!(discarded_old_system);
 }
 
 #[test]
@@ -306,38 +300,42 @@ fn posix_search_marker_permissions_do_not_block_an_ordinary_rebuild() {
 #[test]
 #[ignore = "requires a filesystem with POSIX FIFOs"]
 fn posix_search_reader_rejects_a_non_regular_handle_without_waiting() {
-    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
-    let (_root, r) = fixture();
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "DEGAUSS_TEST_FIFO_READER_CACHE";
+    if let Some(cache_dir) = std::env::var_os(CHILD) {
+        let (_root, mut r) = fixture();
+        r.cache_dir = cache_dir.into();
+        let error = SharedCatalogue::default()
+            .read(r, &AtomicBool::new(false), |_| {})
+            .err()
+            .expect("a FIFO is not a saved games file");
+        assert!(error.to_string().contains("not a regular file"));
+        return;
+    }
+    let (root, r) = fixture();
     let _first = cold(&r);
     let search = r.cache_dir.join("explore-catalogue.bin");
     std::fs::remove_file(&search).unwrap();
     let name = std::ffi::CString::new(search.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let (send, received) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let err = SharedCatalogue::default()
-                .read(request(&r), &AtomicBool::new(false), |_| {})
-                .err()
-                .map(|e| e.to_string());
-            send.send(err).unwrap();
-        });
-        let result = received.recv_timeout(std::time::Duration::from_secs(3));
-        if result.is_err() {
-            // Let an old, blocking reader exit before the failure is reported.
-            use std::io::Write;
-            let mut both = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&search)
-                .unwrap();
-            both.write_all(&[0; 21]).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "explore::tests::disk_cases::posix_search_reader_rejects_a_non_regular_handle_without_waiting", "--ignored", "--test-threads=1"])
+        .env(CHILD, &r.cache_dir).env("TMPDIR", root.path()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
         }
-        assert!(result
-            .unwrap()
-            .is_some_and(|e| e.contains("not a regular file")));
-    });
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("reading a FIFO as a search file blocked");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

@@ -166,6 +166,7 @@ impl Drop for Worker {
 
 struct SourceCache {
     signature: String,
+    ticket: Option<explore::disk::Ticket>,
     cache: Option<crate::cache::SystemCache>,
     live: Option<crate::browse::Library>,
     provider: Option<crate::artwork_pack::Provider>,
@@ -257,13 +258,32 @@ impl LibraryState {
         &mut self,
         request: &explore::Request,
         source: &explore::Source,
+        cancelled: &AtomicBool,
     ) -> Result<&mut SourceCache, Error> {
         let signature = request.source_signature(source);
-        if self
-            .source
-            .as_ref()
-            .is_none_or(|(id, cache)| id != &source.id || cache.signature != signature)
+        let index = if source.pack.is_some() {
+            crate::cache::artwork_pack_system_path(&request.cache_dir, &source.id)
+        } else {
+            crate::cache::system_path(&request.cache_dir, &source.id)
+        };
+        let ticket = match explore::disk::system_read_ticket(&request.cache_dir, &index, cancelled)
         {
+            Ok(ticket) => ticket,
+            Err(problem) => {
+                crate::note(&format!(
+                    "Browser system cache identity unavailable: {problem}"
+                ));
+                None
+            }
+        };
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "Operation cancelled."));
+        }
+        if self.source.as_ref().is_none_or(|(id, cache)| {
+            id != &source.id
+                || cache.signature != signature
+                || (cache.cache.is_some() && (ticket.is_none() || ticket != cache.ticket))
+        }) {
             if let Some(problem) = &source.error {
                 return Err(error(problem));
             }
@@ -282,6 +302,7 @@ impl LibraryState {
                 source.id.clone(),
                 SourceCache {
                     signature,
+                    ticket,
                     cache,
                     provider,
                     live: None,
@@ -353,11 +374,11 @@ impl LibraryState {
                 }
                 let (mut row, provider) = if let Some(current) = snapshot
                     .shared_catalogue
-                    .cached_game(&snapshot.library, source, &launch, || self.source = None)
+                    .cached_game(&snapshot.library, source, &launch)
                 {
                     current
                 } else {
-                    let cached = self.source(&snapshot.library, source)?;
+                    let cached = self.source(&snapshot.library, source, cancelled)?;
                     let cache = cached.cache.as_ref().ok_or_else(|| {
                         error("This system has no index. Rebuild its system list.")
                     })?;
@@ -442,7 +463,7 @@ impl LibraryState {
                     .iter()
                     .find(|source| source.id == system)
                     .ok_or_else(|| error("This system is not available."))?;
-                let cache = self.source(&snapshot.library, source)?;
+                let cache = self.source(&snapshot.library, source, cancelled)?;
                 let start = crate::browse::start_for(&source.config);
                 if trail.is_empty() {
                     trail.push(

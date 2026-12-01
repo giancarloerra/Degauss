@@ -969,15 +969,11 @@ impl SharedCatalogue {
         request: &Request,
         source: &Source,
         launch: &Launch,
-        on_superseded: impl FnOnce(),
     ) -> Option<(Row, Option<crate::artwork_pack::Provider>)> {
         let catalogue = Arc::clone(self.0.try_lock().ok()?.as_ref()?);
-        if catalogue.disk_ticket.as_ref().is_some_and(|ticket| {
-            !disk::current(&request.cache_dir, ticket).is_ok_and(|current| current)
-        }) {
-            // The browser's last single-system read can refer to the same old
-            // publication, even when sizes and timestamps have been preserved.
-            on_superseded();
+        if !disk::current(&request.cache_dir, catalogue.disk_ticket.as_ref()?)
+            .is_ok_and(|current| current)
+        {
             return None;
         }
         if catalogue.signatures.get(&source.id)? != &request.source_signature(source) {
@@ -2346,16 +2342,14 @@ mod tests {
         };
         let owner = initial.sources.iter().find(|s| s.id == "NES").unwrap();
         let (row, provider) = shared
-            .cached_game(&initial, owner, launch, || panic!("current generation"))
+            .cached_game(&initial, owner, launch)
             .expect("a displayed game must not need a second copy of its whole system index");
         assert_eq!(row.name, entry.original_name);
         assert!(provider.is_none());
         let mut newer = owner.clone();
         newer.revision += 1;
         assert!(
-            shared
-                .cached_game(&initial, &newer, launch, || panic!("current generation"))
-                .is_none(),
+            shared.cached_game(&initial, &newer, launch).is_none(),
             "a changed index must read the authoritative game data"
         );
         for _ in 0..3 {

@@ -14,7 +14,7 @@ const GENERATION: &str = "explore-catalogue.generation";
 const WRITER: &str = "explore-catalogue.lock";
 const MAGIC: &[u8; 4] = b"DGEC";
 const FORMAT: u8 = 1;
-pub(super) type Ticket = [u8; 16];
+pub(crate) type Ticket = [u8; 16];
 pub(super) type Descriptors = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
 fn ioerr(path: &Path, e: io::Error) -> DegaussError {
@@ -161,6 +161,22 @@ pub(super) fn current(dir: &Path, ticket: &Ticket) -> Result<bool> {
     Ok(generation(dir)?.as_ref() == Some(ticket))
 }
 
+/// A browser worker can retain a system index without ever opening Explore.
+/// Reserve only the publication marker, never the combined search data.
+pub(crate) fn system_read_ticket(
+    dir: &Path,
+    index: &Path,
+    stop: &AtomicBool,
+) -> Result<Option<Ticket>> {
+    if let Some(ticket) = generation(dir)? {
+        return Ok(Some(ticket));
+    }
+    if !index.is_file() {
+        return Ok(None);
+    }
+    Ok(Pending::begin(dir, stop)?.map(|pending| pending.ticket))
+}
+
 pub(super) struct Pending {
     dir: PathBuf,
     pub(super) ticket: Ticket,
@@ -289,21 +305,27 @@ impl Pending {
     }
 }
 
-struct SearchWriter<'a> {
-    file: &'a mut File,
+struct SearchWriter<'a, W> {
+    file: &'a mut W,
     stop: &'a AtomicBool,
     error: Option<io::Error>,
 }
-impl Write for SearchWriter<'_> {
+impl<W: Write> Write for SearchWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.stop.load(Ordering::Relaxed) {
-            return Err(io::Error::other("cancelled"));
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(io::Error::other("cancelled"));
+            }
+            match self.file.write(bytes) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let kind = e.kind();
+                    self.error = Some(e);
+                    return Err(kind.into());
+                }
+                written => return written,
+            }
         }
-        self.file.write(bytes).map_err(|e| {
-            let kind = e.kind();
-            self.error = Some(e);
-            kind.into()
-        })
     }
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
@@ -450,4 +472,50 @@ pub(super) fn open_before_acceptance(
         c.present_names(req.names, req.mra_filenames);
     }
     Ok(Some(c))
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_buffer_flush_that_succeeds_is_not_a_save_failure() {
+        struct OnceInterrupted {
+            attempts: usize,
+            bytes: Vec<u8>,
+        }
+        impl Write for OnceInterrupted {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.attempts += 1;
+                if self.attempts == 1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.bytes.write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut device = OnceInterrupted {
+            attempts: 0,
+            bytes: Vec::new(),
+        };
+        let stop = AtomicBool::new(false);
+        let mut sink = SearchWriter {
+            file: &mut device,
+            stop: &stop,
+            error: None,
+        };
+        {
+            let mut buffered = BufWriter::new(&mut sink);
+            buffered.write_all(b"complete catalogue").unwrap();
+            buffered.flush().unwrap();
+        }
+        assert!(
+            sink.error.is_none(),
+            "successful retry must not discard the stage"
+        );
+        assert_eq!(device.bytes, b"complete catalogue");
+        assert_eq!(device.attempts, 2);
+    }
 }
