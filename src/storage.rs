@@ -22,14 +22,18 @@ pub struct Mount {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Mounts(Vec<Mount>);
+pub struct Mounts {
+    entries: Vec<Mount>,
+    // Topology is not part of a user's stored/declined attachment identity.
+    parents: HashMap<String, String>,
+}
 
 impl Mounts {
     pub fn read(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path)
             .map_err(|error| DegaussError::io("reading storage mounts", path, error))?;
         let text = String::from_utf8_lossy(&bytes);
-        let mut mounts = Vec::new();
+        let mut mounts = Self::default();
         for line in text.lines() {
             let Some((before, after)) = line.split_once(" - ") else {
                 return Err(DegaussError::malformed(
@@ -47,7 +51,8 @@ impl Mounts {
                     "incomplete mount record",
                 ));
             }
-            mounts.push(Mount {
+            mounts.parents.insert(fields[0].into(), fields[1].into());
+            mounts.entries.push(Mount {
                 id: fields[0].into(),
                 device: fields[2].into(),
                 root: crate::network_wait::decode_mount_field(fields[3]),
@@ -56,7 +61,7 @@ impl Mounts {
                 fs_type: tail[0].into(),
             });
         }
-        Ok(Self(mounts))
+        Ok(mounts)
     }
 
     /// Only a whole, unshadowed exFAT volume can certify its directory entries.
@@ -66,10 +71,10 @@ impl Mounts {
         // mountinfo also includes child mounts that an overmount on an ancestor
         // has hidden. A bind of the identical volume and root is not a change.
         let covered: Vec<_> = self
-            .0
+            .entries
             .iter()
             .filter_map(|m| {
-                self.0
+                self.entries
                     .iter()
                     .any(|other| {
                         other.point == m.point
@@ -80,14 +85,31 @@ impl Mounts {
                     .then_some(&m.point)
             })
             .collect();
-        self.0
+        self.entries
             .iter()
             .filter(|mount| {
                 mount.fs_type == "exfat"
                     && !covered.iter().any(|point| mount.point.starts_with(point))
-                    && !self.0.iter().any(|other| {
+                    && !self.entries.iter().any(|other| {
                         other.point != mount.point && other.point.starts_with(&mount.point)
                     })
+                    && {
+                        // A new mount on a previously plain ancestor hides the
+                        // old child without adding another record at the child's path.
+                        let mut ancestors = std::collections::HashSet::new();
+                        let mut id = mount.id.as_str();
+                        while let Some(parent) = self.parents.get(id) {
+                            if !ancestors.insert(parent.as_str()) {
+                                break;
+                            }
+                            id = parent;
+                        }
+                        self.entries.iter().all(|above| {
+                            above.point == mount.point
+                                || !mount.point.starts_with(&above.point)
+                                || ancestors.contains(above.id.as_str())
+                        })
+                    }
             })
             .map(|mount| mount.point.clone())
             .collect()
@@ -106,7 +128,7 @@ impl Mounts {
                 }
             };
             if let Some(mount) = self
-                .0
+                .entries
                 .iter()
                 .filter(|mount| resolved.starts_with(&mount.point))
                 .max_by_key(|mount| mount.point.components().count())
@@ -117,7 +139,7 @@ impl Mounts {
             }
             // A share can mount each system or subfolder below a games root.
             for mount in self
-                .0
+                .entries
                 .iter()
                 .filter(|mount| mount.point.starts_with(&resolved))
             {
@@ -217,7 +239,7 @@ impl State {
         self.declined.retain(|key| {
             key.attachment
                 .iter()
-                .all(|attachment| mounts.0.contains(attachment))
+                .all(|attachment| mounts.entries.contains(attachment))
         });
         self.mounts = mounts;
     }
@@ -1093,6 +1115,7 @@ mod tests {
             [PathBuf::from("/media/fat"), PathBuf::from("/usb disk")]
         );
         for nested in [
+            "5 1 5:1 / /media rw - tmpfs cover rw\n",
             "5 2 5:1 / /media/fat/games rw - ext4 usb rw\n",
             "5 2 5:1 /one.rom /media/fat/games/one.rom rw - ext4 usb rw\n",
             "5 2 5:1 / /media/fat rw - cifs share rw\n",
@@ -1100,6 +1123,13 @@ mod tests {
         ] {
             assert_eq!(roots(nested), [PathBuf::from("/usb disk")]);
         }
+        assert!(
+            roots(
+                "5 1 5:1 / /media rw - tmpfs cover rw\n6 5 2:1 / /media/fat ro - exfat card ro\n"
+            )
+            .contains(&PathBuf::from("/media/fat")),
+            "a mount explicitly attached on the visible parent is reachable"
+        );
         assert_eq!(
             roots("5 2 2:1 / /media/fat ro - exfat card ro\n")
                 .into_iter()
@@ -1126,6 +1156,19 @@ mod tests {
             .contains("missing separator"));
         let missing = Mounts::read(&f.path("missing")).unwrap_err().to_string();
         assert!(missing.contains("reading storage mounts") && missing.contains("missing"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a private mount namespace with a known exFAT bind and ancestor overmount"]
+    fn discover_mount_proof_follows_the_visible_linux_filesystem() {
+        let point = PathBuf::from(std::env::var_os("DEGAUSS_TEST_EXFAT_MOUNT").unwrap());
+        let expected: bool = std::env::var("DEGAUSS_TEST_EXFAT_VISIBLE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let table = Mounts::read(Path::new("/proc/self/mountinfo")).unwrap();
+        assert_eq!(table.flat_exfat_roots().contains(&point), expected);
     }
 
     #[cfg(target_os = "linux")]

@@ -26,6 +26,25 @@ fn locked(dir: &Path) -> Result<File> {
     Ok(f)
 }
 
+fn search_lock(file: &File, path: &Path, stop: &AtomicBool) -> Result<bool> {
+    while !stop.load(Ordering::Relaxed) {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(ioerr(path, e)),
+        }
+    }
+    Ok(false)
+}
+
+fn search_directory(dir: &Path, stop: &AtomicBool) -> Result<Option<File>> {
+    let file = File::open(dir).map_err(|e| ioerr(dir, e))?;
+    Ok(search_lock(&file, dir, stop)?.then_some(file))
+}
+
 fn remove_if_present(p: &Path) -> Result<bool> {
     match std::fs::remove_file(p) {
         Ok(()) => Ok(true),
@@ -122,8 +141,10 @@ pub(super) struct Pending {
     pub(super) ticket: Ticket,
 }
 impl Pending {
-    pub(super) fn begin(dir: &Path) -> Result<Self> {
-        let guard = locked(dir)?;
+    pub(super) fn begin(dir: &Path, stop: &AtomicBool) -> Result<Option<Self>> {
+        let Some(guard) = search_directory(dir, stop)? else {
+            return Ok(None);
+        };
         let ticket = if let Some(ticket) = generation(dir)? {
             ticket
         } else {
@@ -152,10 +173,10 @@ impl Pending {
                 .map_err(|e| ioerr(&p, e))?;
             value
         };
-        Ok(Self {
+        Ok(Some(Self {
             dir: dir.into(),
             ticket,
-        })
+        }))
     }
     pub(super) fn publish(
         &mut self,
@@ -178,8 +199,7 @@ impl Pending {
         let Some(writer) = open_optional(&marker)? else {
             return Ok(false);
         };
-        writer.lock().map_err(|e| ioerr(&marker, e))?;
-        if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? {
+        if !search_lock(&writer, &marker, stop)? || !current(&self.dir, &self.ticket)? {
             return Ok(false);
         }
         let p = self.dir.join(PART);
@@ -226,7 +246,9 @@ impl Pending {
             }
             written?;
             file.sync_all().map_err(|e| ioerr(&p, e))?;
-            let guard = locked(&self.dir)?;
+            let Some(guard) = search_directory(&self.dir, stop)? else {
+                return Ok(false);
+            };
             if stop.load(Ordering::Relaxed) || !current(&self.dir, &self.ticket)? {
                 return Ok(false);
             }
@@ -354,7 +376,9 @@ pub(super) fn open(
                 || e.aliases.iter().any(|l| m.contains(&e.system, l))
         });
     }
-    let _guard = locked(&req.cache_dir)?;
+    let Some(_guard) = search_directory(&req.cache_dir, stop)? else {
+        return Ok(None);
+    };
     let final_observation = req.observations(stop);
     if stop.load(Ordering::Relaxed)
         || d.sources.as_ref() != &final_observation.durable

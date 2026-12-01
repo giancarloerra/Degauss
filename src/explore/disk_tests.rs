@@ -241,7 +241,7 @@ fn cancelled_or_superseded_reader_cannot_publish_a_search_file() {
     let flag = AtomicBool::new(false);
     let key = r.observations(&flag).durable;
     {
-        let mut pending = disk::Pending::begin(&r.cache_dir).unwrap();
+        let mut pending = disk::Pending::begin(&r.cache_dir, &flag).unwrap().unwrap();
         publish(&r.sources[0], &r.cache_dir);
         assert!(!pending.publish(&first, &key, &flag).unwrap());
     }
@@ -258,13 +258,67 @@ fn cancelled_or_superseded_reader_cannot_publish_a_search_file() {
 }
 
 #[test]
+fn an_initially_missing_cache_directory_does_not_disable_later_saves() {
+    let (_root, mut r) = fixture();
+    r.cache_dir = r.cache_dir.join("later");
+    let shared = SharedCatalogue::default();
+    let stop = AtomicBool::new(false);
+    let initial = shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(initial.entries.is_empty() && !r.cache_dir.exists());
+    std::fs::create_dir(&r.cache_dir).unwrap();
+    shared.read(request(&r), &stop, |_| {}).unwrap().unwrap();
+    assert!(r.cache_dir.join("explore-catalogue.bin").is_file());
+    publish(&r.sources[0], &r.cache_dir);
+    assert_eq!(count_launches(&cold(&r), "Alpha.nes"), 1);
+}
+
+#[test]
+fn cancelling_a_reader_does_not_wait_for_another_cache_writer_to_unlock() {
+    use std::{fs::File, sync::mpsc, time::Duration};
+    for lock in ["reservation", "publication", "reopen"] {
+        let (_root, r) = fixture();
+        let _ = cold(&r);
+        if lock != "reopen" {
+            std::fs::remove_file(r.cache_dir.join("explore-catalogue.bin")).unwrap();
+        }
+        let path = if lock == "publication" {
+            r.cache_dir.join("explore-catalogue.generation")
+        } else {
+            r.cache_dir.clone()
+        };
+        let holder = File::open(path).unwrap();
+        holder.lock().unwrap();
+        let stop = AtomicBool::new(false);
+        let (started, entered) = mpsc::channel();
+        let (completed, observed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let stop = &stop;
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                let result = SharedCatalogue::default().read(r, stop, |_| {});
+                completed.send(matches!(result, Ok(None))).unwrap();
+            });
+            entered.recv().unwrap();
+            assert!(matches!(
+                observed.recv_timeout(Duration::from_millis(150)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            stop.store(true, Ordering::Relaxed);
+            let result = observed.recv_timeout(Duration::from_secs(3));
+            drop(holder);
+            assert_eq!(result, Ok(true), "cancel while waiting for {lock}");
+        });
+    }
+}
+
+#[test]
 fn independent_readers_can_publish_the_same_source_generation() {
     let (_root, r) = fixture();
     let first = cold(&r);
     let stop = AtomicBool::new(false);
     let sources = r.observations(&stop).durable;
-    let mut a = disk::Pending::begin(&r.cache_dir).unwrap();
-    let mut b = disk::Pending::begin(&r.cache_dir).unwrap();
+    let mut a = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
+    let mut b = disk::Pending::begin(&r.cache_dir, &stop).unwrap().unwrap();
     assert!(
         a.publish(&first, &sources, &stop).unwrap(),
         "another reader did not change any source"
@@ -496,7 +550,7 @@ fn reopened_rows_can_never_be_labelled_with_an_earlier_offline_observation() {
 }
 
 #[test]
-fn superseded_partial_refresh_keeps_the_previous_shared_snapshot() {
+fn superseded_single_system_refresh_keeps_the_previous_shared_snapshot() {
     let (_root, mut r) = fixture();
     let stop = AtomicBool::new(false);
     let shared = SharedCatalogue::default();
@@ -580,7 +634,9 @@ fn abrupt_worker_exit_recovers_committed_systems_and_ignores_partial_search() {
                 previous: None,
             };
             let stop = AtomicBool::new(false);
-            let pending = disk::Pending::begin(&req.cache_dir).unwrap();
+            let pending = disk::Pending::begin(&req.cache_dir, &stop)
+                .unwrap()
+                .unwrap();
             let cat = load(req, &stop, |_| {}).unwrap().unwrap();
             pending
                 .publish_observed(&cat, &cat.durable_sources, &stop, wait_to_be_killed)

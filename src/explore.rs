@@ -1045,7 +1045,12 @@ impl SharedCatalogue {
                     && c.mra_filenames == request.mra_filenames
             })
             .cloned();
-        if let Some(previous) = unchanged.as_ref().filter(|c| c.save_error.is_none()) {
+        let needs_first_save =
+            slot.as_ref().is_some_and(|c| c.disk_ticket.is_none()) && request.cache_dir.is_dir();
+        if let Some(previous) = unchanged
+            .as_ref()
+            .filter(|c| c.save_error.is_none() && !needs_first_save)
+        {
             return Ok(Some(Snapshot {
                 data: Arc::clone(previous),
                 rebuilt: false,
@@ -1069,11 +1074,15 @@ impl SharedCatalogue {
         let needs_file = slot
             .as_ref()
             .is_none_or(|c| c.signatures != observed.live || c.save_error.is_some())
+            || needs_first_save
             || repaired
             || superseded;
         let pending = if needs_file && request.cache_dir.is_dir() {
             before_reserving();
-            Some(disk::Pending::begin(&request.cache_dir))
+            match disk::Pending::begin(&request.cache_dir, cancelled).transpose() {
+                Some(result) => Some(result),
+                None => return Ok(None),
+            }
         } else {
             None
         };
