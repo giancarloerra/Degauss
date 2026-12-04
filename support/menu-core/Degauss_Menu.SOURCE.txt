@@ -2,17 +2,17 @@ Degauss Menu is a patched build of MiSTer's Menu core, licensed under
 GPL-2.0-or-later.
 
 Upstream source revision:
-  5502db909c66c65075c63e79c020cd550462c21c
+  fa0127c77c2ddb80e3aaf77fb73fb2c725f2e879
 Upstream source:
-  https://github.com/MiSTer-devel/Menu_MiSTer/tree/5502db909c66c65075c63e79c020cd550462c21c
+  https://github.com/MiSTer-devel/Menu_MiSTer/tree/fa0127c77c2ddb80e3aaf77fb73fb2c725f2e879
 Applied patch:
   support/menu-core/degauss-menu-0.9.1.patch
 Quartus fitter seed: 5
 Quartus version: 17.0.2 Build 602 Lite Edition
 
-The Menu retains the upstream 25 MHz clock. The private native framebuffer
-advances through a four-in-five pixel clock enable, preserving its 20 MHz
-D161 timing units for existing Main executables and custom modelines.
+The Menu retains the upstream 100 MHz clock. The private native framebuffer
+advances once every five cycles, preserving its 20 MHz D161 timing units
+for existing Main executables and custom modelines.
 The stock and private readers are mutually exclusive on the DDR port.
 
 The corresponding patched source archive is attached to the Degauss release

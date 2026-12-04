@@ -1349,7 +1349,7 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         let outcome = app
             .run(
                 &mut surface,
-                || {
+                |_| {
                     input_frame += 1;
                     let delayed = press_frame == 3 && input_frame == 2;
                     let transitions = if held_on_working && input_frame == 1 {
@@ -1375,7 +1375,7 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
                             };
                             (
                                 InputEdge {
-                                    edge,
+                                    kind: InputKind::Navigation(edge),
                                     physical_button: Some(physical),
                                     controller: true,
                                     source_node: None,
@@ -15031,6 +15031,15 @@ fn run_paged_theme_name_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.select(save_as);
     app.handle(Action::Accept);
     assert_eq!(app.theme_editor.as_ref().unwrap().mode, EditorMode::Name);
+    assert!(app.keyboard_text_active());
+    let original_name = app.theme_editor.as_ref().unwrap().name.clone();
+    app.edit_physical_text(TextEdit::Insert('Q'));
+    assert_eq!(
+        app.theme_editor.as_ref().unwrap().name,
+        format!("{original_name}Q")
+    );
+    app.edit_physical_text(TextEdit::Backspace);
+    assert_eq!(app.theme_editor.as_ref().unwrap().name, original_name);
     assert_eq!(
         app.theme_editor.as_ref().unwrap().name_page,
         NamePage::Lower
@@ -15627,6 +15636,61 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     restarted.ui.hide().unwrap();
 }
 
+fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let mut app = fixture_app(root, window, Settings::default());
+    assert!(!app.keyboard_text_active());
+    app.open_find(FindMode::Jump);
+    assert!(!app.keyboard_text_active());
+    app.open_find(FindMode::Search);
+    assert!(app.keyboard_text_active());
+    for c in "Second ".chars() {
+        app.edit_physical_text(TextEdit::Insert(c));
+    }
+    assert_eq!(app.filter, "Second ");
+    assert_eq!(app.here.len(), 1);
+    assert!(app.here[0].name.contains("Second"));
+    app.edit_physical_text(TextEdit::Backspace);
+    assert_eq!(app.filter, "Second");
+    app.explore.active = true;
+    app.edit_physical_text(TextEdit::Backspace);
+    assert_eq!(app.explore.query.title, "Secon");
+    app.explore.active = false;
+    app.open_name_keyboard(NamePurpose::HomeFolder, String::new());
+    for c in "Q p3/".chars() {
+        app.edit_physical_text(TextEdit::Insert(c));
+    }
+    assert_eq!(app.name_keyboard_draft, "Q p3");
+    app.message = Some("A modal owns input".into());
+    assert!(!app.keyboard_text_active());
+    app.message = None;
+    app.open_name_keyboard(
+        NamePurpose::AiQuickQuestion,
+        "a".repeat(guides::PROMPT_TEXT_LIMIT),
+    );
+    app.edit_physical_text(TextEdit::Insert('b'));
+    assert_eq!(app.name_keyboard_draft.len(), guides::PROMPT_TEXT_LIMIT);
+    app.open_name_keyboard(NamePurpose::UnlockKiosk, String::new());
+    for c in "a1 2".chars() {
+        app.edit_physical_text(TextEdit::Insert(c));
+    }
+    assert_eq!(app.name_keyboard_draft, "12");
+    app.open_scraper_keyboard(ScraperField::Password);
+    app.scraper_keyboard_draft.clear();
+    for c in "Q p?".chars() {
+        app.edit_physical_text(TextEdit::Insert(c));
+    }
+    assert_eq!(
+        scraper_draft_display(ScraperField::Password, &app.scraper_keyboard_draft),
+        "****"
+    );
+    app.edit_physical_text(TextEdit::Backspace);
+    assert_eq!(app.scraper_keyboard_draft, "Q p");
+    app.scraper_keyboard_draft = "a".repeat(256);
+    app.edit_physical_text(TextEdit::Insert('b'));
+    assert_eq!(app.scraper_keyboard_draft.len(), 256);
+    app.ui.hide().unwrap();
+}
+
 pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     let root = fixture_directory();
     std::fs::create_dir_all(root.join("games/NES")).unwrap();
@@ -15637,6 +15701,7 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     let gamelist_path = root.join("games/NES/gamelist.xml");
     let gamelist_xml = format!("<gameList><game><path>First Game.nes</path><desc><![CDATA[{complete_description}]]></desc></game><game><path>Second Game.nes</path><desc><![CDATA[{complete_description}]]></desc></game></gameList>");
     std::fs::write(&gamelist_path, &gamelist_xml).unwrap();
+    run_physical_text_flow(&root, window.clone());
     run_information_manual_scroll_flow(&root, window.clone());
     explore_acceptance_tests::run(&root, window.clone());
     home_acceptance_tests::run(&root, window.clone());

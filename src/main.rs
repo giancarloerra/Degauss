@@ -2069,7 +2069,7 @@ fn run_on_framebuffer(
     let mut presenter = Presenter::with_rotation(geometry, mode, app.screen_rotation());
     let outcome = app.run(
         &mut framebuffer,
-        || (input.poll(), input.take_device_loss()),
+        |typing| (input.poll(typing), input.take_device_loss()),
         &mut presenter,
         || session.owner_alive(),
     );

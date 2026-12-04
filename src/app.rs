@@ -43,9 +43,10 @@ use crate::font::{Font, TextSize};
 use crate::game_filter::{
     Choice as GameFilterChoice, Field as GameFilterField, Filters as GameFilters,
 };
+use crate::input::keyboard_text::{self, Edit as TextEdit};
 use crate::input::{
-    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputEdge, KeyEdge,
-    RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
+    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputEdge, InputKind,
+    KeyEdge, RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
 };
 use crate::list_state::ListState;
 include!("explore_app.rs");
@@ -16048,26 +16049,30 @@ impl App {
         let Some(key) = keys.get(self.name_keyboard_list.selected()).copied() else {
             return;
         };
+        match key {
+            NameKey::Character(c) => self.edit_name_text(TextEdit::Insert(c)),
+            NameKey::Space => self.edit_name_text(TextEdit::Insert(' ')),
+            NameKey::Clear => self.name_keyboard_draft.clear(),
+            NameKey::Save | NameKey::Cancel => {}
+        }
+        self.dirty = true;
+    }
+
+    fn edit_name_text(&mut self, edit: TextEdit) {
+        if let TextEdit::Insert(c) = edit {
+            if !name_keyboard::character_is_offered(c)
+                || (self.name_keyboard_purpose == NamePurpose::UnlockKiosk && !c.is_ascii_digit())
+            {
+                return;
+            }
+        }
         let limit = match self.name_keyboard_purpose {
             NamePurpose::AiKey => guides::KEY_LIMIT,
             NamePurpose::AiPromptName => guides::PROMPT_NAME_LIMIT,
             NamePurpose::AiPromptText | NamePurpose::AiQuickQuestion => guides::PROMPT_TEXT_LIMIT,
             _ => 255,
         };
-        match key {
-            NameKey::Character(character) => {
-                if self.name_keyboard_draft.chars().count() < limit {
-                    self.name_keyboard_draft.push(character);
-                }
-            }
-            NameKey::Space => {
-                if self.name_keyboard_draft.chars().count() < limit {
-                    self.name_keyboard_draft.push(' ');
-                }
-            }
-            NameKey::Clear => self.name_keyboard_draft.clear(),
-            NameKey::Save | NameKey::Cancel => {}
-        }
+        edit.apply(&mut self.name_keyboard_draft, limit);
         self.dirty = true;
         if self.name_keyboard_purpose == NamePurpose::UnlockKiosk
             && self.name_keyboard_draft.len() == 6
@@ -16265,12 +16270,49 @@ impl App {
             }
             Action::Accept => self.pick_name_key(),
             Action::Quit => self.finish_name_keyboard(),
-            Action::Context => {
-                self.name_keyboard_draft.pop();
-            }
+            Action::Context => self.edit_name_text(TextEdit::Backspace),
             Action::Menu => self.cycle_name_keyboard(),
             Action::CyclePresent | Action::HoldShortcut(_) => {}
         }
+        self.dirty = true;
+    }
+
+    fn keyboard_text_active(&self) -> bool {
+        (match self.screen {
+            Screen::Find => self.find_mode == FindMode::Search,
+            Screen::NameKeyboard | Screen::ScraperKeyboard => true,
+            Screen::ThemeEditor => self
+                .theme_editor
+                .as_ref()
+                .is_some_and(|e| e.mode == EditorMode::Name),
+            _ => false,
+        }) && self.message.is_none()
+            && self.pending.is_none()
+            && !self.web_writing()
+    }
+
+    fn edit_physical_text(&mut self, edit: TextEdit) {
+        self.last_input = Instant::now();
+        match self.screen {
+            Screen::Find => self.edit_search_text(edit),
+            Screen::NameKeyboard => self.edit_name_text(edit),
+            Screen::ScraperKeyboard => self.edit_scraper_text(edit),
+            Screen::ThemeEditor => {
+                if let Some(editor) = &mut self.theme_editor {
+                    editor.edit_name_text(edit);
+                    self.sync_theme_editor();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn edit_search_text(&mut self, edit: TextEdit) {
+        if matches!(edit, TextEdit::Insert(c) if !name_keyboard::character_is_offered(c)) {
+            return;
+        }
+        edit.apply(&mut self.filter, usize::MAX);
+        self.apply_filter();
         self.dirty = true;
     }
 
@@ -16279,12 +16321,14 @@ impl App {
         if self.find_mode == FindMode::Search {
             match name_keyboard::keys(self.name_keyboard_page, false).get(self.find_list.selected())
             {
-                Some(name_keyboard::Key::Character(character)) => self.filter.push(*character),
-                Some(name_keyboard::Key::Space) => self.filter.push(' '),
-                Some(name_keyboard::Key::Clear) => self.filter.clear(),
-                _ => return,
+                Some(NameKey::Character(c)) => self.edit_search_text(TextEdit::Insert(*c)),
+                Some(NameKey::Space) => self.edit_search_text(TextEdit::Insert(' ')),
+                Some(NameKey::Clear) => {
+                    self.filter.clear();
+                    self.apply_filter();
+                }
+                _ => {}
             }
-            self.apply_filter();
             return;
         }
         let Some(letter) = FIND_CELLS.chars().nth(self.find_list.selected()) else {
@@ -19687,15 +19731,17 @@ impl App {
         let Some((_, character)) = keys.get(self.scraper_keyboard_list.selected()) else {
             return;
         };
+        self.edit_scraper_text(TextEdit::Insert(*character));
+    }
+
+    fn edit_scraper_text(&mut self, edit: TextEdit) {
         let limit = match self.scraper_keyboard_field {
             ScraperField::Username => 80,
             ScraperField::Password => 256,
             ScraperField::SearchTerm => 160,
         };
-        if self.scraper_keyboard_draft.chars().count() < limit {
-            self.scraper_keyboard_draft.push(*character);
-            self.dirty = true;
-        }
+        edit.apply(&mut self.scraper_keyboard_draft, limit);
+        self.dirty = true;
     }
 
     fn finish_scraper_keyboard(&mut self) {
@@ -20720,9 +20766,7 @@ impl App {
             }
             Action::Accept => self.pick_scraper_key(),
             Action::Quit => self.finish_scraper_keyboard(),
-            Action::Context => {
-                self.scraper_keyboard_draft.pop();
-            }
+            Action::Context => self.edit_scraper_text(TextEdit::Backspace),
             Action::Menu => self.cycle_scraper_keyboard(),
             Action::CyclePresent | Action::HoldShortcut(_) => {}
         }
@@ -21564,11 +21608,7 @@ impl App {
                 if self.screen == Screen::Browse {
                     self.open_context();
                 } else if self.screen == Screen::Find && self.find_mode == FindMode::Search {
-                    self.filter.pop();
-                    if self.find_mode == FindMode::Search {
-                        self.apply_filter();
-                    }
-                    self.dirty = true;
+                    self.edit_search_text(TextEdit::Backspace);
                 } else {
                     return self.go_back();
                 }
@@ -24000,7 +24040,7 @@ impl App {
     pub fn run(
         &mut self,
         surface: &mut dyn Surface,
-        mut poll_input: impl FnMut() -> (Vec<(InputEdge, std::time::SystemTime)>, bool),
+        mut poll_input: impl FnMut(bool) -> (Vec<(InputEdge, std::time::SystemTime)>, bool),
         presenter: &mut Presenter,
         mut owner_alive: impl FnMut() -> Result<bool>,
     ) -> Result<Outcome> {
@@ -24115,7 +24155,7 @@ impl App {
             if discover_frame.is_some() && !showing_discover_results(self) {
                 discover_frame = None;
             }
-            let (edges, device_lost) = poll_input();
+            let (edges, device_lost) = poll_input(self.keyboard_text_active());
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
@@ -24140,6 +24180,22 @@ impl App {
                 {
                     continue;
                 }
+                let navigation = match input_edge.kind {
+                    InputKind::Navigation(edge) => edge,
+                    InputKind::Text(modifiers) => {
+                        // Another event in this batch can close a field or open a modal.
+                        if self.keyboard_text_active() {
+                            match keyboard_text::console_edit(input_edge.key_code, modifiers) {
+                                Ok(Some(edit)) => self.edit_physical_text(edit),
+                                Ok(None) => {}
+                                Err(error) => self.add_to_message(format!(
+                                    "Cannot read the console keyboard layout: {error}"
+                                )),
+                            }
+                        }
+                        continue;
+                    }
+                };
                 // A Select can arrive between the previous input read and the
                 // first answer frame. Do not apply it to a game the user had
                 // not seen, or let it suppress a fresh press as a duplicate.
@@ -24153,9 +24209,9 @@ impl App {
                     };
                     if stale && showing_discover_results(self) {
                         let mapped = if input_edge.controller {
-                            controller_mapping.map_edge(input_edge.edge)
+                            controller_mapping.map_edge(navigation)
                         } else {
-                            input_edge.edge
+                            navigation
                         };
                         if matches!(
                             mapped,
@@ -24171,7 +24227,7 @@ impl App {
                 // Judged on the kernel's stamp for each event rather than
                 // this frame's `now`: a frame stalled on a system read
                 // drains every press queued behind it in one poll.
-                let Some(edge) = duplicates.admit(input_edge.edge, input_edge.physical_button, at)
+                let Some(edge) = duplicates.admit(navigation, input_edge.physical_button, at)
                 else {
                     continue;
                 };

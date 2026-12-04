@@ -36,6 +36,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::settings::{HoldButton, HoldShortcut};
 
+pub mod keyboard_text;
+
 /// Compare the input paths already open with the keyboard-capable paths found
 /// by a later scan. Sorted, deduplicated results keep hotplug reconciliation
 /// deterministic without changing the order of the live device readers.
@@ -660,7 +662,7 @@ pub enum KeyEdge {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputEdge {
-    pub edge: KeyEdge,
+    pub kind: InputKind,
     pub physical_button: Option<HoldButton>,
     pub controller: bool,
     /// Event-node number distinguishes raw keyboard-style pad events from
@@ -668,6 +670,66 @@ pub struct InputEdge {
     pub source_node: Option<u16>,
     /// Physical key code, before Main translation or logical-action aliases.
     pub key_code: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Navigation(KeyEdge),
+    Text(keyboard_text::Modifiers),
+}
+
+/// Only Q, P and Space have both a text meaning and a navigation action.
+/// Keep their corresponding releases on the same route even if editing ends.
+#[derive(Default)]
+struct KeyboardRoute {
+    typing_shortcuts: u8,
+}
+
+impl KeyboardRoute {
+    fn event(
+        &mut self,
+        code: u16,
+        value: i32,
+        typing: bool,
+        controller: bool,
+        modifiers: keyboard_text::Modifiers,
+        source_node: Option<u16>,
+    ) -> Option<InputEdge> {
+        let shortcut = match code {
+            16 => 1,
+            25 => 2,
+            57 => 4,
+            _ => 0,
+        };
+        let was_text = self.typing_shortcuts & shortcut != 0;
+        if value == 0 {
+            self.typing_shortcuts &= !shortcut;
+            if was_text {
+                return None;
+            }
+        }
+        let (kind, physical_button) = if typing
+            && !controller
+            && keyboard_text::is_text_key(code)
+            && (value == 1 || (value == 2 && (shortcut == 0 || was_text)))
+        {
+            self.typing_shortcuts |= shortcut;
+            (InputKind::Text(modifiers), None)
+        } else {
+            let action = action_for_key(code)?;
+            (
+                InputKind::Navigation(key_edge(action, value)?),
+                button_for_action(action),
+            )
+        };
+        Some(InputEdge {
+            kind,
+            physical_button,
+            controller,
+            source_node,
+            key_code: code,
+        })
+    }
 }
 
 /// The edge a Linux key event value means. 1 is a press and 0 a release;
@@ -835,7 +897,8 @@ mod linux {
     use evdev::{Device, EventSummary};
 
     use super::{
-        action_for_key, button_for_action, input_path_changes, key_edge, merge_by_stamp, InputEdge,
+        action_for_key, input_path_changes, keyboard_text::Modifiers, merge_by_stamp, InputEdge,
+        KeyboardRoute,
     };
     use crate::error::{DegaussError, Result};
 
@@ -851,7 +914,7 @@ mod linux {
     }
 
     pub struct InputReader {
-        devices: Vec<(PathBuf, Device, bool)>,
+        devices: Vec<(PathBuf, Device, bool, KeyboardRoute)>,
         summaries: Vec<DeviceSummary>,
         missing_scans: BTreeMap<PathBuf, u8>,
         device_lost: bool,
@@ -891,7 +954,7 @@ mod linux {
                     is_mister_virtual,
                     name,
                 });
-                devices.push((path, device, is_mister_virtual));
+                devices.push((path, device, is_mister_virtual, KeyboardRoute::default()));
             }
 
             Ok(InputReader {
@@ -928,7 +991,7 @@ mod linux {
             let existing_paths = self
                 .devices
                 .iter()
-                .map(|(path, _, _)| path.clone())
+                .map(|(path, ..)| path.clone())
                 .collect::<Vec<_>>();
             let discovered_paths = discovered
                 .iter()
@@ -941,7 +1004,7 @@ mod linux {
                 crate::note(&format!("input        disconnected {}", path.display()));
             }
             self.device_lost |= !removed.is_empty();
-            self.devices.retain(|(path, _, _)| !removed.contains(path));
+            self.devices.retain(|(path, ..)| !removed.contains(path));
             self.summaries
                 .retain(|summary| !removed.contains(&summary.path));
 
@@ -970,13 +1033,14 @@ mod linux {
                     summary.name
                 ));
                 self.summaries.push(summary);
-                self.devices.push((path, device, is_mister_virtual));
+                self.devices
+                    .push((path, device, is_mister_virtual, KeyboardRoute::default()));
             }
         }
 
         /// Drain whatever is waiting, each edge with the time the kernel
         /// stamped on its event, in stamp order. Never blocks.
-        pub fn poll(&mut self) -> Vec<(InputEdge, SystemTime)> {
+        pub fn poll(&mut self, typing: bool) -> Vec<(InputEdge, SystemTime)> {
             let now = Instant::now();
             if now.duration_since(self.last_scan) >= INPUT_SCAN_INTERVAL {
                 self.refresh_devices();
@@ -985,7 +1049,18 @@ mod linux {
 
             let mut edges = Vec::new();
             let mut disconnected = Vec::new();
-            for (path, device, is_mister_virtual) in &mut self.devices {
+            for (path, device, is_mister_virtual, route) in &mut self.devices {
+                let direct_text = typing && !*is_mister_virtual;
+                let mut modifiers = if direct_text {
+                    Modifiers::from_held(|code| {
+                        device
+                            .cached_state()
+                            .key_vals()
+                            .is_some_and(|keys| keys.contains(evdev::KeyCode(code)))
+                    })
+                } else {
+                    Modifiers::default()
+                };
                 let events = match device.fetch_events() {
                     Ok(events) => events,
                     // WouldBlock simply means nothing is waiting. Any other
@@ -1002,28 +1077,26 @@ mod linux {
                     }
                 };
                 let drained = edges.len();
+                let node = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_prefix("event"))
+                    .and_then(|n| n.parse().ok());
                 for event in events {
                     let at = event.timestamp();
                     if let EventSummary::Key(_, code, value) = event.destructure() {
-                        let Some(unmapped) = action_for_key(code.code()) else {
-                            continue;
-                        };
-                        let physical_button = button_for_action(unmapped);
-                        if let Some(edge) = key_edge(unmapped, value) {
-                            edges.push((
-                                InputEdge {
-                                    edge,
-                                    physical_button,
-                                    controller: *is_mister_virtual,
-                                    key_code: code.code(),
-                                    source_node: path
-                                        .file_name()
-                                        .and_then(|name| name.to_str())
-                                        .and_then(|name| name.strip_prefix("event"))
-                                        .and_then(|number| number.parse().ok()),
-                                },
-                                at,
-                            ));
+                        if direct_text {
+                            modifiers.update(code.code(), value);
+                        }
+                        if let Some(input) = route.event(
+                            code.code(),
+                            value,
+                            typing,
+                            *is_mister_virtual,
+                            modifiers,
+                            node,
+                        ) {
+                            edges.push((input, at));
                         }
                     }
                 }
@@ -1032,7 +1105,7 @@ mod linux {
             if !disconnected.is_empty() {
                 self.device_lost = true;
                 self.devices
-                    .retain(|(path, _, _)| !disconnected.contains(path));
+                    .retain(|(path, ..)| !disconnected.contains(path));
                 self.summaries
                     .retain(|summary| !disconnected.contains(&summary.path));
                 for path in disconnected {
@@ -1045,6 +1118,95 @@ mod linux {
         pub fn take_device_loss(&mut self) -> bool {
             std::mem::take(&mut self.device_lost)
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "requires an isolated Linux /dev/input, /dev/uinput, and a real VT on stdin"]
+    fn isolated_keyboard_hotplug_to_console_text() {
+        use super::{
+            keyboard_text::{console_edit, Edit},
+            InputKind,
+        };
+        use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent, KeyCode};
+
+        assert_eq!(
+            std::env::var("DEGAUSS_ISOLATED_INPUT_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(std::fs::read_dir("/dev/input").unwrap().count(), 0);
+        let mut reader = InputReader::open().unwrap();
+        assert!(reader.devices().is_empty());
+        let mut keys = AttributeSet::<KeyCode>::new();
+        for code in [14, 16, 42, 57, 103] {
+            keys.insert(KeyCode(code));
+        }
+        let mut keyboard = VirtualDevice::builder()
+            .unwrap()
+            .name("Degauss isolated keyboard")
+            .with_keys(&keys)
+            .unwrap()
+            .build()
+            .unwrap();
+        let path = keyboard
+            .enumerate_dev_nodes_blocking()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let number = std::fs::read_to_string(
+            keyboard
+                .get_syspath()
+                .unwrap()
+                .join(path.file_name().unwrap())
+                .join("dev"),
+        )
+        .unwrap();
+        let (major, minor) = number.trim().split_once(':').unwrap();
+        assert!(std::process::Command::new("mknod")
+            .arg(&path)
+            .args(["c", major, minor])
+            .status()
+            .unwrap()
+            .success());
+        // Drive the normal rescan, not a separate device-reading implementation.
+        reader.last_scan = Instant::now() - INPUT_SCAN_INTERVAL;
+        assert!(reader.poll(true).is_empty());
+        assert_eq!(reader.devices().len(), 1);
+        assert!(!reader.devices()[0].is_mister_virtual);
+        reader.devices[0].1.grab().unwrap();
+        keyboard
+            .emit(
+                &[
+                    (42, 1),
+                    (16, 1),
+                    (16, 0),
+                    (42, 0),
+                    (57, 1),
+                    (57, 0),
+                    (16, 1),
+                    (16, 2),
+                    (16, 0),
+                    (14, 1),
+                    (14, 0),
+                ]
+                .map(|(c, v)| InputEvent::new(1, c, v)),
+            )
+            .unwrap();
+        let mut draft = String::new();
+        for (edge, _) in reader.poll(true) {
+            let InputKind::Text(mods) = edge.kind else {
+                panic!("unexpected navigation whilst typing")
+            };
+            let edit: Edit = console_edit(edge.key_code, mods).unwrap().unwrap();
+            edit.apply(&mut draft, 20);
+        }
+        assert_eq!(draft, "Q q");
+        reader.devices[0].1.ungrab().unwrap();
+        drop(keyboard);
+        reader.poll(true);
+        assert!(reader.take_device_loss());
+        assert!(reader.devices().is_empty());
     }
 
     /// The terminal settings as they were before Degauss touched them.
@@ -1350,7 +1512,7 @@ mod elsewhere {
         pub fn has_mister_virtual(&self) -> bool {
             false
         }
-        pub fn poll(&mut self) -> Vec<(InputEdge, SystemTime)> {
+        pub fn poll(&mut self, _typing: bool) -> Vec<(InputEdge, SystemTime)> {
             Vec::new()
         }
         pub fn take_device_loss(&mut self) -> bool {
@@ -1438,6 +1600,64 @@ mod tests {
             shortcuts[button.index()] = Some(*shortcut);
         }
         shortcuts
+    }
+
+    #[test]
+    fn text_shortcuts_stay_with_the_press_that_started_them() {
+        let mut route = KeyboardRoute::default();
+        let mut kind = |code, value, typing, controller| {
+            route
+                .event(
+                    code,
+                    value,
+                    typing,
+                    controller,
+                    keyboard_text::Modifiers::default(),
+                    Some(3),
+                )
+                .map(|event| event.kind)
+        };
+        for (code, action) in [
+            (16, Action::Quit),
+            (25, Action::CyclePresent),
+            (57, Action::Menu),
+        ] {
+            assert!(matches!(
+                kind(code, 1, true, false),
+                Some(InputKind::Text(_))
+            ));
+            assert!(matches!(
+                kind(code, 2, true, false),
+                Some(InputKind::Text(_))
+            ));
+            assert_eq!(kind(code, 0, false, false), None);
+            assert_eq!(
+                kind(code, 1, false, false),
+                Some(InputKind::Navigation(KeyEdge::Down(action)))
+            );
+            assert_eq!(kind(code, 2, true, false), None);
+            assert_eq!(
+                kind(code, 0, true, false),
+                Some(InputKind::Navigation(KeyEdge::Up(action)))
+            );
+            assert_eq!(
+                kind(code, 1, true, true),
+                Some(InputKind::Navigation(KeyEdge::Down(action)))
+            );
+            assert_eq!(
+                kind(code, 0, true, true),
+                Some(InputKind::Navigation(KeyEdge::Up(action)))
+            );
+        }
+        assert!(matches!(kind(14, 2, true, false), Some(InputKind::Text(_))));
+        assert_eq!(
+            kind(28, 1, true, false),
+            Some(InputKind::Navigation(KeyEdge::Down(Action::Accept)))
+        );
+        assert_eq!(
+            kind(103, 1, true, false),
+            Some(InputKind::Navigation(KeyEdge::Down(Action::Up)))
+        );
     }
 
     #[test]

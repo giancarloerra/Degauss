@@ -183,6 +183,17 @@ class ReleaseTests(unittest.TestCase):
         actual = hashlib.sha256((menu_dir / 'menu.rbf').read_bytes()).hexdigest()
         self.assertEqual(actual, expected)
 
+    def test_menu_source_notice_matches_the_synthesis_base_and_native_clock(self):
+        menu_dir = ROOT / 'support/menu-core'
+        notice = (menu_dir / 'Degauss_Menu.SOURCE.txt').read_text()
+        revision = notice.split('Upstream source revision:\n', 1)[1].split()[0]
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        menu_checkout = workflow.split('repository: MiSTer-devel/Menu_MiSTer', 1)[1].split('path:', 1)[0]
+        self.assertIn('ref: ' + revision, menu_checkout)
+        self.assertIn('100 MHz', notice)
+        patch = (menu_dir / 'degauss-menu-0.9.1.patch').read_text()
+        self.assertIn("+wire native_fb_ce = native_ce_phase == 3'd4;", patch)
+
     def test_degauss_menu_native_framebuffer_window_uses_inclusive_bounds(self):
         patch = (ROOT / 'support/menu-core/degauss-menu-0.9.1.patch').read_text()
         self.assertIn("+\t.hdisp(native_custom_timing ? native_hdisp : 12'd1058),", patch)

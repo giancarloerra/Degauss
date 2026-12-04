@@ -1,5 +1,5 @@
 diff --git a/menu.qsf b/menu.qsf
-index 577fcc3..893716a 100644
+index 577fcc3ef513a51da701780749f894f4ef073f07..893716a1463aae052e09a6a364e94d96472d0024 100644
 --- a/menu.qsf
 +++ b/menu.qsf
 @@ -15,11 +15,11 @@ set_global_assignment -name PARTITION_NETLIST_TYPE SOURCE -section_id Top
@@ -30,7 +30,7 @@ index 577fcc3..893716a 100644
 \ No newline at end of file
 +set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top
 diff --git a/menu.sv b/menu.sv
-index a6ab144..e145c07 100644
+index 4878eabb15cbbb8aeaec3d55aae17ece11fe050f..4fcc0e3a91e9c7fef0da7bbef5625512a2204d73 100644
 --- a/menu.sv
 +++ b/menu.sv
 @@ -22,7 +22,9 @@
@@ -70,7 +70,7 @@ index a6ab144..e145c07 100644
  wire FB  = status[5];
  wire [2:0] led = status[8:6];
  
-@@ -448,7 +451,7 @@ console_out console_out
+@@ -450,7 +453,7 @@ console_out console_out
  
  	.clk_vid(CLK_VIDEO),
  	.ce_pix(ce_pix),
@@ -79,21 +79,8 @@ index a6ab144..e145c07 100644
  	.hc(hc),
  	.vc(vc),
  	.height(PAL ? (forced_scandoubler ? 10'd576 : 10'd288) : (forced_scandoubler ? 10'd480 : 10'd240)),
-diff --git a/rtl/pll.v b/rtl/pll.v
-index 95208ae..0e80d6d 100644
---- a/rtl/pll.v
-+++ b/rtl/pll.v
-@@ -77,7 +77,7 @@ endmodule
- // Retrieval info: 	<generic name="gui_actual_phase_shift0" value="0" />
- // Retrieval info: 	<generic name="gui_duty_cycle0" value="50" />
- // Retrieval info: 	<generic name="gui_cascade_counter1" value="false" />
--// Retrieval info: 	<generic name="gui_output_clock_frequency1" value="20.0" />
-+// Retrieval info: 	<generic name="gui_output_clock_frequency1" value="25.0" />
- // Retrieval info: 	<generic name="gui_divide_factor_c1" value="1" />
- // Retrieval info: 	<generic name="gui_actual_output_clock_frequency1" value="0 MHz" />
- // Retrieval info: 	<generic name="gui_ps_units1" value="ps" />
 diff --git a/sys/sys_top.v b/sys/sys_top.v
-index b32361e..e725fac 100644
+index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f31575c2e1 100644
 --- a/sys/sys_top.v
 +++ b/sys/sys_top.v
 @@ -326,6 +326,14 @@ wire[12:0] ARX, ARY;
@@ -287,11 +274,11 @@ index b32361e..e725fac 100644
 +// Menu timing. HDMI retains the existing scaler and its independent mode.
 +wire [23:0] native_fb_rgb;
 +wire native_fb_hs, native_fb_vs, native_fb_de;
-+// The command keeps its 20 MHz timing units. Advance four pixels per five
-+// 25 MHz clocks through ascal's existing clock-enable input.
++// Main's native timings are in 20 MHz pixel units. The Menu video clock is
++// 100 MHz: advance the framebuffer reader once every five clock edges.
 +reg [2:0] native_ce_phase = 0;
 +always @(posedge clk_vid) native_ce_phase <= native_ce_phase == 3'd4 ? 3'd0 : native_ce_phase + 1'd1;
-+wire native_fb_ce = native_ce_phase != 3'd4;
++wire native_fb_ce = native_ce_phase == 3'd4;
 +reg [11:0] native_htotal = 0, native_hsstart = 0, native_hsend = 0, native_hdisp = 0;
 +reg [11:0] native_vtotal = 0, native_vsstart = 0, native_vsend = 0, native_vdisp = 0;
 +wire native_custom_timing = |native_vtotal;
@@ -544,7 +531,7 @@ index b32361e..e725fac 100644
  `endif
  
  reg video_sync = 0;
-@@ -1757,6 +2027,8 @@ emu emu
+@@ -1766,6 +2036,8 @@ emu emu
  (
  	.CLK_50M(FPGA_CLK2_50),
  	.RESET(reset),
@@ -553,7 +540,7 @@ index b32361e..e725fac 100644
  	.HPS_BUS({f1, HDMI_TX_VS, 
  				 clk_100m, clk_ihdmi,
  				 ce_hpix, hde_emu, hhs_fix, hvs_fix, 
-@@ -1827,15 +2099,15 @@ emu emu
+@@ -1836,15 +2108,15 @@ emu emu
  	.ADC_BUS({ADC_SCK,ADC_SDO,ADC_SDI,ADC_CONVST}),
  
  	.DDRAM_CLK(ram_clk),
@@ -579,10 +566,10 @@ index b32361e..e725fac 100644
  	.SDRAM_A(SDRAM_A),
 diff --git a/tests/run-framebuffer-port-tests.py b/tests/run-framebuffer-port-tests.py
 new file mode 100644
-index 0000000..89badd2
+index 0000000000000000000000000000000000000000..b926c8d83db2a3595993dae28bdeea87d5e07329
 --- /dev/null
 +++ b/tests/run-framebuffer-port-tests.py
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,193 @@
 +#!/usr/bin/env python3
 +"""Simulate DDR routing, IO Direct and the native 20 MHz timing units."""
 +
@@ -595,8 +582,10 @@ index 0000000..89badd2
 +top = (root / "sys/sys_top.v").read_text()
 +menu = (root / "menu.sv").read_text()
 +pll = (root / "rtl/pll/pll_0002.v").read_text()
-+assert '.output_clock_frequency1("25.000000 MHz")' in pll
-+assert '.number_of_clocks(2)' in pll
++assert '.output_clock_frequency0("100.000000 MHz")' in pll
++assert '.number_of_clocks(1)' in pll
++assert '.outclk_0(clk_sys)' in menu and 'assign CLK_VIDEO = clk_sys;' in menu
++assert '.CLK_VIDEO(clk_vid)' in top
 +assert '.MENU_NATIVE(native_fb_active)' in top
 +assert top.count('.inclk({clk_vid, hdmi_clk_out, 2\'b00})') == 2
 +assert '.o_ce(native_fb_ce)' in top
@@ -698,36 +687,39 @@ index 0000000..89badd2
 +    start = top.index("reg [2:0] native_ce_phase = 0;")
 +    end = top.index("\nreg [11:0] native_htotal", start)
 +    timing = r'''
++`timescale 1ns/1ps
 +module rate_tb;
 +reg clk_vid = 0;
-+always #20 clk_vid = ~clk_vid;
++always #5 clk_vid = ~clk_vid;
 +'''+ top[start:end] + r'''
 +integer clocks = 0, pixels = 0, edge_clocks;
 +integer target, i;
 +initial begin
-+    // The production enable advances exactly 20 times per 25 MHz microsecond.
++    // Count real enables during one microsecond of the released 100 MHz clock.
 +    repeat (100) begin
 +        @(posedge clk_vid);
 +        if (native_fb_ce) pixels = pixels + 1;
 +    end
-+    if (pixels != 80) $fatal(1,"Native pixel rate changed");
-+    // Measure intervals between enabled edges, not from an arbitrary
-+    // sample that can start during the four-in-five cadence's idle clock.
++    if (pixels != 20) $fatal(1,"Expected 20 native pixels per microsecond, got %0d", pixels);
++    // Measure from an enabled edge, so a partial initial period is excluded.
 +    @(posedge clk_vid);
 +    while (!native_fb_ce) @(posedge clk_vid);
 +    // Defaults, a custom modeline and the full previously valid range.
-+    // Quantization is bounded to one 25 MHz clock, with no accumulated drift.
++    // Every native pixel has exactly five clock periods, including a full line.
 +    for (i = 0; i < 3; i = i + 1) begin
 +        target = i == 0 ? 1276 : i == 1 ? 1186 : 4095;
 +        pixels = 0; clocks = 0;
-+        while (pixels < target * 4) begin
++        while (pixels < target) begin
 +            @(posedge clk_vid); clocks = clocks + 1;
-+            if (native_fb_ce) pixels = pixels + 1;
++            if (native_fb_ce) begin
++                pixels = pixels + 1;
++                if (clocks != 5 * pixels) $fatal(1,"Uneven native pixel clock enable");
++            end
 +        end
 +        edge_clocks = target * 5;
 +        if (clocks != edge_clocks) $fatal(1,"Native timing units changed");
 +    end
-+    $display("20 MHz native timing units on 25 MHz clock passed");
++    $display("20 MHz native timing units on the shared 100 MHz clock passed");
 +    $finish;
 +end
 +endmodule
@@ -773,7 +765,7 @@ index 0000000..89badd2
 +    subprocess.run(["vvp", str(binary)], check=True)
 diff --git a/tests/run-native-timing-tests.py b/tests/run-native-timing-tests.py
 new file mode 100644
-index 0000000..6d12ba2
+index 0000000000000000000000000000000000000000..6d12ba208e3ff64e8cce1eee5fc08eace52f3209
 --- /dev/null
 +++ b/tests/run-native-timing-tests.py
 @@ -0,0 +1,70 @@
@@ -849,7 +841,7 @@ index 0000000..6d12ba2
 +    subprocess.run(["vvp", str(binary)], check=True)
 diff --git a/tests/yc_output_tb.sv b/tests/yc_output_tb.sv
 new file mode 100644
-index 0000000..40b90e1
+index 0000000000000000000000000000000000000000..40b90e19835e6c4c90a079ca34be861bf63a539d
 --- /dev/null
 +++ b/tests/yc_output_tb.sv
 @@ -0,0 +1,37 @@

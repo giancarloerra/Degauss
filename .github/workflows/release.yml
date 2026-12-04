@@ -149,7 +149,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: MiSTer-devel/Menu_MiSTer
-          ref: 5502db909c66c65075c63e79c020cd550462c21c
+          ref: fa0127c77c2ddb80e3aaf77fb73fb2c725f2e879
           path: menu-source
 
       # The About screen reports the version compiled into the binary, and
