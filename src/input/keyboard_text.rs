@@ -94,7 +94,14 @@ pub fn translate(
             };
             return Ok(None);
         }
-        11 if locks()? & 4 != 0 => symbol = entry(table ^ 1, index)?, // KT_LETTER + Caps Lock
+        11 if locks()? & 4 != 0 => {
+            // The VT uses the alternate entry only when that table exists.
+            // KDGKBENT distinguishes a missing table at index zero only.
+            let alternate = entry(table ^ 1, index)?;
+            if alternate != 0x0200 || entry(table ^ 1, 0)? != 0x027f {
+                symbol = alternate;
+            }
+        }
         3 => {
             // KT_PAD, per linux/keyboard.h
             let value = symbol as u8;
@@ -377,6 +384,33 @@ mod tests {
         for key in [29, 97, 56, 125, 126] {
             assert_eq!(get(Modifiers::from_held(|k| k == key), 0), None);
         }
+        let caps_without_entry = |table_marker| {
+            translate(
+                16,
+                Modifiers::default(),
+                |table, index| {
+                    Ok(match (table, index) {
+                        (0, 16) => 0x0b61,
+                        (1, 0) => table_marker,
+                        (1, 16) => 0x0200,
+                        _ => unreachable!(),
+                    })
+                },
+                || Ok(4),
+                &mut None,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            caps_without_entry(0x027f),
+            Some(Edit::Insert('a')),
+            "the VT retains its letter when the alternate table is absent"
+        );
+        assert_eq!(
+            caps_without_entry(0x0200),
+            None,
+            "an empty entry in an existing table stays empty"
+        );
     }
 
     #[test]

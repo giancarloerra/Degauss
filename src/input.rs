@@ -720,10 +720,10 @@ impl PendingInput {
 }
 
 /// The VT already processed the whole batch by the time evdev is drained.
-/// Reconstruct each key's lock state from ordered keymap/LED reports. If
-/// something outside this stream changed a flag, use the actual VT flag.
+/// Reconstruct each key's lock state from ordered keymap/LED reports.
+/// An observation without a corresponding event cannot change an earlier key.
 #[cfg(any(target_os = "linux", test))]
-fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, after: u8) {
+fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, after: u8) -> u8 {
     fn change(flags: u8, event: &PendingInput, numeric_keypad: bool) -> u8 {
         match event {
             PendingInput::Lock {
@@ -745,19 +745,14 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
     // presses with no evidence must never fabricate a keypad digit.
     let without_num = events.iter().fold(before, |f, (e, _)| change(f, e, false));
     let numeric_keypad = (without_num ^ after) & 2 != 0;
-    let predicted = if numeric_keypad {
-        events.iter().fold(before, |f, (e, _)| change(f, e, true))
-    } else {
-        without_num
-    };
-    let external = predicted ^ after;
     let mut flags = before;
     for (event, _) in events {
         flags = change(flags, event, numeric_keypad);
         if let PendingInput::Keyboard { modifiers, .. } = event {
-            modifiers.locks = Some((flags & !external) | (after & external));
+            modifiers.locks = Some(flags);
         }
     }
+    flags
 }
 
 /// Only Q, P and Space have both a text meaning and a navigation action.
@@ -1005,6 +1000,7 @@ mod linux {
         device_lost: bool,
         last_scan: Instant,
         last_locks: Option<u8>,
+        unplaced_locks: Option<u8>,
     }
 
     const INPUT_SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -1050,6 +1046,7 @@ mod linux {
                 device_lost: false,
                 last_scan: Instant::now(),
                 last_locks: keyboard_text::console_locks().ok(),
+                unplaced_locks: None,
             })
         }
 
@@ -1234,18 +1231,7 @@ mod linux {
                 }
                 merge_by_stamp(&mut edges, drained);
             }
-            if edges
-                .iter()
-                .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
-            {
-                // Without a VT, text translation still reports its underlying
-                // ioctl error; navigation never requires a virtual console.
-                let locks = keyboard_text::console_locks().ok();
-                if let (Some(before), Some(after)) = (self.last_locks, locks) {
-                    super::freeze_keyboard_locks(&mut edges, before, after);
-                }
-                self.last_locks = locks;
-            }
+            self.finish_lock_batch(&mut edges);
             if !disconnected.is_empty() {
                 self.device_lost = true;
                 self.devices
@@ -1257,6 +1243,65 @@ mod linux {
                 }
             }
             edges
+        }
+
+        fn finish_lock_batch(&mut self, edges: &mut [(PendingInput, SystemTime)]) {
+            if !edges
+                .iter()
+                .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
+            {
+                // The previous observation predates this empty keyboard drain.
+                if let Some(placed) = self.unplaced_locks.take() {
+                    self.last_locks = Some(placed);
+                }
+                return;
+            }
+            let observed = keyboard_text::console_locks().ok();
+            if let (Some(before), Some(after)) = (self.last_locks, observed) {
+                // The current state can disambiguate a K_NUM only if no newer
+                // direct input is already waiting beyond this batch.
+                let hint = if (before ^ after) & 2 != 0
+                    && edges
+                        .iter()
+                        .any(|(key, _)| matches!(key, PendingInput::KeypadNum))
+                    && self.keyboard_events_waiting()
+                {
+                    before
+                } else {
+                    after
+                };
+                let placed = super::freeze_keyboard_locks(edges, before, hint);
+                self.last_locks = Some(placed);
+                self.unplaced_locks = (placed != after).then_some(after);
+            } else {
+                // Non-VT navigation does not require this observation; typing
+                // still reports the real console error when it needs the layout.
+                self.last_locks = observed;
+                self.unplaced_locks = None;
+            }
+        }
+
+        fn keyboard_events_waiting(&self) -> bool {
+            use std::os::fd::AsRawFd;
+            let mut fds: Vec<_> = self
+                .devices
+                .iter()
+                .filter(|(_, _, virtual_pad, _)| !virtual_pad)
+                .map(|(_, dev, _, _)| libc::pollfd {
+                    fd: dev.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            // SAFETY: poll reads and updates exactly the supplied pollfd array.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) };
+            if ready < 0 {
+                crate::note(&format!(
+                    "input        cannot check pending keyboard events: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            ready != 0
         }
 
         pub fn take_device_loss(&mut self) -> bool {
@@ -1412,7 +1457,8 @@ mod linux {
         use std::io::Write;
         let mut vt = std::fs::OpenOptions::new()
             .write(true)
-            .open("/dev/tty1")
+            // Reopen stdin's VT for writing; the test launcher opened it read-only.
+            .open("/proc/self/fd/0")
             .unwrap();
         keyboard
             .emit(&[InputEvent::new(1, 69, 1), InputEvent::new(1, 69, 0)])
@@ -1513,6 +1559,26 @@ mod linux {
             ["", "^", "^1"],
             "filter the unsupported glyph, not the next printable key"
         );
+        // The console has already seen a press which arrived after the
+        // first evdev drain. Its earlier letter must keep its original case,
+        // and the next poll must apply the actual Caps Lock transition once.
+        let earlier = keyboard_text::console_locks().unwrap();
+        keyboard
+            .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+            .unwrap();
+        let mut first = reader.poll();
+        keyboard
+            .emit(&[InputEvent::new(1, 58, 1), InputEvent::new(1, 58, 0)])
+            .unwrap();
+        assert_eq!(keyboard_text::console_locks().unwrap(), earlier ^ 4);
+        reader.finish_lock_batch(&mut first);
+        assert_eq!(reader.last_locks, Some(earlier));
+        assert!(first
+            .into_iter()
+            .filter_map(|(k, _)| k.resolve(true))
+            .any(|e| matches!(e.kind,InputKind::Text(m) if m.locks==Some(earlier))));
+        reader.poll();
+        assert_eq!(reader.last_locks, Some(earlier ^ 4));
         drop(keyboard);
         reader.poll();
         assert!(reader.take_device_loss());
@@ -1946,6 +2012,13 @@ mod tests {
                 stamp,
             )
         };
+        let mut late = [key()];
+        freeze_keyboard_locks(&mut late, 0, 4);
+        assert!(
+            matches!(late.into_iter().next().unwrap().0.resolve(true).unwrap().kind,
+                         InputKind::Text(mods) if mods.locks==Some(0)),
+            "a lock transition absent from this batch cannot precede a drained letter"
+        );
         let mut events = [
             key(),
             toggle(),

@@ -187,6 +187,7 @@ class ReleaseTests(unittest.TestCase):
         menu_dir = ROOT / 'support/menu-core'
         notice = (menu_dir / 'Degauss_Menu.SOURCE.txt').read_text()
         revision = notice.split('Upstream source revision:\n', 1)[1].split()[0]
+        self.assertIsNotNone(re.fullmatch('[0-9a-f]{40}', revision), 'the shipped Menu notice must select a real source revision')
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
         menu_checkout = workflow.split('repository: MiSTer-devel/Menu_MiSTer', 1)[1].split('path:', 1)[0]
         self.assertIn('ref: ${{ steps.menu-source.outputs.sha }}', menu_checkout)
