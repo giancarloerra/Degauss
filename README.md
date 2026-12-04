@@ -287,8 +287,9 @@ folders remain unchanged unless their Rename action is explicitly used.
 With a physical keyboard connected, type directly into native search fields
 and other on-screen text keyboards, such as a folder name. Use **Backspace**
 to delete the last character. The field accepts the same characters as its
-on-screen keyboard, using the Linux console’s printable key bindings. The
-numeric keypad enters digits when Num Lock is active; Degauss text fields
+on-screen keyboard, using the Linux console’s printable key bindings. Hold
+Shift or AltGr on that keyboard for alternate characters. The numeric
+keypad enters digits when Num Lock is active; Degauss text fields
 do not enter terminal escape sequences. Arrows and Enter
 still select on-screen keys, and the gamepad controls work as before.
 

@@ -1082,6 +1082,7 @@ mod linux {
     impl InputReader {
         /// Open every keyboard-capable input device, without grabbing any.
         pub fn open() -> Result<Self> {
+            let before_open = keyboard_text::console_locks().ok();
             let mut devices = Vec::new();
             let mut summaries = Vec::new();
 
@@ -1120,15 +1121,26 @@ mod linux {
                 devices.push((path, device, is_mister_virtual, keys));
             }
 
-            Ok(InputReader {
+            let mut reader = InputReader {
                 devices,
                 summaries,
                 missing_scans: BTreeMap::new(),
                 device_lost: false,
                 last_scan: Instant::now(),
-                last_locks: keyboard_text::console_locks().ok(),
+                last_locks: before_open,
                 unplaced_locks: None,
-            })
+            };
+            reader.finish_open();
+            Ok(reader)
+        }
+
+        fn finish_open(&mut self) {
+            let current = keyboard_text::console_locks().ok();
+            // Sample first, then check the queue. If a key was received
+            // during opening, replay it from the pre-open flags only once.
+            if !self.keyboard_events_waiting() {
+                self.last_locks = current;
+            }
         }
 
         pub fn devices(&self) -> &[DeviceSummary] {
@@ -1357,9 +1369,9 @@ mod linux {
                             PendingInput::KeypadNum | PendingInput::Lock { bit: 2, .. }
                         )
                     });
-                    let split = edges.len();
+                    // Both reads are already merged across devices. Never
+                    // reorder a later read ahead of this device's older keys.
                     edges.append(&mut tail);
-                    merge_by_stamp(edges, split);
                     observed = keyboard_text::console_locks().ok();
                     if !later_num {
                         num_hint = Some(first);
@@ -1411,7 +1423,7 @@ mod linux {
 
     #[cfg(test)]
     #[test]
-    #[ignore = "requires an isolated Linux /dev/input, /dev/uinput, and a real VT on stdin"]
+    #[ignore = "requires a disposable Linux kernel, isolated /dev/input, /dev/uinput, and a real VT on stdin"]
     fn isolated_keyboard_hotplug_to_console_text() {
         use super::{keyboard_text::Composer, InputKind};
         use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent, KeyCode};
@@ -1624,28 +1636,60 @@ mod linux {
         );
         // Exercise a real kernel keymap and accent table in this isolated VT.
         // KT_DEAD,2 is dead_circumflex; Space must emit its literal ASCII mark.
+        #[derive(Clone, Copy)]
         #[repr(C)]
         struct Binding {
             table: u8,
             code: u8,
             symbol: u16,
         }
-        let mut binding = Binding {
-            table: 0,
-            code: 16,
-            symbol: 0,
-        };
-        // SAFETY: these ioctls read/write exactly one initialized kbentry.
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut binding) },
-            0
-        );
-        let saved = binding.symbol;
-        binding.symbol = 0x0402;
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
-            0
-        );
+        struct SavedBinding(Binding);
+        impl SavedBinding {
+            fn capture(code: u8) -> Self {
+                let mut entry = Binding {
+                    table: 0,
+                    code,
+                    symbol: 0,
+                };
+                // SAFETY: the ioctl initializes this one Linux kbentry.
+                assert_eq!(
+                    unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut entry) },
+                    0
+                );
+                Self(entry)
+            }
+            fn set(&self, symbol: u16) {
+                let entry = Binding { symbol, ..self.0 };
+                // SAFETY: the ioctl reads exactly this initialized kbentry.
+                assert_eq!(
+                    unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &entry) },
+                    0
+                );
+            }
+        }
+        impl Drop for SavedBinding {
+            fn drop(&mut self) {
+                // SAFETY: the original entry stays valid through this call.
+                if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &self.0) } != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if std::thread::panicking() {
+                        eprintln!("failed to restore test key binding: {e}");
+                    } else {
+                        panic!("failed to restore test key binding: {e}");
+                    }
+                }
+            }
+        }
+        let original = SavedBinding::capture(16).0.symbol;
+        let interrupted = std::panic::catch_unwind(|| {
+            let temporary = SavedBinding::capture(16);
+            temporary.set(0x0402);
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(SavedBinding::capture(16).0.symbol, original);
+        let binding = SavedBinding::capture(16);
+        binding.set(0x0402);
         let mut type_key = |code, draft: &mut String| {
             keyboard
                 .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
@@ -1672,19 +1716,11 @@ mod linux {
         let mut filtered = String::new();
         let mut observed = Vec::new();
         for symbol in [0x0402, 0x00e9, 0x0031] {
-            binding.symbol = symbol;
-            assert_eq!(
-                unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
-                0
-            );
+            binding.set(symbol);
             type_key(16, &mut filtered);
             observed.push(filtered.clone());
         }
-        binding.symbol = saved;
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
-            0
-        );
+        drop(binding);
         assert_eq!(literal, "^");
         assert_eq!(
             observed,
@@ -1711,21 +1747,8 @@ mod linux {
             .any(|e| matches!(e.kind,InputKind::Text(m) if m.locks==Some(earlier))));
         reader.poll();
         assert_eq!(reader.last_locks, Some(earlier ^ 4));
-        let mut remap = Binding {
-            table: 0,
-            code: 58,
-            symbol: 0,
-        };
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut remap) },
-            0
-        );
-        let saved_control = remap.symbol;
-        remap.symbol = 0x0702; // K_CTRL at the physical Caps Lock position
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &remap) },
-            0
-        );
+        let remap = SavedBinding::capture(58);
+        remap.set(0x0702); // K_CTRL at the physical Caps Lock position
         keyboard
             .emit(
                 &[(58, 1), (16, 1), (16, 0), (58, 0), (16, 1), (16, 0)]
@@ -1747,11 +1770,7 @@ mod linux {
                 }
             }
         }
-        remap.symbol = saved_control;
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &remap) },
-            0
-        );
+        drop(remap);
         assert_eq!(
             controlled, "q",
             "only the Q after releasing the remapped Control enters the draft"
@@ -1761,7 +1780,7 @@ mod linux {
         assert!(reader.take_device_loss());
         assert!(reader.devices().is_empty());
         let mut keypad_keys = AttributeSet::<KeyCode>::new();
-        for code in [69, 79] {
+        for code in [69, 79, 80] {
             keypad_keys.insert(KeyCode(code));
         }
         let mut keypad = VirtualDevice::builder()
@@ -1790,11 +1809,18 @@ mod linux {
                 .unwrap();
         }
         let mut first = Vec::new();
+        // As at start-up, the VT now reflects the queued Num Lock press.
+        // Do not put the observed new flag into the baseline and replay it.
+        reader.finish_open();
         reader.drain_devices(&mut first);
+        // Model a backward wall-clock step without changing the guest or host clock.
+        for (_, stamp) in &mut first {
+            *stamp += Duration::from_secs(5);
+        }
         // A second digit can arrive between the evdev read and the VT
         // flags observation. It does not undo the earlier Num Lock press.
         keypad
-            .emit(&[InputEvent::new(1, 79, 1), InputEvent::new(1, 79, 0)])
+            .emit(&[InputEvent::new(1, 80, 1), InputEvent::new(1, 80, 0)])
             .unwrap();
         reader.finish_lock_batch(&mut first);
         let mut number = String::new();
@@ -1812,7 +1838,7 @@ mod linux {
                 }
             }
         }
-        assert_eq!(number, "11");
+        assert_eq!(number, "12");
         super::clear_frontend_terminal_input().unwrap();
     }
 
