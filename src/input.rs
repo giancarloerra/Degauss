@@ -1268,11 +1268,9 @@ mod linux {
     #[test]
     #[ignore = "requires an isolated Linux /dev/input, /dev/uinput, and a real VT on stdin"]
     fn isolated_keyboard_hotplug_to_console_text() {
-        use super::{
-            keyboard_text::{console_edit, Edit},
-            InputKind,
-        };
+        use super::{keyboard_text::Composer, InputKind};
         use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent, KeyCode};
+        let mut composer = Composer::default();
 
         assert_eq!(
             std::env::var("DEGAUSS_ISOLATED_INPUT_TEST").as_deref(),
@@ -1345,8 +1343,14 @@ mod linux {
             let InputKind::Text(mods) = edge.kind else {
                 panic!("unexpected navigation whilst typing")
             };
-            let edit: Edit = console_edit(edge.key_code, mods).unwrap().unwrap();
-            edit.apply(&mut draft, 20);
+            for edit in composer
+                .console_edits(edge.key_code, mods)
+                .unwrap()
+                .into_iter()
+                .flatten()
+            {
+                edit.apply(&mut draft, 20);
+            }
         }
         assert_eq!(draft, "Q q");
         reader.devices[0].1.ungrab().unwrap();
@@ -1366,10 +1370,16 @@ mod linux {
                     editing = true
                 }
                 InputKind::Navigation(super::KeyEdge::Up(super::Action::Accept)) => {}
-                InputKind::Text(mods) => console_edit(edge.key_code, mods)
-                    .unwrap()
-                    .unwrap()
-                    .apply(&mut text, 20),
+                InputKind::Text(mods) => {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut text, 20);
+                    }
+                }
                 _ => panic!("a queued letter leaked into navigation"),
             }
         }
@@ -1385,7 +1395,12 @@ mod linux {
         for (key, _) in reader.poll() {
             if let Some(edge) = key.resolve(true) {
                 if let InputKind::Text(mods) = edge.kind {
-                    if let Some(edit) = console_edit(edge.key_code, mods).unwrap() {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
                         edit.apply(&mut text, 20);
                     }
                 }
@@ -1414,7 +1429,13 @@ mod linux {
         for (key, _) in reader.poll() {
             if let Some(edge) = key.resolve(true) {
                 if let InputKind::Text(mods) = edge.kind {
-                    edits.extend(console_edit(edge.key_code, mods).unwrap());
+                    edits.extend(
+                        composer
+                            .console_edits(edge.key_code, mods)
+                            .unwrap()
+                            .into_iter()
+                            .flatten(),
+                    );
                 }
             }
         }
@@ -1423,6 +1444,56 @@ mod linux {
             edits.is_empty(),
             "application Num Lock did not enable digit entry: {edits:?}"
         );
+        // Exercise a real kernel keymap and accent table in this isolated VT.
+        // KT_DEAD,2 is dead_circumflex; Space must emit its literal ASCII mark.
+        #[repr(C)]
+        struct Binding {
+            table: u8,
+            code: u8,
+            symbol: u16,
+        }
+        let mut binding = Binding {
+            table: 0,
+            code: 16,
+            symbol: 0,
+        };
+        // SAFETY: these ioctls read/write exactly one initialized kbentry.
+        assert_eq!(
+            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut binding) },
+            0
+        );
+        let saved = binding.symbol;
+        binding.symbol = 0x0402;
+        assert_eq!(
+            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
+            0
+        );
+        let mut literal = String::new();
+        for code in [16, 57] {
+            keyboard
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+            for (key, _) in reader.poll() {
+                if let Some(edge) = key.resolve(true) {
+                    if let InputKind::Text(mods) = edge.kind {
+                        for edit in composer
+                            .console_edits(edge.key_code, mods)
+                            .unwrap()
+                            .into_iter()
+                            .flatten()
+                        {
+                            edit.apply(&mut literal, 20);
+                        }
+                    }
+                }
+            }
+        }
+        binding.symbol = saved;
+        assert_eq!(
+            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
+            0
+        );
+        assert_eq!(literal, "^");
         drop(keyboard);
         reader.poll();
         assert!(reader.take_device_loss());

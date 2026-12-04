@@ -4420,6 +4420,7 @@ pub struct App {
     find_list: ListState,
     name_keyboard_page: NamePage,
     name_keyboard_draft: String,
+    physical_composer: keyboard_text::Composer,
     name_keyboard_list: ListState,
     name_keyboard_purpose: NamePurpose,
     /// Which systems have nothing to play in them, once the card has been
@@ -4977,6 +4978,7 @@ impl App {
             find_list: ListState::new(FIND_CELLS.chars().count(), FIND_CELLS.chars().count()),
             name_keyboard_page: NamePage::Lower,
             name_keyboard_draft: String::new(),
+            physical_composer: keyboard_text::Composer::default(),
             name_keyboard_list: ListState::new(
                 name_keyboard::keys(NamePage::Lower, false).len(),
                 name_keyboard::keys(NamePage::Lower, false).len(),
@@ -15888,6 +15890,7 @@ impl App {
 
     /// Open the grid of letters.
     fn open_find(&mut self, mode: FindMode) {
+        self.physical_composer.clear();
         self.find_mode = mode;
         self.name_keyboard_page = name_keyboard::Page::Lower;
         let cells = if mode == FindMode::Search {
@@ -16021,6 +16024,7 @@ impl App {
     }
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
+        self.physical_composer.clear();
         if purpose == NamePurpose::AiKey {
             self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
         }
@@ -19711,6 +19715,7 @@ impl App {
     }
 
     fn open_scraper_keyboard(&mut self, field: ScraperField) {
+        self.physical_composer.clear();
         self.scraper_keyboard_field = field;
         self.scraper_keyboard_page = ScraperKeyboardPage::Lower;
         self.scraper_keyboard_draft = match field {
@@ -24161,6 +24166,9 @@ impl App {
                 discover_frame = None;
             }
             let (edges, device_lost) = poll_input();
+            if device_lost || !self.keyboard_text_active() {
+                self.physical_composer.clear();
+            }
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
@@ -24189,14 +24197,31 @@ impl App {
                     continue;
                 }
                 let navigation = match input_edge.kind {
-                    InputKind::Navigation(edge) => edge,
+                    InputKind::Navigation(edge) => {
+                        if matches!(edge, KeyEdge::Down(_)) {
+                            self.physical_composer.clear();
+                        }
+                        edge
+                    }
                     InputKind::Text(modifiers) => {
-                        match keyboard_text::console_edit(input_edge.key_code, modifiers) {
-                            Ok(Some(edit)) => self.edit_physical_text(edit),
-                            Ok(None) => {}
-                            Err(error) => self.add_to_message(format!(
-                                "Cannot read the console keyboard layout: {error}"
-                            )),
+                        match self
+                            .physical_composer
+                            .console_edits(input_edge.key_code, modifiers)
+                        {
+                            Ok(edits) => {
+                                for edit in edits.into_iter().flatten() {
+                                    if !self.keyboard_text_active() {
+                                        break;
+                                    }
+                                    self.edit_physical_text(edit);
+                                }
+                            }
+                            Err(error) => {
+                                self.physical_composer.clear();
+                                self.add_to_message(format!(
+                                    "Cannot read the console keyboard layout: {error}"
+                                ));
+                            }
                         }
                         continue;
                     }

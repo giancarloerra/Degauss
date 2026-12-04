@@ -68,7 +68,9 @@ pub fn translate(
     mods: Modifiers,
     mut entry: impl FnMut(u8, u8) -> io::Result<u16>,
     mut locks: impl FnMut() -> io::Result<u8>,
+    dead: &mut Option<char>,
 ) -> io::Result<Option<Edit>> {
+    *dead = None;
     let Some(table) = mods.table() else {
         return Ok(None);
     };
@@ -80,6 +82,18 @@ pub fn translate(
     };
     let mut symbol = entry(table, index)?;
     match symbol >> 8 {
+        4 | 13 => {
+            // KT_DEAD indices from Linux VT k_dead(); KT_DEAD2 contains
+            // the mark itself. Neither inserts a character on this press.
+            const DEAD: &[u8] = b"`'^~\",_U.*=cki#o!?+-)(:n;$@";
+            let value = symbol as u8;
+            *dead = if symbol >> 8 == 4 {
+                DEAD.get(usize::from(value)).copied().map(char::from)
+            } else {
+                Some(char::from(value))
+            };
+            return Ok(None);
+        }
         11 if locks()? & 4 != 0 => symbol = entry(table ^ 1, index)?, // KT_LETTER + Caps Lock
         3 => {
             // KT_PAD, per linux/keyboard.h
@@ -145,24 +159,160 @@ pub(super) fn lock_symbol(code: u16, mods: Modifiers) -> Option<u16> {
     console_entry(mods.table()?, u8::try_from(code).ok()?).ok()
 }
 
-#[cfg(target_os = "linux")]
-pub fn console_edit(code: u16, mods: Modifiers) -> io::Result<Option<Edit>> {
-    translate(code, mods, console_entry, || {
-        mods.locks.map_or_else(console_locks, Ok)
-    })
+/// A dead key belongs to the open physical text editor, not the next dialog.
+#[derive(Default)]
+pub struct Composer(Option<char>);
+
+impl Composer {
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    fn finish(
+        &mut self,
+        dead: Option<char>,
+        edit: Option<Edit>,
+        lookup: impl FnOnce(char, char) -> io::Result<Option<char>>,
+    ) -> io::Result<[Option<Edit>; 2]> {
+        let printable = |ch: char| (' '..='~').contains(&ch).then_some(Edit::Insert(ch));
+        let Some(next) = dead.or(match edit {
+            Some(Edit::Insert(ch)) => Some(ch),
+            _ => None,
+        }) else {
+            if edit == Some(Edit::Backspace) && self.0.take().is_some() {
+                return Ok([None, None]);
+            }
+            return Ok([edit, None]);
+        };
+        let Some(accent) = self.0.take() else {
+            self.0 = dead;
+            return Ok([edit, None]);
+        };
+        // Same order as the VT: the user's table takes precedence. Space
+        // or the same mark makes the accent literal; an unknown pair emits both.
+        let combined =
+            lookup(accent, next)?.or_else(|| (next == ' ' || next == accent).then_some(accent));
+        if dead.is_some() {
+            self.0 = Some(combined.unwrap_or(next));
+            Ok([
+                if combined.is_none() {
+                    printable(accent)
+                } else {
+                    None
+                },
+                None,
+            ])
+        } else if let Some(ch) = combined {
+            Ok([printable(ch), None])
+        } else {
+            Ok([printable(accent), printable(next)])
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn console_edits(&mut self, code: u16, mods: Modifiers) -> io::Result<[Option<Edit>; 2]> {
+        let mut dead = None;
+        let edit = translate(
+            code,
+            mods,
+            console_entry,
+            || mods.locks.map_or_else(console_locks, Ok),
+            &mut dead,
+        )?;
+        self.finish(dead, edit, console_accent)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn console_edits(&mut self, _: u16, _: Modifiers) -> io::Result<[Option<Edit>; 2]> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "not a Linux virtual console",
+        ))
+    }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn console_edit(_: u16, _: Modifiers) -> io::Result<Option<Edit>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not a Linux virtual console",
-    ))
+#[cfg(target_os = "linux")]
+fn console_accent(accent: char, base: char) -> io::Result<Option<char>> {
+    // struct kbdiacrsuc, linux/kd.h. Read only for an actual dead-key sequence.
+    #[repr(C)]
+    struct Table {
+        count: u32,
+        rows: [[u32; 3]; 256],
+    }
+    let mut table = Table {
+        count: 0,
+        rows: [[0; 3]; 256],
+    };
+    // SAFETY: KDGKBDIACRUC writes at most 256 entries into this initialized table.
+    if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4bfa, &mut table) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let rows = table.rows.get(..table.count as usize).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid console accent table size",
+        )
+    })?;
+    rows.iter()
+        .find(|r| r[0] == accent as u32 && r[1] == base as u32)
+        .map(|r| {
+            char::from_u32(r[2]).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid console accent character",
+                )
+            })
+        })
+        .transpose()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_dead_keys_produce_supported_punctuation_without_crossing_fields() {
+        let mut composer = Composer::default();
+        let mut key = |symbol, pair: Option<char>| {
+            let mut dead = None;
+            let edit = translate(
+                16,
+                Modifiers::default(),
+                |_, _| Ok(symbol),
+                || Ok(0),
+                &mut dead,
+            )
+            .unwrap();
+            composer.finish(dead, edit, |_, _| Ok(pair)).unwrap()
+        };
+        assert_eq!(key(0x0402, None), [None, None]);
+        assert_eq!(key(0x0020, None), [Some(Edit::Insert('^')), None]);
+        assert_eq!(key(0x0d5e, None), [None, None]); // KT_DEAD2: literal mark
+        assert_eq!(
+            key(0x0078, None),
+            [Some(Edit::Insert('^')), Some(Edit::Insert('x'))]
+        );
+        key(0x0402, None);
+        assert_eq!(
+            key(0x0065, Some('ê')),
+            [None, None],
+            "do not extend the editor's character set"
+        );
+        key(0x0402, None);
+        assert_eq!(
+            key(0x0020, Some('@')),
+            [Some(Edit::Insert('@')), None],
+            "honour an installed console accent table before the literal rule"
+        );
+        key(0x0402, None);
+        composer.clear();
+        assert_eq!(
+            composer
+                .finish(None, Some(Edit::Insert(' ')), |_, _| unreachable!())
+                .unwrap(),
+            [Some(Edit::Insert(' ')), None]
+        );
+    }
 
     #[test]
     fn layout_held_modifiers_and_lock_state_select_the_character() {
@@ -175,6 +325,7 @@ mod tests {
                     Ok([0x0b61, 0x0b41, 0x0040, 0x0023][usize::from(table)])
                 },
                 || Ok(led),
+                &mut None,
             )
             .unwrap()
         };
@@ -210,14 +361,20 @@ mod tests {
             (0x0200, 0, None),
         ] {
             assert_eq!(
-                translate(76, mods, |_, _| Ok(symbol), || Ok(leds)).unwrap(),
+                translate(76, mods, |_, _| Ok(symbol), || Ok(leds), &mut None).unwrap(),
                 edit.map(Edit::Insert)
             );
         }
         let mut draft = String::from("é");
-        let remove = translate(14, mods, |_, _| unreachable!(), || unreachable!())
-            .unwrap()
-            .unwrap();
+        let remove = translate(
+            14,
+            mods,
+            |_, _| unreachable!(),
+            || unreachable!(),
+            &mut None,
+        )
+        .unwrap()
+        .unwrap();
         for edit in [
             Edit::Insert('a'),
             Edit::Insert('a'),
@@ -238,6 +395,7 @@ mod tests {
             mods,
             |_, _| Err(io::ErrorKind::NotConnected.into()),
             || unreachable!(),
+            &mut None,
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotConnected);
     }
