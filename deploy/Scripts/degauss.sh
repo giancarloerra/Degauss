@@ -290,7 +290,7 @@ status=$?
 # A child terminated by a signal cannot always run its own terminal guard.
 # Discard queued input before another program takes over. Keep its exit status.
 if [ "${status}" -gt 128 ] && [ -t 0 ]; then
-    "${BIN}" --clear-frontend-input || echo "Degauss could not clear its terminal input." >&2
+    "${BIN}" --clear-frontend-input "$@" || echo "Degauss could not clear its terminal input." >&2
 fi
 
 if [ "${status}" != "0" ] && ! { [ "${status}" = "42" ] && [ "${DEGAUSS_NATIVE_SCRIPTS:-}" = "1" ]; }; then

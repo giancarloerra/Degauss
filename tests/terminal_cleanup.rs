@@ -29,7 +29,20 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
     // is the real executable operating on a fresh, isolated pseudo-terminal.
     fs::write(&child,b"#!/bin/sh\nif [ \"$1\" = --clear-frontend-input ]; then exec \"$REAL_FRONTEND\" \"$@\"; fi\nexit \"$CHILD_STATUS\"\n").unwrap();
     fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
-    for status in [0, 42, 137] {
+    for (status, args, quiet, discarded) in [
+        (0, &[][..], true, false),
+        (42, &[][..], true, false),
+        (137, &[][..], true, true),
+        (137, &[][..], false, false),
+        (137, &["--audit"][..], false, false),
+        (137, &["--audit"][..], true, false),
+        (
+            137,
+            &["--validate-catalogue", "unused.toml"][..],
+            true,
+            false,
+        ),
+    ] {
         let (mut m, mut s) = (-1, -1);
         // SAFETY: openpty fills both fds; optional arguments are unused.
         assert_eq!(
@@ -46,6 +59,16 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
         );
         // SAFETY: the two newly opened descriptors each have one owner.
         let (mut master, slave) = unsafe { (File::from_raw_fd(m), File::from_raw_fd(s)) };
+        if quiet {
+            let mut state = std::mem::MaybeUninit::<libc::termios>::uninit();
+            // SAFETY: tcgetattr fills the valid termios for our private PTY.
+            assert_eq!(unsafe { libc::tcgetattr(s, state.as_mut_ptr()) }, 0);
+            let mut state = unsafe { state.assume_init() };
+            state.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+            state.c_cc[libc::VMIN] = 0;
+            state.c_cc[libc::VTIME] = 0;
+            assert_eq!(unsafe { libc::tcsetattr(s, libc::TCSANOW, &state) }, 0);
+        }
         master.write_all(b"keyboard-test\n").unwrap();
         let mut ready = libc::pollfd {
             fd: slave.as_raw_fd(),
@@ -56,6 +79,7 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
         assert_eq!(unsafe { libc::poll(&mut ready, 1, 2000) }, 1);
         let run = Command::new("bash")
             .arg(&shim)
+            .args(args)
             .env("CHILD_STATUS", status.to_string())
             .env("REAL_FRONTEND", env!("CARGO_BIN_EXE_degauss"))
             .env("DEGAUSS_NATIVE_SCRIPTS", "1")
@@ -65,11 +89,13 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
             .unwrap();
         assert_eq!(run.status.code(), Some(status), "{:?}", run.stderr);
         assert!(run.stderr.is_empty(), "{:?}", run.stderr);
-        ready.revents = 0;
+        let mut available: libc::c_int = 0;
+        // SAFETY: FIONREAD writes an integer count, not the input contents.
+        assert_eq!(unsafe { libc::ioctl(s, libc::FIONREAD, &mut available) }, 0);
         assert_eq!(
-            unsafe { libc::poll(&mut ready, 1, 0) },
-            i32::from(status != 137),
-            "normal exits and native script handover must not start an extra cleanup process"
+            available == 0,
+            discarded,
+            "status={status} args={args:?} quiet={quiet}"
         );
     }
     let no_tty = Command::new(env!("CARGO_BIN_EXE_degauss"))

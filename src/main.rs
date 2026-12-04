@@ -259,6 +259,7 @@ impl Args {
     fn interactive_startup(&self) -> bool {
         !self.version
             && !self.clear_frontend_input
+            && self.validate_catalogue.is_none()
             && !self.check_install
             && !self.list_systems
             && !self.report
@@ -965,7 +966,7 @@ verdict      {} problem(s):",
 }
 
 fn run() -> Result<()> {
-    let args = match parse_args() {
+    let mut args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => {
             print!("{USAGE}");
@@ -977,13 +978,18 @@ fn run() -> Result<()> {
         }
     };
 
+    if args.clear_frontend_input {
+        args.clear_frontend_input = false;
+        if args.interactive_startup() {
+            input::clear_interrupted_frontend_input().map_err(|e| {
+                DegaussError::io("clearing frontend terminal input", "/dev/stdin", e)
+            })?;
+        }
+        return Ok(());
+    }
     if args.version {
         println!("degauss {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
-    }
-    if args.clear_frontend_input {
-        return input::clear_frontend_terminal_input()
-            .map_err(|e| DegaussError::io("clearing frontend terminal input", "/dev/stdin", e));
     }
 
     if let Some(path) = &args.validate_catalogue {

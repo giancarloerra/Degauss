@@ -68,7 +68,7 @@ impl HeldModifiers {
 // Linux input-event-codes.h: typing block, space, ISO/international and keypad
 // characters. Esc, Enter, Tab and direction keys retain their navigation actions.
 pub fn is_text_key(code: u16) -> bool {
-    matches!(code, 2..=14 | 16..=27 | 30..=41 | 43..=53 | 55 | 57 | 71..=83 | 86 | 89 | 95 | 98 | 117 | 121 | 124)
+    matches!(code, 2..=14 | 16..=27 | 30..=41 | 43..=53 | 55 | 57 | 71..=83 | 86 | 89 | 95 | 98 | 117 | 121 | 124 | 179 | 180)
 }
 
 pub fn translate(
@@ -106,7 +106,13 @@ pub fn translate(
             // The VT uses the alternate entry only when that table exists.
             // KDGKBENT distinguishes a missing table at index zero only.
             let alternate = entry(table ^ 1, index)?;
-            if alternate != 0x0200 || entry(table ^ 1, 0)? != 0x027f {
+            if alternate == 0x0200 {
+                if entry(table ^ 1, 0)? != 0x027f {
+                    // A hole in an existing table is not an assigned Latin
+                    // control character and supplies no composition input.
+                    return Ok(None);
+                }
+            } else {
                 // The kernel keeps the original Latin handler and takes the
                 // value (not the handler type) of the alternate entry.
                 symbol = alternate & 0xff;
@@ -121,6 +127,8 @@ pub fn translate(
                 11 => b'-',
                 12 => b'*',
                 13 => b'/',
+                18 => b'(',
+                19 => b')',
                 15 | 16 if locks()? & 2 != 0 => {
                     if value == 15 {
                         b','
@@ -142,7 +150,7 @@ pub fn translate(
         _ if symbol & 0xf000 != 0 => char::from_u32(u32::from(symbol ^ 0xf000)),
         _ => None,
     };
-    Ok(ch.filter(|c| !c.is_control()).map(Edit::Insert))
+    Ok(ch.map(Edit::Insert))
 }
 
 #[cfg(target_os = "linux")]
@@ -339,6 +347,10 @@ mod tests {
             "an unsupported base consumes its dead key before the output filter"
         );
         assert_eq!(key(0x0061, None), [Some(Edit::Insert('a')), None]);
+        key(0x0402, None);
+        assert_eq!(key(0x0009, None), [Some(Edit::Insert('^')), None]);
+        assert_eq!(key(0x0065, Some('ê')), [Some(Edit::Insert('e')), None]);
+        assert_eq!(key(0x0009, None), [None, None]);
         assert_eq!(
             key(0x00e9, None),
             [None, None],
@@ -449,6 +461,8 @@ mod tests {
             (0x305, 0, None),
             (0x30a, 0, Some('+')),
             (0x310, 2, Some('.')),
+            (0x312, 0, Some('(')),
+            (0x313, 0, Some(')')),
             (0x0200, 0, None),
         ] {
             assert_eq!(
@@ -475,7 +489,7 @@ mod tests {
             edit.apply(&mut draft, 3);
         }
         assert_eq!(draft, "éa");
-        for code in [16, 25, 57, 14, 76, 86] {
+        for code in [16, 25, 57, 14, 76, 86, 179, 180] {
             assert!(is_text_key(code));
         }
         for code in [1, 15, 28, 96, 103, 105, 108] {
