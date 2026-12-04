@@ -1468,8 +1468,7 @@ mod linux {
             unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
             0
         );
-        let mut literal = String::new();
-        for code in [16, 57] {
+        let mut type_key = |code, draft: &mut String| {
             keyboard
                 .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
                 .unwrap();
@@ -1482,11 +1481,26 @@ mod linux {
                             .into_iter()
                             .flatten()
                         {
-                            edit.apply(&mut literal, 20);
+                            edit.apply(draft, 20);
                         }
                     }
                 }
             }
+        };
+        let mut literal = String::new();
+        for code in [16, 57] {
+            type_key(code, &mut literal);
+        }
+        let mut filtered = String::new();
+        let mut observed = Vec::new();
+        for symbol in [0x0402, 0x00e9, 0x0031] {
+            binding.symbol = symbol;
+            assert_eq!(
+                unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &binding) },
+                0
+            );
+            type_key(16, &mut filtered);
+            observed.push(filtered.clone());
         }
         binding.symbol = saved;
         assert_eq!(
@@ -1494,6 +1508,11 @@ mod linux {
             0
         );
         assert_eq!(literal, "^");
+        assert_eq!(
+            observed,
+            ["", "^", "^1"],
+            "filter the unsupported glyph, not the next printable key"
+        );
         drop(keyboard);
         reader.poll();
         assert!(reader.take_device_loss());

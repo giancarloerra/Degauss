@@ -117,11 +117,15 @@ pub fn translate(
         }
         _ => {}
     }
-    let c = symbol as u8;
-    Ok(
-        (matches!(symbol >> 8, 0 | 11 | 0xf0) && (b' '..=b'~').contains(&c))
-            .then(|| Edit::Insert(char::from(c))),
-    )
+    // KDGKBENT returns U(keysym), XOR 0xf000, for a Unicode binding.
+    // An unsupported glyph still consumes a pending accent. Filter only
+    // the resulting characters, never a printable input to composition.
+    let ch = match symbol >> 8 {
+        0 | 11 => Some(char::from(symbol as u8)),
+        _ if symbol & 0xf000 != 0 => char::from_u32(u32::from(symbol ^ 0xf000)),
+        _ => None,
+    };
+    Ok(ch.filter(|c| !c.is_control()).map(Edit::Insert))
 }
 
 #[cfg(target_os = "linux")]
@@ -186,7 +190,14 @@ impl Composer {
         };
         let Some(accent) = self.0.take() else {
             self.0 = dead;
-            return Ok([edit, None]);
+            return Ok([
+                if dead.is_none() {
+                    printable(next)
+                } else {
+                    None
+                },
+                None,
+            ]);
         };
         // Same order as the VT: the user's table takes precedence. Space
         // or the same mark makes the accent literal; an unknown pair emits both.
@@ -303,6 +314,24 @@ mod tests {
             key(0x0020, Some('@')),
             [Some(Edit::Insert('@')), None],
             "honour an installed console accent table before the literal rule"
+        );
+        key(0x0402, None);
+        assert_eq!(
+            key(0x00e9, None),
+            [Some(Edit::Insert('^')), None],
+            "an unsupported base consumes its dead key before the output filter"
+        );
+        assert_eq!(key(0x0061, None), [Some(Edit::Insert('a')), None]);
+        assert_eq!(
+            key(0x00e9, None),
+            [None, None],
+            "standalone non-ASCII still does not enter the editor"
+        );
+        key(0x0402, None);
+        assert_eq!(
+            key(0x854c, None),
+            [Some(Edit::Insert('^')), None],
+            "a Unicode binding consumes the accent, too"
         );
         key(0x0402, None);
         composer.clear();
