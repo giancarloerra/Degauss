@@ -1219,6 +1219,12 @@ mod linux {
             }
 
             let mut edges = Vec::new();
+            self.drain_devices(&mut edges);
+            self.finish_lock_batch(&mut edges);
+            edges
+        }
+
+        fn drain_devices(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
             let mut disconnected = Vec::new();
             for (path, device, is_mister_virtual, keys) in &mut self.devices {
                 let direct_text = !*is_mister_virtual;
@@ -1307,9 +1313,8 @@ mod linux {
                         }
                     }
                 }
-                merge_by_stamp(&mut edges, drained);
+                merge_by_stamp(edges, drained);
             }
-            self.finish_lock_batch(&mut edges);
             if !disconnected.is_empty() {
                 self.device_lost = true;
                 self.devices
@@ -1320,10 +1325,9 @@ mod linux {
                     self.missing_scans.remove(&path);
                 }
             }
-            edges
         }
 
-        fn finish_lock_batch(&mut self, edges: &mut [(PendingInput, SystemTime)]) {
+        fn finish_lock_batch(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
             if !edges
                 .iter()
                 .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
@@ -1334,21 +1338,39 @@ mod linux {
                 }
                 return;
             }
-            let observed = keyboard_text::console_locks().ok();
-            if let (Some(before), Some(after)) = (self.last_locks, observed) {
-                // The current state can disambiguate a K_NUM only if no newer
-                // direct input is already waiting beyond this batch.
-                let hint = if (before ^ after) & 2 != 0
+            let mut observed = keyboard_text::console_locks().ok();
+            let mut num_hint = None;
+            if let (Some(before), Some(first)) = (self.last_locks, observed) {
+                if (before ^ first) & 2 != 0
                     && edges
                         .iter()
                         .any(|(key, _)| matches!(key, PendingInput::KeypadNum))
                     && self.keyboard_events_waiting()
                 {
-                    before
-                } else {
-                    after
-                };
-                let placed = super::freeze_keyboard_locks(edges, before, hint);
+                    // Read the queued events once. A digit waiting behind Num
+                    // Lock cannot invalidate the flags observed for that key.
+                    let mut tail = Vec::new();
+                    self.drain_devices(&mut tail);
+                    let later_num = tail.iter().any(|(key, _)| {
+                        matches!(
+                            key,
+                            PendingInput::KeypadNum | PendingInput::Lock { bit: 2, .. }
+                        )
+                    });
+                    let split = edges.len();
+                    edges.append(&mut tail);
+                    merge_by_stamp(edges, split);
+                    observed = keyboard_text::console_locks().ok();
+                    if !later_num {
+                        num_hint = Some(first);
+                    } else if self.keyboard_events_waiting() {
+                        // A further lock may still be beyond this bounded read.
+                        num_hint = Some(before);
+                    }
+                }
+            }
+            if let (Some(before), Some(after)) = (self.last_locks, observed) {
+                let placed = super::freeze_keyboard_locks(edges, before, num_hint.unwrap_or(after));
                 self.last_locks = Some(placed);
                 self.unplaced_locks = (placed != after).then_some(after);
             } else {
@@ -1767,8 +1789,16 @@ mod linux {
                 .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
                 .unwrap();
         }
+        let mut first = Vec::new();
+        reader.drain_devices(&mut first);
+        // A second digit can arrive between the evdev read and the VT
+        // flags observation. It does not undo the earlier Num Lock press.
+        keypad
+            .emit(&[InputEvent::new(1, 79, 1), InputEvent::new(1, 79, 0)])
+            .unwrap();
+        reader.finish_lock_batch(&mut first);
         let mut number = String::new();
-        for (key, _) in reader.poll() {
+        for (key, _) in first.into_iter().chain(reader.poll()) {
             if let Some(edge) = key.resolve(true) {
                 if let InputKind::Text(mods) = edge.kind {
                     for edit in composer
@@ -1782,7 +1812,7 @@ mod linux {
                 }
             }
         }
-        assert_eq!(number, "1");
+        assert_eq!(number, "11");
         super::clear_frontend_terminal_input().unwrap();
     }
 
