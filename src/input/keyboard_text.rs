@@ -24,36 +24,44 @@ impl Edit {
 /// Left/right variants stay separate so releasing one Shift does not release both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
-    held: u8,
+    held: u16,
     pub locks: Option<u8>,
 }
 
 impl Modifiers {
-    const KEYS: [u16; 8] = [42, 54, 100, 29, 97, 56, 125, 126];
-
-    pub fn from_held(mut down: impl FnMut(u16) -> bool) -> Self {
-        let mut state = Self::default();
-        for (bit, code) in Self::KEYS.into_iter().enumerate() {
-            if down(code) {
-                state.held |= 1 << bit;
-            }
-        }
-        state
-    }
-
-    pub fn update(&mut self, code: u16, value: i32) {
-        if let Some(bit) = Self::KEYS.iter().position(|key| *key == code) {
-            match value {
-                1 => self.held |= 1 << bit,
-                0 => self.held &= !(1 << bit),
-                _ => {}
-            }
-        }
-    }
-
     fn table(self) -> Option<u8> {
-        // Ctrl, left Alt and Super are shortcuts, not text. Right Alt is AltGr.
-        (self.held & !7 == 0).then(|| u8::from(self.held & 3 != 0) | ((self.held & 4) >> 1))
+        // Linux KG_SHIFT, KG_ALTGR, KG_SHIFTL and KG_SHIFTR select
+        // printable layers. Ctrl, ordinary Alt and Super are shortcuts.
+        (self.held & !0x33 == 0).then_some(self.held as u8)
+    }
+}
+
+/// Keep physical press identity, but use the active console map for its role.
+#[derive(Default)]
+pub(super) struct HeldModifiers(Vec<(u16, u16)>);
+
+impl HeldModifiers {
+    pub(super) fn record(&mut self, code: u16, value: i32, binding: Option<u16>) {
+        if value == 0 {
+            self.0.retain(|(key, _)| *key != code);
+            return;
+        }
+        if value != 1 || self.0.iter().any(|(key, _)| *key == code) {
+            return;
+        }
+        let mask = match binding {
+            Some(sym @ 0x0700..=0x0707) => 1 << (sym & 0xff),
+            Some(0x0708) => 1, // KG_CAPSSHIFT is the normal Shift layer.
+            _ if matches!(code, 125 | 126) => 0x100, // Degauss reserves Super shortcuts.
+            _ => return,
+        };
+        self.0.push((code, mask));
+    }
+    pub(super) fn state(&self) -> Modifiers {
+        Modifiers {
+            held: self.0.iter().fold(0, |mask, (_, b)| mask | b),
+            locks: None,
+        }
     }
 }
 
@@ -99,7 +107,9 @@ pub fn translate(
             // KDGKBENT distinguishes a missing table at index zero only.
             let alternate = entry(table ^ 1, index)?;
             if alternate != 0x0200 || entry(table ^ 1, 0)? != 0x027f {
-                symbol = alternate;
+                // The kernel keeps the original Latin handler and takes the
+                // value (not the handler type) of the alternate entry.
+                symbol = alternate & 0xff;
             }
         }
         3 => {
@@ -166,8 +176,8 @@ pub(super) fn console_locks() -> io::Result<u8> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn lock_symbol(code: u16, mods: Modifiers) -> Option<u16> {
-    console_entry(mods.table()?, u8::try_from(code).ok()?).ok()
+pub(super) fn bound_symbol(code: u16, mods: Modifiers) -> Option<u16> {
+    console_entry(mods.held as u8, u8::try_from(code).ok()?).ok()
 }
 
 /// A dead key belongs to the open physical text editor, not the next dialog.
@@ -365,25 +375,43 @@ mod tests {
             )
             .unwrap()
         };
-        let mut s = Modifiers::default();
-        assert_eq!(get(s, 0), Some(Edit::Insert('a'))); // alternate layout at KEY_Q
-        assert_eq!(get(s, 4), Some(Edit::Insert('A')));
-        s.update(42, 1);
-        s.update(54, 1);
-        s.update(42, 0);
-        assert_eq!(get(s, 0), Some(Edit::Insert('A')));
-        assert_eq!(get(s, 4), Some(Edit::Insert('a')));
-        s.update(100, 1);
-        assert_eq!(get(s, 0), Some(Edit::Insert('#')));
-        s.update(54, 0);
-        assert_eq!(get(s, 0), Some(Edit::Insert('@')));
+        let mut held = HeldModifiers::default();
+        assert_eq!(get(held.state(), 0), Some(Edit::Insert('a')));
+        assert_eq!(get(held.state(), 4), Some(Edit::Insert('A')));
+        held.record(42, 1, Some(0x0700));
+        held.record(54, 1, Some(0x0700));
+        held.record(42, 0, None);
+        assert_eq!(get(held.state(), 0), Some(Edit::Insert('A')));
+        assert_eq!(get(held.state(), 4), Some(Edit::Insert('a')));
+        held.record(100, 1, Some(0x0701));
+        assert_eq!(get(held.state(), 0), Some(Edit::Insert('#')));
+        held.record(54, 0, None);
+        assert_eq!(get(held.state(), 0), Some(Edit::Insert('@')));
+        for (key, role) in [
+            (29, 0x0702),
+            (97, 0x0702),
+            (58, 0x0702),
+            (56, 0x0703),
+            (125, 0x0200),
+            (126, 0x0200),
+        ] {
+            let mut down = HeldModifiers::default();
+            down.record(key, 1, Some(role));
+            assert_eq!(get(down.state(), 0), None);
+            down.record(key, 0, None);
+            assert_eq!(get(down.state(), 0), Some(Edit::Insert('a')));
+        }
         assert_eq!(
-            get(Modifiers::from_held(|k| k == 100), 0),
+            translate(
+                16,
+                Modifiers::default(),
+                |table, _| Ok(if table == 0 { 0x0b71 } else { 0x0840 }),
+                || Ok(4),
+                &mut None
+            )
+            .unwrap(),
             Some(Edit::Insert('@'))
         );
-        for key in [29, 97, 56, 125, 126] {
-            assert_eq!(get(Modifiers::from_held(|k| k == key), 0), None);
-        }
         let caps_without_entry = |table_marker| {
             translate(
                 16,

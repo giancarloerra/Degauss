@@ -16305,20 +16305,25 @@ impl App {
             && self.index_terminal.is_none()
     }
 
-    fn edit_physical_text(&mut self, edit: TextEdit) {
+    fn physical_text_edits(&mut self, edits: impl IntoIterator<Item = TextEdit>) {
         self.last_input = Instant::now();
         self.cancel_pending_saver_on_input();
-        match self.screen {
-            Screen::Find => self.edit_search_text(edit),
-            Screen::NameKeyboard => self.edit_name_text(edit),
-            Screen::ScraperKeyboard => self.edit_scraper_text(edit),
-            Screen::ThemeEditor => {
-                if let Some(editor) = &mut self.theme_editor {
-                    editor.edit_name_text(edit);
-                    self.sync_theme_editor();
-                }
+        for edit in edits {
+            if !self.keyboard_text_active() {
+                break;
             }
-            _ => {}
+            match self.screen {
+                Screen::Find => self.edit_search_text(edit),
+                Screen::NameKeyboard => self.edit_name_text(edit),
+                Screen::ScraperKeyboard => self.edit_scraper_text(edit),
+                Screen::ThemeEditor => {
+                    if let Some(editor) = &mut self.theme_editor {
+                        editor.edit_name_text(edit);
+                        self.sync_theme_editor();
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -24179,6 +24184,7 @@ impl App {
                 ini_chord.reset_for_device_loss();
                 repeater.clear_all();
             }
+            let mut terminal_input_cleared = false;
             for (key, at) in edges {
                 self.poll_controller_report(now, true);
                 if self.controllers.reset_input {
@@ -24204,18 +24210,21 @@ impl App {
                         edge
                     }
                     InputKind::Text(modifiers) => {
+                        if !terminal_input_cleared {
+                            if let Err(error) = crate::input::clear_frontend_terminal_input() {
+                                self.physical_composer.clear();
+                                self.add_to_message(format!(
+                                    "Cannot clear the frontend terminal input: {error}"
+                                ));
+                                continue;
+                            }
+                            terminal_input_cleared = true;
+                        }
                         match self
                             .physical_composer
                             .console_edits(input_edge.key_code, modifiers)
                         {
-                            Ok(edits) => {
-                                for edit in edits.into_iter().flatten() {
-                                    if !self.keyboard_text_active() {
-                                        break;
-                                    }
-                                    self.edit_physical_text(edit);
-                                }
-                            }
+                            Ok(edits) => self.physical_text_edits(edits.into_iter().flatten()),
                             Err(error) => {
                                 self.physical_composer.clear();
                                 self.add_to_message(format!(

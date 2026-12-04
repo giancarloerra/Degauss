@@ -15033,12 +15033,12 @@ fn run_paged_theme_name_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(app.theme_editor.as_ref().unwrap().mode, EditorMode::Name);
     assert!(app.keyboard_text_active());
     let original_name = app.theme_editor.as_ref().unwrap().name.clone();
-    app.edit_physical_text(TextEdit::Insert('Q'));
+    app.physical_text_edits([TextEdit::Insert('Q')]);
     assert_eq!(
         app.theme_editor.as_ref().unwrap().name,
         format!("{original_name}Q")
     );
-    app.edit_physical_text(TextEdit::Backspace);
+    app.physical_text_edits([TextEdit::Backspace]);
     assert_eq!(app.theme_editor.as_ref().unwrap().name, original_name);
     assert_eq!(
         app.theme_editor.as_ref().unwrap().name_page,
@@ -15659,8 +15659,15 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(app.keyboard_text_active());
     app.start_manual_attract_mode();
     assert!(app.saver_job.is_some());
+    app.physical_text_edits([]);
+    assert!(
+        app.saver_job.is_none() && !app.manual_attract_mode,
+        "a dead-key press is activity before it emits a character"
+    );
+    app.start_manual_attract_mode();
+    assert!(app.saver_job.is_some());
     for c in "Second ".chars() {
-        app.edit_physical_text(TextEdit::Insert(c));
+        app.physical_text_edits([TextEdit::Insert(c)]);
     }
     assert!(app.saver_job.is_none() && !app.manual_attract_mode);
     app.poll_saver_job();
@@ -15668,15 +15675,15 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(app.filter, "Second ");
     assert_eq!(app.here.len(), 1);
     assert!(app.here[0].name.contains("Second"));
-    app.edit_physical_text(TextEdit::Backspace);
+    app.physical_text_edits([TextEdit::Backspace]);
     assert_eq!(app.filter, "Second");
     app.explore.active = true;
-    app.edit_physical_text(TextEdit::Backspace);
+    app.physical_text_edits([TextEdit::Backspace]);
     assert_eq!(app.explore.query.title, "Secon");
     app.explore.active = false;
     app.open_name_keyboard(NamePurpose::HomeFolder, String::new());
     for c in "Q p3/".chars() {
-        app.edit_physical_text(TextEdit::Insert(c));
+        app.physical_text_edits([TextEdit::Insert(c)]);
     }
     assert_eq!(app.name_keyboard_draft, "Q p3");
     app.message = Some("A modal owns input".into());
@@ -15686,26 +15693,26 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         NamePurpose::AiQuickQuestion,
         "a".repeat(guides::PROMPT_TEXT_LIMIT),
     );
-    app.edit_physical_text(TextEdit::Insert('b'));
+    app.physical_text_edits([TextEdit::Insert('b')]);
     assert_eq!(app.name_keyboard_draft.len(), guides::PROMPT_TEXT_LIMIT);
     app.open_name_keyboard(NamePurpose::UnlockKiosk, String::new());
     for c in "a1 2".chars() {
-        app.edit_physical_text(TextEdit::Insert(c));
+        app.physical_text_edits([TextEdit::Insert(c)]);
     }
     assert_eq!(app.name_keyboard_draft, "12");
     app.open_scraper_keyboard(ScraperField::Password);
     app.scraper_keyboard_draft.clear();
     for c in "Q p?".chars() {
-        app.edit_physical_text(TextEdit::Insert(c));
+        app.physical_text_edits([TextEdit::Insert(c)]);
     }
     assert_eq!(
         scraper_draft_display(ScraperField::Password, &app.scraper_keyboard_draft),
         "****"
     );
-    app.edit_physical_text(TextEdit::Backspace);
+    app.physical_text_edits([TextEdit::Backspace]);
     assert_eq!(app.scraper_keyboard_draft, "Q p");
     app.scraper_keyboard_draft = "a".repeat(256);
-    app.edit_physical_text(TextEdit::Insert('b'));
+    app.physical_text_edits([TextEdit::Insert('b')]);
     assert_eq!(app.scraper_keyboard_draft.len(), 256);
     app.ui.hide().unwrap();
 }
