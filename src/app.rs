@@ -4421,6 +4421,8 @@ pub struct App {
     name_keyboard_page: NamePage,
     name_keyboard_draft: String,
     physical_composer: keyboard_text::Composer,
+    physical_text_generation: u64,
+    physical_text_screen: Option<Screen>,
     name_keyboard_list: ListState,
     name_keyboard_purpose: NamePurpose,
     /// Which systems have nothing to play in them, once the card has been
@@ -4979,6 +4981,8 @@ impl App {
             name_keyboard_page: NamePage::Lower,
             name_keyboard_draft: String::new(),
             physical_composer: keyboard_text::Composer::default(),
+            physical_text_generation: 0,
+            physical_text_screen: None,
             name_keyboard_list: ListState::new(
                 name_keyboard::keys(NamePage::Lower, false).len(),
                 name_keyboard::keys(NamePage::Lower, false).len(),
@@ -15890,7 +15894,7 @@ impl App {
 
     /// Open the grid of letters.
     fn open_find(&mut self, mode: FindMode) {
-        self.physical_composer.clear();
+        self.new_physical_text_field();
         self.find_mode = mode;
         self.name_keyboard_page = name_keyboard::Page::Lower;
         let cells = if mode == FindMode::Search {
@@ -16024,7 +16028,7 @@ impl App {
     }
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
-        self.physical_composer.clear();
+        self.new_physical_text_field();
         if purpose == NamePurpose::AiKey {
             self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
         }
@@ -16303,6 +16307,20 @@ impl App {
             && !self.web_writing()
             && self.build.is_none()
             && self.index_terminal.is_none()
+    }
+
+    fn new_physical_text_field(&mut self) {
+        self.physical_text_generation = self.physical_text_generation.wrapping_add(1);
+        self.physical_composer.clear();
+    }
+
+    fn physical_text_field(&mut self) -> Option<u64> {
+        let screen = self.keyboard_text_active().then_some(self.screen);
+        if self.physical_text_screen != screen {
+            self.physical_text_screen = screen;
+            self.new_physical_text_field();
+        }
+        screen.map(|_| self.physical_text_generation)
     }
 
     fn physical_text_edits(&mut self, edits: impl IntoIterator<Item = TextEdit>) {
@@ -19720,7 +19738,7 @@ impl App {
     }
 
     fn open_scraper_keyboard(&mut self, field: ScraperField) {
-        self.physical_composer.clear();
+        self.new_physical_text_field();
         self.scraper_keyboard_field = field;
         self.scraper_keyboard_page = ScraperKeyboardPage::Lower;
         self.scraper_keyboard_draft = match field {
@@ -24171,9 +24189,10 @@ impl App {
                 discover_frame = None;
             }
             let (edges, device_lost) = poll_input();
-            if device_lost || !self.keyboard_text_active() {
-                self.physical_composer.clear();
+            if device_lost {
+                self.new_physical_text_field();
             }
+            let _ = self.physical_text_field();
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
@@ -24192,7 +24211,7 @@ impl App {
                     ini_chord.reset_for_device_loss();
                     self.controllers.reset_input = false;
                 }
-                let Some(input_edge) = key.resolve(self.keyboard_text_active()) else {
+                let Some(input_edge) = key.resolve_in(self.physical_text_field()) else {
                     continue;
                 };
                 if !input_edge.controller

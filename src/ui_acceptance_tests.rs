@@ -15714,6 +15714,27 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.scraper_keyboard_draft = "a".repeat(256);
     app.physical_text_edits([TextEdit::Insert('b')]);
     assert_eq!(app.scraper_keyboard_draft.len(), 256);
+    let route = Rc::new(crate::input::KeyboardRoute::default());
+    let backspace = |value| crate::input::PendingInput::Keyboard {
+        route: Rc::clone(&route),
+        code: 14,
+        value,
+        modifiers: crate::input::keyboard_text::Modifiers::default(),
+        node: Some(1),
+    };
+    app.open_name_keyboard(NamePurpose::HomeFolder, "First".into());
+    let first = app.physical_text_field();
+    assert!(first.is_some() && backspace(1).resolve_in(first).is_some());
+    assert!(backspace(2).resolve_in(app.physical_text_field()).is_some());
+    app.open_name_keyboard(NamePurpose::HomeFolder, "Second".into());
+    let second = app.physical_text_field();
+    assert_ne!(first, second);
+    assert!(backspace(2).resolve_in(second).is_none());
+    assert_eq!(app.name_keyboard_draft, "Second");
+    assert!(backspace(0).resolve_in(second).is_none());
+    assert!(backspace(1).resolve_in(second).is_some());
+    app.open_scraper_keyboard(ScraperField::Password);
+    assert!(backspace(2).resolve_in(app.physical_text_field()).is_none());
     app.ui.hide().unwrap();
 }
 

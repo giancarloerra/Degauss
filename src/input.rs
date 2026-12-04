@@ -760,7 +760,12 @@ impl PendingInput {
         }
     }
 
-    pub fn resolve(self, typing: bool) -> Option<InputEdge> {
+    #[cfg(test)]
+    fn resolve(self, typing: bool) -> Option<InputEdge> {
+        self.resolve_in(typing.then_some(0))
+    }
+
+    pub fn resolve_in(self, field: Option<u64>) -> Option<InputEdge> {
         match self {
             Self::Navigation(edge) => Some(edge),
             Self::Lock { .. } | Self::KeypadNum(_) | Self::NumLamp(..) => None,
@@ -770,7 +775,7 @@ impl PendingInput {
                 value,
                 modifiers,
                 node,
-            } => route.event(code, value, typing, false, modifiers, node),
+            } => route.event(code, value, field, false, modifiers, node),
         }
     }
 }
@@ -857,7 +862,7 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
 /// particular, a key already held while browsing cannot edit a new field.
 #[derive(Default)]
 pub struct KeyboardRoute {
-    typing_keys: RefCell<Vec<u16>>,
+    typing_keys: RefCell<Vec<(u16, u64)>>,
 }
 
 impl KeyboardRoute {
@@ -865,25 +870,34 @@ impl KeyboardRoute {
         &self,
         code: u16,
         value: i32,
-        typing: bool,
+        field: Option<u64>,
         controller: bool,
         modifiers: keyboard_text::Modifiers,
         source_node: Option<u16>,
     ) -> Option<InputEdge> {
         let mut held = self.typing_keys.borrow_mut();
-        let was_text = held.contains(&code);
-        if value == 0 && was_text {
-            held.retain(|key| *key != code);
-            return None;
-        }
-        let (kind, physical_button) = if typing
-            && !controller
-            && keyboard_text::is_text_key(code)
-            && (value == 1 || (value == 2 && was_text))
-        {
-            if !was_text {
-                held.push(code);
+        let original = held.iter().position(|(key, _)| *key == code);
+        if value == 0 {
+            if let Some(index) = original {
+                held.swap_remove(index);
+                return None;
             }
+        }
+        let edit = !controller
+            && keyboard_text::is_text_key(code)
+            && field.is_some_and(|field| {
+                if value == 1 {
+                    if let Some(index) = original {
+                        held[index].1 = field;
+                    } else {
+                        held.push((code, field));
+                    }
+                    true
+                } else {
+                    value == 2 && original.is_some_and(|index| held[index].1 == field)
+                }
+            });
+        let (kind, physical_button) = if edit {
             (InputKind::Text(modifiers), None)
         } else {
             let action = action_for_key(code)?;
@@ -1368,14 +1382,10 @@ mod linux {
                                 },
                                 at,
                             ));
-                        } else if let Some(input) = keys.route.event(
-                            code,
-                            value,
-                            false,
-                            *is_mister_virtual,
-                            modifiers,
-                            node,
-                        ) {
+                        } else if let Some(input) =
+                            keys.route
+                                .event(code, value, None, *is_mister_virtual, modifiers, node)
+                        {
                             edges.push((PendingInput::Navigation(input), at));
                         }
                     }
@@ -1408,12 +1418,12 @@ mod linux {
             let mut observed = keyboard_text::console_locks().ok();
             let mut num_hint = None;
             if let (Some(before), Some(first)) = (self.last_locks, observed) {
-                if (before ^ first) & 2 != 0
+                let changed = before ^ first;
+                let num_change = changed & 2 != 0
                     && edges
                         .iter()
-                        .any(|(key, _)| matches!(key, PendingInput::KeypadNum(_)))
-                    && self.keyboard_events_waiting()
-                {
+                        .any(|(key, _)| matches!(key, PendingInput::KeypadNum(_)));
+                if (changed & 4 != 0 || num_change) && self.keyboard_events_waiting() {
                     // Read the queued events once. A digit waiting behind Num
                     // Lock cannot invalidate the flags observed for that key.
                     let mut tail = Vec::new();
@@ -1803,7 +1813,7 @@ mod linux {
         );
         // The console has already seen a press which arrived after the
         // first evdev drain. Its earlier letter must keep its original case,
-        // and the next poll must apply the actual Caps Lock transition once.
+        // and subsequent input must see the actual Caps Lock transition once.
         let earlier = keyboard_text::console_locks().unwrap();
         keyboard
             .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
@@ -1814,7 +1824,7 @@ mod linux {
             .unwrap();
         assert_eq!(keyboard_text::console_locks().unwrap(), earlier ^ 4);
         reader.finish_lock_batch(&mut first);
-        assert_eq!(reader.last_locks, Some(earlier));
+        assert_eq!(reader.last_locks, Some(earlier ^ 4));
         assert!(first
             .into_iter()
             .filter_map(|(k, _)| k.resolve(true))
@@ -1870,37 +1880,43 @@ mod linux {
             .iter()
             .position(|(_, d, _, _)| d.name() == Some("Degauss isolated Caps keyboard"))
             .unwrap();
-        let already_drained = reader.devices.remove(a);
         let stroke = |dev: &mut VirtualDevice, code| {
             dev.emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
                 .unwrap();
         };
-        stroke(&mut keyboard, 69);
-        std::thread::sleep(Duration::from_millis(2));
-        stroke(&mut caps_board, 58);
-        std::thread::sleep(Duration::from_millis(2));
-        stroke(&mut keyboard, 16);
-        let mut interleaved = Vec::new();
-        reader.drain_devices(&mut interleaved);
-        reader.devices.insert(a, already_drained);
-        reader.finish_lock_batch(&mut interleaved);
-        let decoded: Vec<_> = interleaved
-            .into_iter()
-            .filter_map(|(key, _)| {
-                let edge = key.resolve(true)?;
-                if let InputKind::Text(mods) = edge.kind {
-                    return Some(composer.console_edits(edge.key_code, mods).unwrap());
-                }
-                None
-            })
-            .flatten()
-            .flatten()
-            .collect();
-        assert_eq!(decoded, [super::keyboard_text::Edit::Insert('Q')]);
-        stroke(&mut caps_board, 58);
-        stroke(&mut keyboard, 69);
-        reader.poll();
-        assert_eq!(keyboard_text::console_locks().unwrap() & 6, 0);
+        for with_num in [true, false] {
+            let already_drained = reader.devices.remove(a);
+            if with_num {
+                stroke(&mut keyboard, 69);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            stroke(&mut caps_board, 58);
+            std::thread::sleep(Duration::from_millis(2));
+            stroke(&mut keyboard, 16);
+            let mut interleaved = Vec::new();
+            reader.drain_devices(&mut interleaved);
+            reader.devices.insert(a, already_drained);
+            reader.finish_lock_batch(&mut interleaved);
+            let decoded: Vec<_> = interleaved
+                .into_iter()
+                .filter_map(|(key, _)| {
+                    let edge = key.resolve(true)?;
+                    if let InputKind::Text(mods) = edge.kind {
+                        return Some(composer.console_edits(edge.key_code, mods).unwrap());
+                    }
+                    None
+                })
+                .flatten()
+                .flatten()
+                .collect();
+            assert_eq!(decoded, [super::keyboard_text::Edit::Insert('Q')]);
+            stroke(&mut caps_board, 58);
+            if with_num {
+                stroke(&mut keyboard, 69);
+            }
+            reader.poll();
+            assert_eq!(keyboard_text::console_locks().unwrap() & 6, 0);
+        }
         drop(caps_board);
         reader.poll();
         drop(keyboard);
@@ -2507,12 +2523,12 @@ mod tests {
     #[test]
     fn text_shortcuts_stay_with_the_press_that_started_them() {
         let route = KeyboardRoute::default();
-        let kind = |code, value, typing, controller| {
+        let kind = |code, value, typing: bool, controller| {
             route
                 .event(
                     code,
                     value,
-                    typing,
+                    typing.then_some(0),
                     controller,
                     keyboard_text::Modifiers::default(),
                     Some(3),
