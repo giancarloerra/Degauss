@@ -15643,9 +15643,14 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(!app.keyboard_text_active());
     app.open_find(FindMode::Search);
     assert!(app.keyboard_text_active());
+    app.start_manual_attract_mode();
+    assert!(app.saver_job.is_some());
     for c in "Second ".chars() {
         app.edit_physical_text(TextEdit::Insert(c));
     }
+    assert!(app.saver_job.is_none() && !app.manual_attract_mode);
+    app.poll_saver_job();
+    assert_eq!(app.screen, Screen::Find);
     assert_eq!(app.filter, "Second ");
     assert_eq!(app.here.len(), 1);
     assert!(app.here[0].name.contains("Second"));

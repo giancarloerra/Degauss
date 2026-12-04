@@ -6672,6 +6672,14 @@ impl App {
         self.dirty = true;
     }
 
+    fn cancel_pending_saver_on_input(&mut self) {
+        if let Some(job) = self.saver_job.take() {
+            job.cancel();
+            self.saver_attract_candidates = None;
+            self.manual_attract_mode = false;
+        }
+    }
+
     fn leave_screensaver(&mut self) {
         if let Some(job) = self.saver_job.take() {
             job.cancel();
@@ -16293,6 +16301,7 @@ impl App {
 
     fn edit_physical_text(&mut self, edit: TextEdit) {
         self.last_input = Instant::now();
+        self.cancel_pending_saver_on_input();
         match self.screen {
             Screen::Find => self.edit_search_text(edit),
             Screen::NameKeyboard => self.edit_name_text(edit),
@@ -21194,13 +21203,7 @@ impl App {
             self.leave_screensaver();
             return None;
         }
-        if let Some(job) = self.saver_job.take() {
-            // A button pressed while initial pictures are loading keeps the
-            // current screen. The idle attempt cannot appear afterward.
-            job.cancel();
-            self.saver_attract_candidates = None;
-            self.manual_attract_mode = false;
-        }
+        self.cancel_pending_saver_on_input();
         if self.screen == Screen::Splash {
             // Nobody should have to wait for a logo.
             let _ = action;

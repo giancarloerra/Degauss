@@ -145,11 +145,20 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SOURCE }}
 
+      - name: Read the Menu source revision from the selected release
+        id: menu-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(sed -n '/^Upstream source revision:$/ { n; s/^[[:space:]]*//; p; }' support/menu-core/Degauss_Menu.SOURCE.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing or invalid Menu source revision" >&2; exit 1; }
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
+
       - name: Check out the Menu core source
         uses: actions/checkout@v5
         with:
           repository: MiSTer-devel/Menu_MiSTer
-          ref: fa0127c77c2ddb80e3aaf77fb73fb2c725f2e879
+          ref: ${{ steps.menu-source.outputs.sha }}
           path: menu-source
 
       # The About screen reports the version compiled into the binary, and
