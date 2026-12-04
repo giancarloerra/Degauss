@@ -691,6 +691,9 @@ pub enum PendingInput {
         bit: u8,
         value: Option<bool>,
     },
+    /// K_NUM switches Num Lock only in numeric keypad mode. In application
+    /// mode it sends a terminal key sequence without changing any flags.
+    KeypadNum,
     Keyboard {
         route: Rc<KeyboardRoute>,
         code: u16,
@@ -704,7 +707,7 @@ impl PendingInput {
     pub fn resolve(self, typing: bool) -> Option<InputEdge> {
         match self {
             Self::Navigation(edge) => Some(edge),
-            Self::Lock { .. } => None,
+            Self::Lock { .. } | Self::KeypadNum => None,
             Self::Keyboard {
                 route,
                 code,
@@ -721,7 +724,7 @@ impl PendingInput {
 /// something outside this stream changed a flag, use the actual VT flag.
 #[cfg(any(target_os = "linux", test))]
 fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, after: u8) {
-    fn change(flags: u8, event: &PendingInput) -> u8 {
+    fn change(flags: u8, event: &PendingInput, numeric_keypad: bool) -> u8 {
         match event {
             PendingInput::Lock {
                 bit,
@@ -732,14 +735,25 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
                 value: Some(false),
             } => flags & !bit,
             PendingInput::Lock { bit, value: None } => flags ^ bit,
+            PendingInput::KeypadNum if numeric_keypad => flags ^ 2,
             _ => flags,
         }
     }
-    let predicted = events.iter().fold(before, |f, (e, _)| change(f, e));
+    // Actual LED reports and unconditional K_BARENUMLOCK work even when
+    // two toggles cancel out. On LED-less keyboards, apply an ordinary
+    // K_NUM only when needed to explain a real VT flag change. Two such
+    // presses with no evidence must never fabricate a keypad digit.
+    let without_num = events.iter().fold(before, |f, (e, _)| change(f, e, false));
+    let numeric_keypad = (without_num ^ after) & 2 != 0;
+    let predicted = if numeric_keypad {
+        events.iter().fold(before, |f, (e, _)| change(f, e, true))
+    } else {
+        without_num
+    };
     let external = predicted ^ after;
     let mut flags = before;
     for (event, _) in events {
-        flags = change(flags, event);
+        flags = change(flags, event, numeric_keypad);
         if let PendingInput::Keyboard { modifiers, .. } = event {
             modifiers.locks = Some((flags & !external) | (after & external));
         }
@@ -1183,10 +1197,15 @@ mod linux {
                             if value == 1 {
                                 let change =
                                     match keyboard_text::lock_symbol(code.code(), modifiers) {
-                                        Some(0x0207) => Some((4, None)),          // K_CAPS
-                                        Some(0x020d) => Some((4, Some(true))),    // K_CAPSON
-                                        Some(0x0208 | 0x0213) => Some((2, None)), // K_NUM, K_BARENUMLOCK
-                                        Some(0x0708) => Some((4, Some(false))),   // K_CAPSSHIFT
+                                        Some(0x0207) => Some((4, None)),       // K_CAPS
+                                        Some(0x020d) => Some((4, Some(true))), // K_CAPSON
+                                        Some(0x0208) => {
+                                            // K_NUM: conditional on the VT keypad mode
+                                            edges.push((PendingInput::KeypadNum, at));
+                                            None
+                                        }
+                                        Some(0x0213) => Some((2, None)), // K_BARENUMLOCK
+                                        Some(0x0708) => Some((4, Some(false))), // K_CAPSSHIFT
                                         _ => None,
                                     };
                                 if let Some((bit, value)) = change {
@@ -1373,6 +1392,37 @@ mod linux {
             }
         }
         assert_eq!(text, "qQ1");
+        // ESC = selects application keypad mode on the real VT. Ordinary
+        // K_NUM now sends an application key instead of toggling Num Lock.
+        use std::io::Write;
+        let mut vt = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/tty1")
+            .unwrap();
+        keyboard
+            .emit(&[InputEvent::new(1, 69, 1), InputEvent::new(1, 69, 0)])
+            .unwrap();
+        reader.poll();
+        assert_eq!(keyboard_text::console_locks().unwrap() & 2, 0);
+        vt.write_all(b"\x1b=").unwrap();
+        for code in [69, 79, 69] {
+            keyboard
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+        }
+        let mut edits = Vec::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    edits.extend(console_edit(edge.key_code, mods).unwrap());
+                }
+            }
+        }
+        vt.write_all(b"\x1b>").unwrap();
+        assert!(
+            edits.is_empty(),
+            "application Num Lock did not enable digit entry: {edits:?}"
+        );
         drop(keyboard);
         reader.poll();
         assert!(reader.take_device_loss());
@@ -1828,17 +1878,8 @@ mod tests {
             [2, 6, 2],
             "duplicate per-device LED reports do not double-toggle"
         );
-        let mut events = [
-            key(),
-            (
-                PendingInput::Lock {
-                    bit: 2,
-                    value: None,
-                },
-                stamp,
-            ),
-            key(),
-        ];
+        let num = || (PendingInput::KeypadNum, stamp);
+        let mut events = [key(), num(), key(), num(), key()];
         freeze_keyboard_locks(&mut events, 0, 0);
         assert!(
             events
@@ -1846,6 +1887,28 @@ mod tests {
                 .filter_map(|(k, _)| k.resolve(true))
                 .all(|e| matches!(e.kind,InputKind::Text(mods) if mods.locks==Some(0))),
             "an application-mode Num Lock key must not fabricate a VT state change"
+        );
+        let bare = || {
+            (
+                PendingInput::Lock {
+                    bit: 2,
+                    value: None,
+                },
+                stamp,
+            )
+        };
+        let mut events = [key(), bare(), key(), bare(), key()];
+        freeze_keyboard_locks(&mut events, 0, 0);
+        assert_eq!(
+            events
+                .into_iter()
+                .filter_map(|(key, _)| match key.resolve(true)?.kind {
+                    InputKind::Text(mods) => mods.locks,
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [0, 2, 0],
+            "bare Num Lock always toggles"
         );
     }
 
