@@ -30,8 +30,10 @@
 //! pair is dropped by the [`DuplicateGuard`] before anything else sees it,
 //! so one press moves once.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::settings::{HoldButton, HoldShortcut};
@@ -678,16 +680,82 @@ pub enum InputKind {
     Text(keyboard_text::Modifiers),
 }
 
+/// Keep the key press unresolved until earlier input from the same frame
+/// has been handled. The small per-device latch survives an unplug while
+/// its final events are queued, but cannot leak into a reconnected device.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum PendingInput {
+    Navigation(InputEdge),
+    /// Ordered changes of the foreground VT's two typing locks.
+    Lock {
+        bit: u8,
+        value: Option<bool>,
+    },
+    Keyboard {
+        route: Rc<KeyboardRoute>,
+        code: u16,
+        value: i32,
+        modifiers: keyboard_text::Modifiers,
+        node: Option<u16>,
+    },
+}
+
+impl PendingInput {
+    pub fn resolve(self, typing: bool) -> Option<InputEdge> {
+        match self {
+            Self::Navigation(edge) => Some(edge),
+            Self::Lock { .. } => None,
+            Self::Keyboard {
+                route,
+                code,
+                value,
+                modifiers,
+                node,
+            } => route.event(code, value, typing, false, modifiers, node),
+        }
+    }
+}
+
+/// The VT already processed the whole batch by the time evdev is drained.
+/// Reconstruct each key's lock state from ordered keymap/LED reports. If
+/// something outside this stream changed a flag, use the actual VT flag.
+#[cfg(any(target_os = "linux", test))]
+fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, after: u8) {
+    fn change(flags: u8, event: &PendingInput) -> u8 {
+        match event {
+            PendingInput::Lock {
+                bit,
+                value: Some(true),
+            } => flags | bit,
+            PendingInput::Lock {
+                bit,
+                value: Some(false),
+            } => flags & !bit,
+            PendingInput::Lock { bit, value: None } => flags ^ bit,
+            _ => flags,
+        }
+    }
+    let predicted = events.iter().fold(before, |f, (e, _)| change(f, e));
+    let external = predicted ^ after;
+    let mut flags = before;
+    for (event, _) in events {
+        flags = change(flags, event);
+        if let PendingInput::Keyboard { modifiers, .. } = event {
+            modifiers.locks = Some((flags & !external) | (after & external));
+        }
+    }
+}
+
 /// Only Q, P and Space have both a text meaning and a navigation action.
 /// Keep their corresponding releases on the same route even if editing ends.
 #[derive(Default)]
-struct KeyboardRoute {
-    typing_shortcuts: u8,
+pub struct KeyboardRoute {
+    typing_shortcuts: Cell<u8>,
 }
 
 impl KeyboardRoute {
     fn event(
-        &mut self,
+        &self,
         code: u16,
         value: i32,
         typing: bool,
@@ -701,9 +769,10 @@ impl KeyboardRoute {
             57 => 4,
             _ => 0,
         };
-        let was_text = self.typing_shortcuts & shortcut != 0;
+        let held = self.typing_shortcuts.get();
+        let was_text = held & shortcut != 0;
         if value == 0 {
-            self.typing_shortcuts &= !shortcut;
+            self.typing_shortcuts.set(held & !shortcut);
             if was_text {
                 return None;
             }
@@ -713,7 +782,7 @@ impl KeyboardRoute {
             && keyboard_text::is_text_key(code)
             && (value == 1 || (value == 2 && (shortcut == 0 || was_text)))
         {
-            self.typing_shortcuts |= shortcut;
+            self.typing_shortcuts.set(held | shortcut);
             (InputKind::Text(modifiers), None)
         } else {
             let action = action_for_key(code)?;
@@ -892,13 +961,15 @@ mod linux {
     use std::collections::BTreeMap;
     use std::io::ErrorKind;
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::time::{Duration, Instant, SystemTime};
 
     use evdev::{Device, EventSummary};
 
     use super::{
-        action_for_key, input_path_changes, keyboard_text::Modifiers, merge_by_stamp, InputEdge,
-        KeyboardRoute,
+        action_for_key, input_path_changes,
+        keyboard_text::{self, Modifiers},
+        merge_by_stamp, KeyboardRoute, PendingInput,
     };
     use crate::error::{DegaussError, Result};
 
@@ -914,11 +985,12 @@ mod linux {
     }
 
     pub struct InputReader {
-        devices: Vec<(PathBuf, Device, bool, KeyboardRoute)>,
+        devices: Vec<(PathBuf, Device, bool, Rc<KeyboardRoute>)>,
         summaries: Vec<DeviceSummary>,
         missing_scans: BTreeMap<PathBuf, u8>,
         device_lost: bool,
         last_scan: Instant,
+        last_locks: Option<u8>,
     }
 
     const INPUT_SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -954,7 +1026,7 @@ mod linux {
                     is_mister_virtual,
                     name,
                 });
-                devices.push((path, device, is_mister_virtual, KeyboardRoute::default()));
+                devices.push((path, device, is_mister_virtual, Rc::default()));
             }
 
             Ok(InputReader {
@@ -963,6 +1035,7 @@ mod linux {
                 missing_scans: BTreeMap::new(),
                 device_lost: false,
                 last_scan: Instant::now(),
+                last_locks: keyboard_text::console_locks().ok(),
             })
         }
 
@@ -1034,13 +1107,13 @@ mod linux {
                 ));
                 self.summaries.push(summary);
                 self.devices
-                    .push((path, device, is_mister_virtual, KeyboardRoute::default()));
+                    .push((path, device, is_mister_virtual, Rc::default()));
             }
         }
 
         /// Drain whatever is waiting, each edge with the time the kernel
         /// stamped on its event, in stamp order. Never blocks.
-        pub fn poll(&mut self, typing: bool) -> Vec<(InputEdge, SystemTime)> {
+        pub fn poll(&mut self) -> Vec<(PendingInput, SystemTime)> {
             let now = Instant::now();
             if now.duration_since(self.last_scan) >= INPUT_SCAN_INTERVAL {
                 self.refresh_devices();
@@ -1050,7 +1123,7 @@ mod linux {
             let mut edges = Vec::new();
             let mut disconnected = Vec::new();
             for (path, device, is_mister_virtual, route) in &mut self.devices {
-                let direct_text = typing && !*is_mister_virtual;
+                let direct_text = !*is_mister_virtual;
                 let mut modifiers = if direct_text {
                     Modifiers::from_held(|code| {
                         device
@@ -1084,23 +1157,75 @@ mod linux {
                     .and_then(|n| n.parse().ok());
                 for event in events {
                     let at = event.timestamp();
-                    if let EventSummary::Key(_, code, value) = event.destructure() {
+                    let summary = event.destructure();
+                    if direct_text {
+                        if let EventSummary::Led(_, led, value) = summary {
+                            let bit = match led {
+                                evdev::LedCode::LED_CAPSL => 4,
+                                evdev::LedCode::LED_NUML => 2,
+                                _ => continue,
+                            };
+                            edges.push((
+                                PendingInput::Lock {
+                                    bit,
+                                    value: Some(value != 0),
+                                },
+                                at,
+                            ));
+                            continue;
+                        }
+                    }
+                    if let EventSummary::Key(_, code, value) = summary {
                         if direct_text {
                             modifiers.update(code.code(), value);
+                            // A keyboard need not expose any LEDs. Use its real
+                            // VT keymap, not the position printed on the key.
+                            if value == 1 {
+                                let change =
+                                    match keyboard_text::lock_symbol(code.code(), modifiers) {
+                                        Some(0x0207) => Some((4, None)),          // K_CAPS
+                                        Some(0x020d) => Some((4, Some(true))),    // K_CAPSON
+                                        Some(0x0208 | 0x0213) => Some((2, None)), // K_NUM, K_BARENUMLOCK
+                                        Some(0x0708) => Some((4, Some(false))),   // K_CAPSSHIFT
+                                        _ => None,
+                                    };
+                                if let Some((bit, value)) = change {
+                                    edges.push((PendingInput::Lock { bit, value }, at));
+                                }
+                            }
                         }
-                        if let Some(input) = route.event(
-                            code.code(),
-                            value,
-                            typing,
-                            *is_mister_virtual,
-                            modifiers,
-                            node,
-                        ) {
-                            edges.push((input, at));
+                        let code = code.code();
+                        if direct_text && keyboard_text::is_text_key(code) {
+                            edges.push((
+                                PendingInput::Keyboard {
+                                    route: Rc::clone(route),
+                                    code,
+                                    value,
+                                    modifiers,
+                                    node,
+                                },
+                                at,
+                            ));
+                        } else if let Some(input) =
+                            route.event(code, value, false, *is_mister_virtual, modifiers, node)
+                        {
+                            edges.push((PendingInput::Navigation(input), at));
                         }
                     }
                 }
                 merge_by_stamp(&mut edges, drained);
+            }
+            if edges
+                .iter()
+                .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
+            {
+                // Without a VT, text translation still reports its underlying
+                // ioctl error; navigation never requires a virtual console.
+                let locks = keyboard_text::console_locks().ok();
+                if let (Some(before), Some(after)) = (self.last_locks, locks) {
+                    super::freeze_keyboard_locks(&mut edges, before, after);
+                }
+                self.last_locks = locks;
             }
             if !disconnected.is_empty() {
                 self.device_lost = true;
@@ -1138,7 +1263,7 @@ mod linux {
         let mut reader = InputReader::open().unwrap();
         assert!(reader.devices().is_empty());
         let mut keys = AttributeSet::<KeyCode>::new();
-        for code in [14, 16, 42, 57, 103] {
+        for code in [14, 16, 28, 42, 57, 58, 69, 79, 103] {
             keys.insert(KeyCode(code));
         }
         let mut keyboard = VirtualDevice::builder()
@@ -1171,7 +1296,7 @@ mod linux {
             .success());
         // Drive the normal rescan, not a separate device-reading implementation.
         reader.last_scan = Instant::now() - INPUT_SCAN_INTERVAL;
-        assert!(reader.poll(true).is_empty());
+        assert!(reader.poll().is_empty());
         assert_eq!(reader.devices().len(), 1);
         assert!(!reader.devices()[0].is_mister_virtual);
         reader.devices[0].1.grab().unwrap();
@@ -1194,7 +1319,10 @@ mod linux {
             )
             .unwrap();
         let mut draft = String::new();
-        for (edge, _) in reader.poll(true) {
+        for (key, _) in reader.poll() {
+            let Some(edge) = key.resolve(true) else {
+                continue;
+            };
             let InputKind::Text(mods) = edge.kind else {
                 panic!("unexpected navigation whilst typing")
             };
@@ -1203,8 +1331,50 @@ mod linux {
         }
         assert_eq!(draft, "Q q");
         reader.devices[0].1.ungrab().unwrap();
+        // A fast Enter followed by Q reaches one poll. Enter opens the
+        // editor; Q and its release must not subsequently act as Quit.
+        keyboard
+            .emit(&[(28, 1), (28, 0), (16, 1), (16, 0)].map(|(c, v)| InputEvent::new(1, c, v)))
+            .unwrap();
+        let mut editing = false;
+        let mut text = String::new();
+        for (key, _) in reader.poll() {
+            let Some(edge) = key.resolve(editing) else {
+                continue;
+            };
+            match edge.kind {
+                InputKind::Navigation(super::KeyEdge::Down(super::Action::Accept)) => {
+                    editing = true
+                }
+                InputKind::Navigation(super::KeyEdge::Up(super::Action::Accept)) => {}
+                InputKind::Text(mods) => console_edit(edge.key_code, mods)
+                    .unwrap()
+                    .unwrap()
+                    .apply(&mut text, 20),
+                _ => panic!("a queued letter leaked into navigation"),
+            }
+        }
+        assert_eq!(text, "q");
+        // No LED capability is advertised by this keyboard. The real VT
+        // still applies Caps/Num Lock between text presses before the poll.
+        for code in [16, 58, 16, 79, 69, 79] {
+            keyboard
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+        }
+        let mut text = String::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    if let Some(edit) = console_edit(edge.key_code, mods).unwrap() {
+                        edit.apply(&mut text, 20);
+                    }
+                }
+            }
+        }
+        assert_eq!(text, "qQ1");
         drop(keyboard);
-        reader.poll(true);
+        reader.poll();
         assert!(reader.take_device_loss());
         assert!(reader.devices().is_empty());
     }
@@ -1490,7 +1660,7 @@ mod elsewhere {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
-    use super::InputEdge;
+    use super::PendingInput;
     use crate::error::Result;
 
     #[derive(Debug, Clone)]
@@ -1512,7 +1682,7 @@ mod elsewhere {
         pub fn has_mister_virtual(&self) -> bool {
             false
         }
-        pub fn poll(&mut self, _typing: bool) -> Vec<(InputEdge, SystemTime)> {
+        pub fn poll(&mut self) -> Vec<(PendingInput, SystemTime)> {
             Vec::new()
         }
         pub fn take_device_loss(&mut self) -> bool {
@@ -1603,9 +1773,86 @@ mod tests {
     }
 
     #[test]
+    fn queued_letters_use_the_lock_state_before_and_after_the_console_toggles() {
+        let stamp = SystemTime::UNIX_EPOCH;
+        let route = Rc::new(KeyboardRoute::default());
+        let key = || {
+            (
+                PendingInput::Keyboard {
+                    route: Rc::clone(&route),
+                    code: 16,
+                    value: 1,
+                    modifiers: keyboard_text::Modifiers::default(),
+                    node: Some(3),
+                },
+                stamp,
+            )
+        };
+        let toggle = || {
+            (
+                PendingInput::Lock {
+                    bit: 4,
+                    value: None,
+                },
+                stamp,
+            )
+        };
+        let led = |value| {
+            (
+                PendingInput::Lock {
+                    bit: 4,
+                    value: Some(value),
+                },
+                stamp,
+            )
+        };
+        let mut events = [
+            key(),
+            toggle(),
+            led(true),
+            key(),
+            toggle(),
+            led(false),
+            key(),
+        ];
+        freeze_keyboard_locks(&mut events, 2, 2);
+        let locks: Vec<_> = events
+            .into_iter()
+            .filter_map(|(k, _)| match k.resolve(true)?.kind {
+                InputKind::Text(mods) => mods.locks,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            locks,
+            [2, 6, 2],
+            "duplicate per-device LED reports do not double-toggle"
+        );
+        let mut events = [
+            key(),
+            (
+                PendingInput::Lock {
+                    bit: 2,
+                    value: None,
+                },
+                stamp,
+            ),
+            key(),
+        ];
+        freeze_keyboard_locks(&mut events, 0, 0);
+        assert!(
+            events
+                .into_iter()
+                .filter_map(|(k, _)| k.resolve(true))
+                .all(|e| matches!(e.kind,InputKind::Text(mods) if mods.locks==Some(0))),
+            "an application-mode Num Lock key must not fabricate a VT state change"
+        );
+    }
+
+    #[test]
     fn text_shortcuts_stay_with_the_press_that_started_them() {
-        let mut route = KeyboardRoute::default();
-        let mut kind = |code, value, typing, controller| {
+        let route = KeyboardRoute::default();
+        let kind = |code, value, typing, controller| {
             route
                 .event(
                     code,

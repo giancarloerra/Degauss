@@ -1349,7 +1349,7 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         let outcome = app
             .run(
                 &mut surface,
-                |_| {
+                || {
                     input_frame += 1;
                     let delayed = press_frame == 3 && input_frame == 2;
                     let transitions = if held_on_working && input_frame == 1 {
@@ -1374,13 +1374,13 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
                                 std::time::SystemTime::now()
                             };
                             (
-                                InputEdge {
+                                PendingInput::Navigation(crate::input::InputEdge {
                                     kind: InputKind::Navigation(edge),
                                     physical_button: Some(physical),
                                     controller: true,
                                     source_node: None,
                                     key_code,
-                                },
+                                }),
                                 at,
                             )
                         })
@@ -15642,6 +15642,20 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.open_find(FindMode::Jump);
     assert!(!app.keyboard_text_active());
     app.open_find(FindMode::Search);
+    assert!(app.keyboard_text_active());
+    app.start_build(false);
+    assert!(app.build.is_some());
+    assert!(
+        !app.keyboard_text_active(),
+        "indexing owns the visible input"
+    );
+    app.build = None;
+    app.index_terminal = Some(IndexOverview::default());
+    assert!(
+        !app.keyboard_text_active(),
+        "the index report still covers Search"
+    );
+    app.index_terminal = None;
     assert!(app.keyboard_text_active());
     app.start_manual_attract_mode();
     assert!(app.saver_job.is_some());

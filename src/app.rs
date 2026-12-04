@@ -45,8 +45,8 @@ use crate::game_filter::{
 };
 use crate::input::keyboard_text::{self, Edit as TextEdit};
 use crate::input::{
-    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputEdge, InputKind,
-    KeyEdge, RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
+    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputKind, KeyEdge,
+    PendingInput, RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
 };
 use crate::list_state::ListState;
 include!("explore_app.rs");
@@ -16297,6 +16297,8 @@ impl App {
         }) && self.message.is_none()
             && self.pending.is_none()
             && !self.web_writing()
+            && self.build.is_none()
+            && self.index_terminal.is_none()
     }
 
     fn edit_physical_text(&mut self, edit: TextEdit) {
@@ -24043,7 +24045,7 @@ impl App {
     pub fn run(
         &mut self,
         surface: &mut dyn Surface,
-        mut poll_input: impl FnMut(bool) -> (Vec<(InputEdge, std::time::SystemTime)>, bool),
+        mut poll_input: impl FnMut() -> (Vec<(PendingInput, std::time::SystemTime)>, bool),
         presenter: &mut Presenter,
         mut owner_alive: impl FnMut() -> Result<bool>,
     ) -> Result<Outcome> {
@@ -24158,7 +24160,7 @@ impl App {
             if discover_frame.is_some() && !showing_discover_results(self) {
                 discover_frame = None;
             }
-            let (edges, device_lost) = poll_input(self.keyboard_text_active());
+            let (edges, device_lost) = poll_input();
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
@@ -24169,13 +24171,16 @@ impl App {
                 ini_chord.reset_for_device_loss();
                 repeater.clear_all();
             }
-            for (input_edge, at) in edges {
+            for (key, at) in edges {
                 self.poll_controller_report(now, true);
                 if self.controllers.reset_input {
                     repeater.clear_all();
                     ini_chord.reset_for_device_loss();
                     self.controllers.reset_input = false;
                 }
+                let Some(input_edge) = key.resolve(self.keyboard_text_active()) else {
+                    continue;
+                };
                 if !input_edge.controller
                     && input_edge.source_node.is_some_and(|node| {
                         self.controller_consumes_raw_key(node, input_edge.key_code)
@@ -24186,15 +24191,12 @@ impl App {
                 let navigation = match input_edge.kind {
                     InputKind::Navigation(edge) => edge,
                     InputKind::Text(modifiers) => {
-                        // Another event in this batch can close a field or open a modal.
-                        if self.keyboard_text_active() {
-                            match keyboard_text::console_edit(input_edge.key_code, modifiers) {
-                                Ok(Some(edit)) => self.edit_physical_text(edit),
-                                Ok(None) => {}
-                                Err(error) => self.add_to_message(format!(
-                                    "Cannot read the console keyboard layout: {error}"
-                                )),
-                            }
+                        match keyboard_text::console_edit(input_edge.key_code, modifiers) {
+                            Ok(Some(edit)) => self.edit_physical_text(edit),
+                            Ok(None) => {}
+                            Err(error) => self.add_to_message(format!(
+                                "Cannot read the console keyboard layout: {error}"
+                            )),
                         }
                         continue;
                     }

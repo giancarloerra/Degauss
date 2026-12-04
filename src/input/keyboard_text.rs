@@ -23,7 +23,10 @@ impl Edit {
 
 /// Left/right variants stay separate so releasing one Shift does not release both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modifiers(u8);
+pub struct Modifiers {
+    held: u8,
+    pub locks: Option<u8>,
+}
 
 impl Modifiers {
     const KEYS: [u16; 8] = [42, 54, 100, 29, 97, 56, 125, 126];
@@ -32,7 +35,7 @@ impl Modifiers {
         let mut state = Self::default();
         for (bit, code) in Self::KEYS.into_iter().enumerate() {
             if down(code) {
-                state.0 |= 1 << bit;
+                state.held |= 1 << bit;
             }
         }
         state
@@ -41,8 +44,8 @@ impl Modifiers {
     pub fn update(&mut self, code: u16, value: i32) {
         if let Some(bit) = Self::KEYS.iter().position(|key| *key == code) {
             match value {
-                1 => self.0 |= 1 << bit,
-                0 => self.0 &= !(1 << bit),
+                1 => self.held |= 1 << bit,
+                0 => self.held &= !(1 << bit),
                 _ => {}
             }
         }
@@ -50,7 +53,7 @@ impl Modifiers {
 
     fn table(self) -> Option<u8> {
         // Ctrl, left Alt and Super are shortcuts, not text. Right Alt is AltGr.
-        (self.0 & !7 == 0).then(|| u8::from(self.0 & 3 != 0) | ((self.0 & 4) >> 1))
+        (self.held & !7 == 0).then(|| u8::from(self.held & 3 != 0) | ((self.held & 4) >> 1))
     }
 }
 
@@ -108,39 +111,45 @@ pub fn translate(
 }
 
 #[cfg(target_os = "linux")]
-pub fn console_edit(code: u16, mods: Modifiers) -> io::Result<Option<Edit>> {
+fn console_entry(table: u8, index: u8) -> io::Result<u16> {
     #[repr(C)]
     struct KbEntry {
         table: u8,
         index: u8,
         value: u16,
     }
-    // The Scripts launcher inherits its foreground VT on stdin. These two
-    // read-only ioctls (linux/kd.h) neither change its layout nor read stdin.
-    translate(
-        code,
-        mods,
-        |table, index| {
-            let mut key = KbEntry {
-                table,
-                index,
-                value: 0,
-            };
-            // SAFETY: KDGKBENT reads/writes one initialized struct kbentry.
-            if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut key) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(key.value)
-        },
-        || {
-            let mut flags = 0u8;
-            // SAFETY: KDGKBLED writes a single byte of console lock flags.
-            if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b64, &mut flags) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(flags)
-        },
-    )
+    let mut key = KbEntry {
+        table,
+        index,
+        value: 0,
+    };
+    // SAFETY: KDGKBENT reads/writes one initialized struct kbentry.
+    if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut key) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(key.value)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn console_locks() -> io::Result<u8> {
+    let mut flags = 0u8;
+    // SAFETY: KDGKBLED writes a single byte of console lock flags.
+    if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b64, &mut flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & 6)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn lock_symbol(code: u16, mods: Modifiers) -> Option<u16> {
+    console_entry(mods.table()?, u8::try_from(code).ok()?).ok()
+}
+
+#[cfg(target_os = "linux")]
+pub fn console_edit(code: u16, mods: Modifiers) -> io::Result<Option<Edit>> {
+    translate(code, mods, console_entry, || {
+        mods.locks.map_or_else(console_locks, Ok)
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
