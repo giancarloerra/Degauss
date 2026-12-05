@@ -109,15 +109,9 @@ pub fn translate(
             // The VT uses the alternate entry only when that table exists.
             // KDGKBENT distinguishes a missing table at index zero only.
             let alternate = entry(table ^ 1, index)?;
-            if alternate == 0x0200 {
-                if entry(table ^ 1, 0)? != 0x027f {
-                    // A hole in an existing table is not an assigned Latin
-                    // control character and supplies no composition input.
-                    return Ok(None);
-                }
-            } else {
-                // The kernel keeps the original Latin handler and takes the
-                // value (not the handler type) of the alternate entry.
+            if alternate != 0x0200 || entry(table ^ 1, 0)? != 0x027f {
+                // The VT keeps its Latin handler, including when a present
+                // table supplies zero. Composition precedes printable filtering.
                 symbol = alternate & 0xff;
             }
         }
@@ -450,10 +444,17 @@ mod tests {
             Some(Edit::Insert('a')),
             "the VT retains its letter when the alternate table is absent"
         );
+        let hole = caps_without_entry(0x0200);
         assert_eq!(
-            caps_without_entry(0x0200),
-            None,
-            "an empty entry in an existing table stays empty"
+            hole,
+            Some(Edit::Insert('\0')),
+            "a hole in a present alternate table supplies a Latin zero"
+        );
+        let mut composed = Composer(Some('^'));
+        assert_eq!(
+            composed.finish(None, hole, |_, _| Ok(None)).unwrap(),
+            [Some(Edit::Insert('^')), None],
+            "the VT consumes the accent but the editor never inserts NUL"
         );
     }
 

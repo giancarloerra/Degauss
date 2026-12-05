@@ -1094,7 +1094,6 @@ mod linux {
             &mut self,
             events: impl Iterator<Item = evdev::InputEvent>,
             virtual_pad: bool,
-            mut recovering: bool,
             node: Option<u16>,
             edges: &mut Vec<(PendingInput, SystemTime)>,
         ) {
@@ -1102,16 +1101,9 @@ mod linux {
             for event in events {
                 let at = event.timestamp();
                 let summary = event.destructure();
-                if matches!(
-                    summary,
-                    EventSummary::Synchronization(_, evdev::SynchronizationCode::SYN_REPORT, _)
-                ) {
-                    recovering = false;
-                    continue;
-                }
                 if direct_text {
                     if let EventSummary::Led(_, led, value) = summary {
-                        if !recovering && led == evdev::LedCode::LED_NUML {
+                        if led == evdev::LedCode::LED_NUML {
                             edges.push((PendingInput::NumLamp(value != 0, node), at));
                         }
                         continue;
@@ -1130,7 +1122,7 @@ mod linux {
                         modifier_key |= self.held.contains(code.code());
                         // A keyboard need not expose any LEDs. Use its real
                         // VT keymap, not the position printed on the key.
-                        if value == 1 && !recovering {
+                        if value == 1 {
                             let change = match binding {
                                 Some(0x0207) => Some((4, None)),       // K_CAPS
                                 Some(0x020d) => Some((4, Some(true))), // K_CAPSON
@@ -1156,7 +1148,7 @@ mod linux {
                                 route: Rc::clone(&self.route),
                                 code,
                                 value,
-                                may_type: !recovering && !modifier_key,
+                                may_type: !modifier_key,
                                 modifiers,
                                 node,
                             },
@@ -1389,7 +1381,7 @@ mod linux {
                     // Keep Main's controller navigation on its existing synchronized stream.
                     device
                         .fetch_events()
-                        .map(|events| keys.append_events(events, true, false, node, edges))
+                        .map(|events| keys.append_events(events, true, node, edges))
                 } else {
                     let snapshot = device.cached_state().timestamp();
                     self.direct_packet.clear();
@@ -1398,24 +1390,37 @@ mod linux {
                         .map(|events| self.direct_packet.extend(events));
                     // In evdev 0.13 the snapshot changes only on SYN_DROPPED.
                     // Its synthetic correction packet ends at the first SYN_REPORT.
-                    let recovering = device.cached_state().timestamp() != snapshot;
-                    if recovering {
+                    if device.cached_state().timestamp() != snapshot {
+                        self.device_lost = true; // Cancel holds whose releases may have been lost.
                         keys.route = Rc::default();
-                        if read.is_err() {
-                            // A nonblocking read can have already synchronized before returning EAGAIN.
-                            if let Some(down) = device.cached_state().key_vals() {
-                                keys.seed_modifiers(down);
+                        if let Some(end) = self.direct_packet.iter().position(|event| {
+                            matches!(
+                                event.destructure(),
+                                EventSummary::Synchronization(
+                                    _,
+                                    evdev::SynchronizationCode::SYN_REPORT,
+                                    _
+                                )
+                            )
+                        }) {
+                            self.direct_packet.drain(..=end);
+                        }
+                        if let Some(down) = device.cached_state().key_vals() {
+                            // evdev's cache includes the real packets following recovery.
+                            // Undo their edges before seeding, then replay them once in order.
+                            let mut at_sync: evdev::AttributeSet<_> = down.iter().collect();
+                            for event in self.direct_packet.iter().rev() {
+                                match event.destructure() {
+                                    EventSummary::Key(_, code, 1) => at_sync.remove(code),
+                                    EventSummary::Key(_, code, 0) => at_sync.insert(code),
+                                    _ => {}
+                                }
                             }
+                            keys.seed_modifiers(&at_sync);
                         }
                     }
                     read.map(|()| {
-                        keys.append_events(
-                            self.direct_packet.drain(..),
-                            false,
-                            recovering,
-                            node,
-                            edges,
-                        )
+                        keys.append_events(self.direct_packet.drain(..), false, node, edges)
                     })
                 };
                 match result {
@@ -1471,9 +1476,10 @@ mod linux {
                     observed = keyboard_text::console_locks().ok();
                     if !later_num {
                         num_hint = Some(first);
-                    } else if self.keyboard_events_waiting() {
-                        // A further lock may still be beyond this bounded read.
-                        num_hint = Some(before);
+                    } else if let Some(last) = observed {
+                        num_hint = Some(num_after_second_read(before, first, last, || {
+                            self.keyboard_events_waiting()
+                        }));
                     }
                 }
             }
@@ -1517,6 +1523,33 @@ mod linux {
         }
     }
 
+    fn num_after_second_read(
+        before: u8,
+        first: u8,
+        last: u8,
+        pending: impl FnOnce() -> bool,
+    ) -> u8 {
+        // A further unread lock can make conflicting observations ambiguous.
+        // An ordinary queued key cannot invalidate two agreeing observations.
+        if (first ^ last) & 2 != 0 && pending() {
+            before
+        } else {
+            last
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn confirmed_num_lock_is_not_rolled_back_by_an_unread_letter() {
+        assert_eq!(
+            num_after_second_read(0, 2, 2, || panic!("no third read needed")),
+            2
+        );
+        assert_eq!(num_after_second_read(2, 0, 0, || true), 0);
+        assert_eq!(num_after_second_read(0, 0, 2, || true), 0);
+        assert_eq!(num_after_second_read(0, 0, 2, || false), 2);
+    }
+
     #[cfg(test)]
     #[test]
     #[ignore = "requires a disposable Linux kernel, isolated /dev/input, /dev/uinput, and a real VT on stdin"]
@@ -1552,7 +1585,7 @@ mod linux {
         let mut reader = InputReader::open().unwrap();
         assert!(reader.devices().is_empty());
         let mut keys = AttributeSet::<KeyCode>::new();
-        for code in [14, 16, 25, 28, 42, 57, 58, 69, 79, 103, 118, 179, 180] {
+        for code in [14, 16, 25, 28, 29, 42, 57, 58, 69, 79, 103, 118, 179, 180] {
             keys.insert(KeyCode(code));
         }
         let mut keyboard = VirtualDevice::builder()
@@ -1658,6 +1691,76 @@ mod linux {
             }
         }
         assert_eq!(draft, "Q q");
+        // Control was already down on opening, Q was then pressed while
+        // browsing, and both releases disappeared in a real kernel overrun.
+        keyboard.emit(&[InputEvent::new(1, 29, 1)]).unwrap();
+        reader = InputReader::open().unwrap();
+        assert!(reader.devices[0].3.held.contains(29));
+        let revision = reader.devices[0].1.cached_state().timestamp();
+        let mut chord = super::IniChord::default();
+        keyboard.emit(&[InputEvent::new(1, 16, 1)]).unwrap();
+        let down = reader
+            .poll()
+            .into_iter()
+            .find_map(|(k, _)| k.resolve(false))
+            .unwrap();
+        assert_eq!(
+            down.kind,
+            InputKind::Navigation(super::KeyEdge::Down(super::Action::Quit))
+        );
+        chord.intercept(super::KeyEdge::Down(super::Action::Quit));
+        keyboard
+            .emit(&[InputEvent::new(1, 16, 0), InputEvent::new(1, 29, 0)])
+            .unwrap();
+        for _ in 0..2048 {
+            keyboard
+                .emit(&[InputEvent::new(1, 25, 1), InputEvent::new(1, 25, 0)])
+                .unwrap();
+        }
+        for _ in 0..32 {
+            keyboard
+                .emit(&[InputEvent::new(1, 25, 1), InputEvent::new(1, 25, 0)])
+                .unwrap();
+            let pending = reader.poll();
+            if reader.take_device_loss() {
+                chord.reset_for_device_loss();
+            }
+            for (key, _) in pending {
+                if let Some(InputKind::Navigation(edge)) = key.resolve(true).map(|k| k.kind) {
+                    chord.intercept(edge);
+                }
+            }
+            if reader.devices[0].1.cached_state().timestamp() != revision {
+                break;
+            }
+        }
+        assert_ne!(reader.devices[0].1.cached_state().timestamp(), revision);
+        keyboard
+            .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+            .unwrap();
+        let mut after_loss = String::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut after_loss, 20);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            (
+                chord.intercept(super::KeyEdge::Down(super::Action::Up)),
+                after_loss.as_str()
+            ),
+            (super::IniChordResult::Forward, "q"),
+            "lost releases cannot leave an INI chord or suppress a new search character"
+        );
         // Overrun the disposable evdev ring while Backspace is held in
         // browsing. A compensated down is state, not a press in the new field.
         let revision = reader.devices[0].1.cached_state().timestamp();
