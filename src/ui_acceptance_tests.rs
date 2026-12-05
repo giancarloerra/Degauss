@@ -15340,7 +15340,7 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             "Alpha",
             Some(" Action "),
             "1994-12-03",
-            "1",
+            "1-4",
             "English",
             "Studio A",
             true,
@@ -15476,6 +15476,16 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.handle(Action::Accept);
     assert_eq!(app.screen, Screen::GameFilters);
 
+    choose_metadata_filter(&mut app, GameFilterField::Players, "4+");
+    assert_eq!(
+        app.here
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Nested", "Alpha"],
+        "keep subfolders and include the 1-4 game"
+    );
+    choose_metadata_filter(&mut app, GameFilterField::Players, "Any");
     choose_metadata_filter(&mut app, GameFilterField::Genre, "Action");
     assert_eq!(app.game_filters.label(GameFilterField::Genre), "Action");
     assert_eq!(

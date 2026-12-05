@@ -52,6 +52,111 @@ impl Field {
         let value = value.trim();
         (!value.is_empty()).then_some(value)
     }
+
+    /// Only Players has numeric group-size criteria. All other keys, and
+    /// previously selectable source ranges such as "1-4", keep their identity.
+    pub(crate) fn matches_key(self, value: &str, key: &str) -> bool {
+        if self == Self::Players {
+            if let Some(group) = PlayerRange::selection(key) {
+                return PlayerRange::metadata(value)
+                    .is_some_and(|game| game.first <= group.last && group.first <= game.last);
+            }
+        }
+        normalise(value) == key
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PlayerRange {
+    first: u32,
+    last: u32,
+}
+
+impl PlayerRange {
+    fn number(s: &str) -> Option<u32> {
+        let s = s.trim();
+        if !s.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        s.parse().ok().filter(|&n| n > 0)
+    }
+
+    // A headcount is a group of exactly n; n+ asks whether the game
+    // can accommodate any group of at least n. Never guess a text label.
+    fn selection(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let lower = s.strip_suffix('+');
+        let first = Self::number(lower.unwrap_or(s))?;
+        Some(Self {
+            first,
+            last: if lower.is_some() { u32::MAX } else { first },
+        })
+    }
+
+    fn metadata(s: &str) -> Option<Self> {
+        if let Some((start, end)) = s.split_once(['-', '–']) {
+            let first = Self::number(start)?;
+            let last = Self::number(end)?;
+            return (first <= last).then_some(Self { first, last });
+        }
+        Self::selection(s)
+    }
+}
+
+/// Convert counts of distinct source labels to counts of playable group sizes.
+/// Work on the histogram, not the games, and never expand an open-ended range.
+pub(crate) fn inclusive_player_counts(values: &mut BTreeMap<String, (String, usize)>) {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for (label, (_, count)) in values.iter() {
+        if *count > 0 {
+            if let Some(range) = PlayerRange::metadata(label) {
+                starts.push((range.first, *count));
+                ends.push((range.last, *count));
+            }
+        }
+    }
+    if starts.is_empty() {
+        return;
+    }
+    // Prefix totals let every option count the same interval overlap as
+    // matches_key, without rescanning the source labels for every choice.
+    for edges in [&mut starts, &mut ends] {
+        edges.sort_unstable_by_key(|&(n, _)| n);
+        let mut total = 0;
+        for (_, weight) in edges.iter_mut() {
+            total += *weight;
+            *weight = total;
+        }
+    }
+    fn prefix(edges: &[(u32, usize)], take: impl Fn(u32) -> bool) -> usize {
+        let end = edges.partition_point(|&(n, _)| take(n));
+        edges[..end].last().map_or(0, |&(_, count)| count)
+    }
+    let count = |group: PlayerRange| {
+        prefix(&starts, |first| first <= group.last) - prefix(&ends, |last| last < group.first)
+    };
+    // Offer common group sizes and sizes explicitly named by the data.
+    // A library made entirely of ranges can still offer "4+".
+    for &(n, _) in starts.iter().chain(&ends) {
+        if n != u32::MAX {
+            let label = n.to_string();
+            values.entry(label.clone()).or_insert((label, 0));
+        }
+    }
+    for label in ["1", "2", "3", "4", "4+"] {
+        let group = PlayerRange::selection(label).expect("fixed group size");
+        if count(group) != 0 {
+            values
+                .entry(label.into())
+                .or_insert_with(|| (label.into(), 0));
+        }
+    }
+    for (key, (_, total)) in values.iter_mut() {
+        if let Some(group) = PlayerRange::selection(key) {
+            *total = count(group);
+        }
+    }
 }
 
 /// The exact value selected for one field.
@@ -140,7 +245,7 @@ impl Filters {
                 return true;
             };
             match (criterion, field.value(row)) {
-                (Criterion::Known { key, .. }, Some(value)) => normalise(value) == *key,
+                (Criterion::Known { key, .. }, Some(value)) => field.matches_key(value, key),
                 (Criterion::Unknown, None) => true,
                 _ => false,
             }
@@ -154,7 +259,7 @@ impl Filters {
 /// where every game is missing metadata is shown as Unavailable rather than
 /// opening a list containing only Any and Unknown.
 pub fn choices(rows: &[Row], field: Field) -> Option<Vec<Choice>> {
-    let mut known = BTreeMap::<String, String>::new();
+    let mut known = BTreeMap::<String, (String, usize)>::new();
     let mut missing = false;
     for row in rows {
         if !matches!(row.kind, Kind::Play(_)) {
@@ -164,7 +269,8 @@ pub fn choices(rows: &[Row], field: Field) -> Option<Vec<Choice>> {
             Some(value) => {
                 known
                     .entry(normalise(value))
-                    .or_insert_with(|| value.to_string());
+                    .or_insert_with(|| (value.to_string(), 0))
+                    .1 += 1;
             }
             None => missing = true,
         }
@@ -172,12 +278,15 @@ pub fn choices(rows: &[Row], field: Field) -> Option<Vec<Choice>> {
     if known.is_empty() {
         return None;
     }
+    if field == Field::Players {
+        inclusive_player_counts(&mut known);
+    }
     let mut values = Vec::with_capacity(known.len() + 2);
     values.push(Choice::Any);
     values.extend(
         known
             .into_iter()
-            .map(|(key, label)| Choice::Known { label, key }),
+            .map(|(key, (label, _))| Choice::Known { label, key }),
     );
     if missing {
         values.push(Choice::Unknown);
@@ -215,6 +324,53 @@ mod tests {
             below: None,
             details: Details::default(),
         }
+    }
+
+    #[test]
+    fn player_counts_include_ranges_but_preserve_literal_range_and_text_filters() {
+        let mut rows = Vec::new();
+        for label in [
+            "1-4", "4", "2-4", "1–8", "5", "4+", "1-3", "", "Teams", "4-2",
+        ] {
+            let mut row = game(label);
+            row.details.players = label.into();
+            rows.push(row);
+        }
+        let options = choices(&rows, Field::Players).unwrap();
+        for (label, expected) in [
+            ("4+", vec!["1-4", "4", "2-4", "1–8", "5", "4+"]),
+            ("4", vec!["1-4", "4", "2-4", "1–8", "4+"]),
+            ("2", vec!["1-4", "2-4", "1–8", "1-3"]),
+            ("5", vec!["1–8", "5", "4+"]),
+            ("1-4", vec!["1-4"]),
+            ("Teams", vec!["Teams"]),
+            ("4-2", vec!["4-2"]),
+            ("Unknown", vec![""]),
+        ] {
+            let mut filters = Filters::default();
+            filters.choose(
+                Field::Players,
+                options.iter().find(|c| c.label() == label).unwrap(),
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| filters.matches(r))
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{label}"
+            );
+        }
+        let only_range = choices(&rows[..1], Field::Players).unwrap();
+        for name in ["1", "2", "3", "4", "4+", "1-4"] {
+            assert!(
+                only_range.iter().any(|c| c.label() == name),
+                "missing {name}"
+            );
+        }
+        let only_three = choices(&rows[6..7], Field::Players).unwrap();
+        assert!(!only_three.iter().any(|c| c.label() == "4+"));
+        assert!(choices(&rows[7..8], Field::Players).is_none());
     }
 
     #[test]

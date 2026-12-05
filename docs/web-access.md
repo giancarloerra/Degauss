@@ -262,6 +262,10 @@ Commands reject unknown fields.
   `fields` map keyed by Genre, Year, Players, Language, Developer or Publisher.
   Use criteria returned by the facet response. A known criterion is
   `{"Known":{"label":"…","key":"…"}}`; unknown is `"Unknown"`.
+  For Players, `4` matches games that can be played by a group of four and
+  `4+` matches games that support at least four. Both include metadata such as
+  `1-4`. A bounded range selected as a filter still matches that source label.
+  Explore facet counts use the same rules as the returned games.
 - **Home edit:** tagged `operation` is `add`, `folder`, `rename`, `remove`, `move`,
   `reorder` or `visibility`. Add uses a registered `target`, `name` and optional
   `parent`; folder creates a named folder; move uses `id` and `parent`; reorder

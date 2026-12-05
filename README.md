@@ -313,6 +313,13 @@ as you play, games enter a Played collection and leave an Unplayed one.
 Degauss stores one local mark per game, even when Last Played is off. No
 account or internet connection is needed for these filters.
 
+**Players** filters by the size of your group, in Explore Games and in library
+folders. Choose **4** when there are four of you (including games marked
+`1-4` or `2-4`), or **4+** for games that can take
+four or more. A `1-3` game matches neither. Original metadata labels such as
+`1-4` are also still selectable as exact labels, including in saved collections.
+Web Access uses the same rules.
+
 **Explore Games** on Home browses the visible games in already indexed systems.
 It does not scan ROM folders, prepare an Artwork Pack or contact a game service.
 Unavailable or unindexed sources are reported; **Actions → Indexed Coverage**
