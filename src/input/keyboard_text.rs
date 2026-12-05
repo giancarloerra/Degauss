@@ -74,14 +74,19 @@ pub fn is_text_key(code: u16) -> bool {
     matches!(code, 2..=14 | 16..=27 | 30..=41 | 43..=53 | 55 | 57 | 71..=83 | 86 | 89 | 95 | 98 | 117 | 118 | 121 | 124 | 179 | 180)
 }
 
-pub fn translate(
+enum Composition {
+    Dead(char),
+    Direct,
+}
+
+fn translate(
     code: u16,
     mods: Modifiers,
     mut entry: impl FnMut(u8, u8) -> io::Result<u16>,
     mut locks: impl FnMut() -> io::Result<u8>,
-    dead: &mut Option<char>,
+    composition: &mut Option<Composition>,
 ) -> io::Result<Option<Edit>> {
-    *dead = None;
+    *composition = None;
     let Some(table) = mods.table() else {
         return Ok(None);
     };
@@ -98,11 +103,12 @@ pub fn translate(
             // the mark itself. Neither inserts a character on this press.
             const DEAD: &[u8] = b"`'^~\",_U.*=cki#o!?+-)(:n;$@";
             let value = symbol as u8;
-            *dead = if symbol >> 8 == 4 {
+            *composition = if symbol >> 8 == 4 {
                 DEAD.get(usize::from(value)).copied().map(char::from)
             } else {
                 Some(char::from(value))
-            };
+            }
+            .map(Composition::Dead);
             return Ok(None);
         }
         11 if locks()? & 4 != 0 => {
@@ -136,6 +142,8 @@ pub fn translate(
                 }
                 _ => return Ok(None),
             };
+            // Linux k_pad writes directly without consuming a pending accent.
+            *composition = Some(Composition::Direct);
             return Ok(Some(Edit::Insert(char::from(c))));
         }
         _ => {}
@@ -197,10 +205,15 @@ impl Composer {
 
     fn finish(
         &mut self,
-        dead: Option<char>,
+        composition: Option<Composition>,
         edit: Option<Edit>,
         lookup: impl FnOnce(char, char) -> io::Result<Option<char>>,
     ) -> io::Result<[Option<Edit>; 2]> {
+        let dead = match composition {
+            Some(Composition::Direct) => return Ok([edit, None]),
+            Some(Composition::Dead(ch)) => Some(ch),
+            None => None,
+        };
         let printable = |ch: char| (' '..='~').contains(&ch).then_some(Edit::Insert(ch));
         let Some(next) = dead.or(match edit {
             Some(Edit::Insert(ch)) => Some(ch),
@@ -313,7 +326,7 @@ mod tests {
                 16,
                 Modifiers::default(),
                 |_, _| Ok(symbol),
-                || Ok(0),
+                || Ok(2),
                 &mut dead,
             )
             .unwrap();
@@ -321,6 +334,13 @@ mod tests {
         };
         assert_eq!(key(0x0402, None), [None, None]);
         assert_eq!(key(0x0020, None), [Some(Edit::Insert('^')), None]);
+        key(0x0402, None);
+        assert_eq!(key(0x0301, None), [Some(Edit::Insert('1')), None]);
+        assert_eq!(
+            key(0x0020, None),
+            [Some(Edit::Insert('^')), None],
+            "keypad output bypasses composition without consuming the accent"
+        );
         assert_eq!(key(0x0d5e, None), [None, None]); // KT_DEAD2: literal mark
         assert_eq!(
             key(0x0078, None),

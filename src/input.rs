@@ -755,10 +755,10 @@ impl PendingInput {
                 modifiers,
                 node,
             } => {
-                if field.is_some() && !may_type {
-                    return None;
-                }
-                route.event(code, value, field, false, modifiers, node)
+                // Remember where the press started even when a remapped
+                // modifier emits no text. Its release belongs to that route.
+                let edge = route.event(code, value, field, false, modifiers, node)?;
+                (may_type || !matches!(edge.kind, InputKind::Text(_))).then_some(edge)
             }
         }
     }
@@ -1474,13 +1474,7 @@ mod linux {
                     });
                     super::merge_keyboard_tail(edges, tail);
                     observed = keyboard_text::console_locks().ok();
-                    if !later_num {
-                        num_hint = Some(first);
-                    } else if let Some(last) = observed {
-                        num_hint = Some(num_after_second_read(before, first, last, || {
-                            self.keyboard_events_waiting()
-                        }));
-                    }
+                    num_hint = observed.map(|last| num_after_second_read(first, last, later_num));
                 }
             }
             if let (Some(before), Some(after)) = (self.last_locks, observed) {
@@ -1523,31 +1517,31 @@ mod linux {
         }
     }
 
-    fn num_after_second_read(
-        before: u8,
-        first: u8,
-        last: u8,
-        pending: impl FnOnce() -> bool,
-    ) -> u8 {
-        // A further unread lock can make conflicting observations ambiguous.
-        // An ordinary queued key cannot invalidate two agreeing observations.
-        if (first ^ last) & 2 != 0 && pending() {
-            before
-        } else {
+    fn num_after_second_read(first: u8, last: u8, collected_num: bool) -> u8 {
+        // Use the later sample only for a Num Lock actually read in the tail.
+        // Another readable descriptor is not evidence of another lock press.
+        if collected_num {
             last
+        } else {
+            first
         }
     }
 
     #[cfg(test)]
     #[test]
     fn confirmed_num_lock_is_not_rolled_back_by_an_unread_letter() {
+        assert_eq!(num_after_second_read(2, 2, true), 2);
+        assert_eq!(num_after_second_read(0, 0, true), 0);
         assert_eq!(
-            num_after_second_read(0, 2, 2, || panic!("no third read needed")),
-            2
+            num_after_second_read(4, 6, true),
+            6,
+            "Caps first, then Num and KP1"
         );
-        assert_eq!(num_after_second_read(2, 0, 0, || true), 0);
-        assert_eq!(num_after_second_read(0, 0, 2, || true), 0);
-        assert_eq!(num_after_second_read(0, 0, 2, || false), 2);
+        assert_eq!(
+            num_after_second_read(4, 6, false),
+            4,
+            "uncollected Num cannot affect an earlier digit"
+        );
     }
 
     #[cfg(test)]
@@ -1556,7 +1550,7 @@ mod linux {
     fn isolated_keyboard_hotplug_to_console_text() {
         use super::{keyboard_text::Composer, InputKind};
         use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent, KeyCode};
-        if std::env::var_os("DEGAUSS_ISOLATED_TERM_PROBE").is_some() {
+        if let Some(probe) = std::env::var_os("DEGAUSS_ISOLATED_TERM_PROBE") {
             assert_eq!(
                 std::env::var("DEGAUSS_ISOLATED_INPUT_TEST").as_deref(),
                 Ok("1")
@@ -1569,8 +1563,17 @@ mod linux {
                 (count == 1).then_some(byte)
             };
             assert_eq!(marker(), None);
+            super::install_signal_handlers();
             let mut terminal = TerminalGuard::acquire().unwrap();
             assert_eq!(marker(), Some(b'1'));
+            if probe == "sigint" {
+                // This child is its own process group. Raw-mode Ctrl+C
+                // cannot send this signal; model an external group interrupt.
+                assert_eq!(unsafe { libc::getpgrp() }, std::process::id() as i32);
+                assert_eq!(unsafe { libc::kill(0, libc::SIGINT) }, 0);
+                std::thread::sleep(Duration::from_secs(2));
+                panic!("SIGINT did not terminate the child");
+            }
             terminal.restore();
             assert_eq!(marker(), Some(b'0'));
             return;
@@ -2291,6 +2294,18 @@ mod linux {
             });
         }
         assert!(child.status().unwrap().success());
+        use std::os::unix::{fs::FileExt, process::ExitStatusExt};
+        marker.set_len(0).unwrap();
+        child
+            .process_group(0)
+            .env("DEGAUSS_ISOLATED_TERM_PROBE", "sigint");
+        assert_eq!(child.status().unwrap().signal(), Some(libc::SIGINT));
+        let mut released = [0];
+        marker.read_exact_at(&mut released, 0).unwrap();
+        assert_eq!(
+            released, *b"0",
+            "the signal handler itself flushed and released the terminal"
+        );
     }
 
     /// The terminal settings as they were before Degauss touched them.
@@ -2742,6 +2757,34 @@ mod tests {
             shortcuts[button.index()] = Some(*shortcut);
         }
         shortcuts
+    }
+
+    #[test]
+    fn a_remapped_modifier_keeps_the_navigation_release_that_owns_its_press() {
+        let route = Rc::new(KeyboardRoute::default());
+        let key = |value, field| {
+            PendingInput::Keyboard {
+                route: Rc::clone(&route),
+                code: 16,
+                value,
+                may_type: false,
+                modifiers: keyboard_text::Modifiers::default(),
+                node: Some(3),
+            }
+            .resolve_in(field)
+            .map(|k| k.kind)
+        };
+        assert_eq!(
+            key(1, None),
+            Some(InputKind::Navigation(KeyEdge::Down(Action::Quit)))
+        );
+        assert_eq!(
+            key(0, Some(1)),
+            Some(InputKind::Navigation(KeyEdge::Up(Action::Quit)))
+        );
+        assert_eq!(key(1, Some(1)), None);
+        assert_eq!(key(2, Some(1)), None);
+        assert_eq!(key(0, None), None);
     }
 
     #[test]
