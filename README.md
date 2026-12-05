@@ -284,6 +284,15 @@ starts with lowercase letters; **Y** cycles through lowercase, uppercase and
 symbols, **SP** enters a space and **Clear** clears the complete name. Existing
 folders remain unchanged unless their Rename action is explicitly used.
 
+With a physical keyboard connected, type directly into native search fields
+and other on-screen text keyboards, such as a folder name. Use **Backspace**
+to delete the last character. The field accepts the same characters as its
+on-screen keyboard, using the Linux console’s printable key bindings. Hold
+Shift or AltGr on that keyboard for alternate characters. The numeric
+keypad enters digits when Num Lock is active; Degauss text fields
+do not enter terminal escape sequences. Arrows and Enter
+still select on-screen keys, and the gamepad controls work as before.
+
 A gamepad needs no extra setup and browsing and settings need no keyboard. While Degauss
 owns the screen, MiSTer sends the d-pad as arrows and the mapped menu controls as
 Enter, Escape, Space and Tab. One physical press counts once even when a
@@ -1348,11 +1357,15 @@ core services. A core-specific `main=...` in `MiSTer.ini` still takes
 precedence. To use Degauss Main instead of an older separate Main for one of
 these cores, set `main=degauss/MiSTer_Degauss` in that core's section, leaving
 unrelated sections unchanged. BIOS, PRAM and bootable media remain the core's
-normal requirements. Sun-2 needs its own 32 KiB ROM, not the 64 KiB Sun-3 ROM.
-Update All preserves an existing `games/Sun-2/boot0.rom`. If that file is 64 KiB,
-replace it with the corrected 32 KiB ROM from the
-[official Sun-2 distribution](https://github.com/MiSTer-devel/Distribution_MiSTer/tree/main/games/Sun-2)
-before launching Sun-2.
+normal requirements. On a fresh installation, supply the following boot ROMs
+if missing. Keep any working ROMs on an existing installation.
+
+| Core | Required firmware and location |
+| --- | --- |
+| [Sun-2](https://github.com/MiSTer-devel/Sun-2_MiSTer/blob/d7d3d3bf9c7ecfd01cdb0e085d76701a32bc9ad0/README.md#L42-L46) | The 32 KiB Sun-2 Rev Q PROM at `games/Sun-2/boot0.rom`. If an older installation has the 64 KiB Sun-3 ROM there, replace it with the Sun-2 PROM. |
+| [Sun-3](https://github.com/MiSTer-devel/Sun-3_MiSTer/blob/890813539afcd9505610d661825586f99dd3690f/README.md#L55-L71) | The patched Sun-3/60 Rev 3.0.1 PROM for the current core at `games/Sun-3/boot0.rom`. |
+| [Macintosh LC](https://github.com/MiSTer-devel/MacLC_MiSTer/blob/0b6db885a8554ba060aeb6a415fd2f8760387682/readme.md#L34-L49) | The 512 KiB Mac LC ROM at `games/MacLC/boot0.rom`. |
+| [SGI Indy](https://github.com/MiSTer-devel/SGIIndy_MiSTer/blob/a12b5e8c6de97045e7e2e9a5d55c464e1ca8b3f7/README.md#L53-L66) | The SGI IP24 PROM at `games/SGIIndy/boot.rom`. |
 
 The released Marty core retains its upstream limitation for floppy tracks
 with 32 sectors. This update does not change that core protocol.
@@ -2450,6 +2463,8 @@ result stays editable so a shorter or alternative title can be tried.
 An exact hash match uses the matched ROM's region for its regional title,
 release date and artwork when ScreenScraper supplies them. The configured or
 account region remains the fallback and continues to control title searches.
+Neither is required: if no region is selected, scraping uses the normal
+order of available regional titles and artwork.
 
 For a direct title search without first running automatic matching, open
 **Scrape This Game** and select **Search Manually**, immediately below

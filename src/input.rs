@@ -30,11 +30,33 @@
 //! pair is dropped by the [`DuplicateGuard`] before anything else sees it,
 //! so one press moves once.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::settings::{HoldButton, HoldShortcut};
+
+pub mod keyboard_text;
+
+/// The frontend consumes evdev events rather than stdin. Do not leave a
+/// second copy of typed text for the next program on the same terminal.
+pub fn clear_frontend_terminal_input() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY: TCIFLUSH discards this descriptor's kernel input queue only.
+        if unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "not a Unix terminal",
+    ))
+}
 
 /// Compare the input paths already open with the keyboard-capable paths found
 /// by a later scan. Sorted, deduplicated results keep hotplug reconciliation
@@ -660,7 +682,7 @@ pub enum KeyEdge {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputEdge {
-    pub edge: KeyEdge,
+    pub kind: InputKind,
     pub physical_button: Option<HoldButton>,
     pub controller: bool,
     /// Event-node number distinguishes raw keyboard-style pad events from
@@ -668,6 +690,214 @@ pub struct InputEdge {
     pub source_node: Option<u16>,
     /// Physical key code, before Main translation or logical-action aliases.
     pub key_code: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Navigation(KeyEdge),
+    Text(keyboard_text::Modifiers),
+}
+
+/// Keep the key press unresolved until earlier input from the same frame
+/// has been handled. The small per-device latch survives an unplug while
+/// its final events are queued, but cannot leak into a reconnected device.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum PendingInput {
+    Navigation(InputEdge),
+    /// Ordered changes of the foreground VT's two typing locks.
+    Lock {
+        bit: u8,
+        value: Option<bool>,
+        node: Option<u16>,
+    },
+    /// K_NUM switches Num Lock only in numeric keypad mode. In application
+    /// mode it sends a terminal key sequence without changing any flags.
+    KeypadNum(Option<u16>),
+    /// Lamp changes corroborate a mapped Num Lock key; on their own they
+    /// never change logical keyboard state (Linux can force keyboard lamps).
+    NumLamp(bool, Option<u16>),
+    Keyboard {
+        route: Rc<KeyboardRoute>,
+        code: u16,
+        value: i32,
+        may_type: bool,
+        modifiers: keyboard_text::Modifiers,
+        node: Option<u16>,
+    },
+}
+
+impl PendingInput {
+    #[cfg(any(target_os = "linux", test))]
+    fn node(&self) -> Option<u16> {
+        match self {
+            Self::Navigation(edge) => edge.source_node,
+            Self::Keyboard { node, .. }
+            | Self::Lock { node, .. }
+            | Self::KeypadNum(node)
+            | Self::NumLamp(_, node) => *node,
+        }
+    }
+
+    #[cfg(test)]
+    fn resolve(self, typing: bool) -> Option<InputEdge> {
+        self.resolve_in(typing.then_some(0))
+    }
+
+    pub fn resolve_in(self, field: Option<u64>) -> Option<InputEdge> {
+        match self {
+            Self::Navigation(edge) => Some(edge),
+            Self::Lock { .. } | Self::KeypadNum(_) | Self::NumLamp(..) => None,
+            Self::Keyboard {
+                route,
+                code,
+                value,
+                may_type,
+                modifiers,
+                node,
+            } => {
+                // Remember where the press started even when a remapped
+                // modifier emits no text. Its release belongs to that route.
+                let edge = route.event(code, value, field, false, modifiers, node)?;
+                (may_type || !matches!(edge.kind, InputKind::Text(_))).then_some(edge)
+            }
+        }
+    }
+}
+
+/// The exceptional second read can contain an earlier event from another
+/// keyboard. Join records from the same device in read order first, then
+/// merge the streams using the usual cross-device timestamp ordering.
+#[cfg(any(target_os = "linux", test))]
+fn merge_keyboard_tail(
+    edges: &mut Vec<(PendingInput, SystemTime)>,
+    tail: Vec<(PendingInput, SystemTime)>,
+) {
+    if tail.is_empty() {
+        return;
+    }
+    let mut streams = BTreeMap::<Option<u16>, Vec<_>>::new();
+    for edge in edges.drain(..).chain(tail) {
+        streams.entry(edge.0.node()).or_default().push(edge);
+    }
+    for stream in streams.into_values() {
+        let split = edges.len();
+        edges.extend(stream);
+        merge_by_stamp(edges, split);
+    }
+}
+
+/// The VT already processed the whole batch by the time evdev is drained.
+/// Reconstruct each key's lock state from ordered keymap/LED reports.
+/// An observation without a corresponding event cannot change an earlier key.
+#[cfg(any(target_os = "linux", test))]
+fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, after: u8) -> u8 {
+    fn change(flags: u8, event: &PendingInput, numeric_keypad: bool) -> u8 {
+        match event {
+            PendingInput::Lock {
+                bit,
+                value: Some(true),
+                ..
+            } => flags | bit,
+            PendingInput::Lock {
+                bit,
+                value: Some(false),
+                ..
+            } => flags & !bit,
+            PendingInput::Lock {
+                bit, value: None, ..
+            } => flags ^ bit,
+            PendingInput::KeypadNum(_) if numeric_keypad => flags ^ 2,
+            _ => flags,
+        }
+    }
+    // Actual LED reports and unconditional K_BARENUMLOCK work even when
+    // two toggles cancel out. On LED-less keyboards, apply an ordinary
+    // K_NUM only when needed to explain a real VT flag change. Two such
+    // presses with no evidence must never fabricate a keypad digit.
+    let without_num = events.iter().fold(before, |f, (e, _)| change(f, e, false));
+    let mut possible_numeric = before;
+    let mut awaiting_lamp = false;
+    let mut confirmed_numeric = false;
+    for (key, _) in events.iter() {
+        possible_numeric = change(possible_numeric, key, true);
+        match key {
+            PendingInput::KeypadNum(_) => awaiting_lamp = true,
+            PendingInput::Lock { bit: 2, .. } => awaiting_lamp = false,
+            PendingInput::NumLamp(on, _) if awaiting_lamp => {
+                confirmed_numeric |= (*on) == (possible_numeric & 2 != 0);
+                awaiting_lamp = false;
+            }
+            _ => {}
+        }
+    }
+    let numeric_keypad = (without_num ^ after) & 2 != 0
+        || (confirmed_numeric && (possible_numeric ^ after) & 2 == 0);
+    let mut flags = before;
+    for (event, _) in events {
+        flags = change(flags, event, numeric_keypad);
+        if let PendingInput::Keyboard { modifiers, .. } = event {
+            modifiers.locks = Some(flags);
+        }
+    }
+    flags
+}
+
+/// Repeats and releases belong to the press that started typing. In
+/// particular, a key already held while browsing cannot edit a new field.
+#[derive(Default)]
+pub struct KeyboardRoute {
+    typing_keys: RefCell<Vec<(u16, u64)>>,
+}
+
+impl KeyboardRoute {
+    fn event(
+        &self,
+        code: u16,
+        value: i32,
+        field: Option<u64>,
+        controller: bool,
+        modifiers: keyboard_text::Modifiers,
+        source_node: Option<u16>,
+    ) -> Option<InputEdge> {
+        let mut held = self.typing_keys.borrow_mut();
+        let original = held.iter().position(|(key, _)| *key == code);
+        if value == 0 {
+            if let Some(index) = original {
+                held.swap_remove(index);
+                return None;
+            }
+        }
+        let edit = !controller
+            && keyboard_text::is_text_key(code)
+            && field.is_some_and(|field| {
+                if value == 1 {
+                    if let Some(index) = original {
+                        held[index].1 = field;
+                    } else {
+                        held.push((code, field));
+                    }
+                    true
+                } else {
+                    value == 2 && original.is_some_and(|index| held[index].1 == field)
+                }
+            });
+        let (kind, physical_button) = if edit {
+            (InputKind::Text(modifiers), None)
+        } else {
+            let action = action_for_key(code)?;
+            (
+                InputKind::Navigation(key_edge(action, value)?),
+                button_for_action(action),
+            )
+        };
+        Some(InputEdge {
+            kind,
+            physical_button,
+            controller,
+            source_node,
+            key_code: code,
+        })
+    }
 }
 
 /// The edge a Linux key event value means. 1 is a press and 0 a release;
@@ -830,12 +1060,15 @@ mod linux {
     use std::collections::BTreeMap;
     use std::io::ErrorKind;
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::time::{Duration, Instant, SystemTime};
 
     use evdev::{Device, EventSummary};
 
     use super::{
-        action_for_key, button_for_action, input_path_changes, key_edge, merge_by_stamp, InputEdge,
+        action_for_key, input_path_changes,
+        keyboard_text::{self, HeldModifiers, Modifiers},
+        merge_by_stamp, KeyboardRoute, PendingInput,
     };
     use crate::error::{DegaussError, Result};
 
@@ -850,12 +1083,129 @@ mod linux {
         pub is_mister_virtual: bool,
     }
 
+    #[derive(Default)]
+    struct DeviceKeys {
+        route: Rc<KeyboardRoute>,
+        held: HeldModifiers,
+    }
+
+    impl DeviceKeys {
+        fn append_events(
+            &mut self,
+            events: impl Iterator<Item = evdev::InputEvent>,
+            virtual_pad: bool,
+            node: Option<u16>,
+            edges: &mut Vec<(PendingInput, SystemTime)>,
+        ) {
+            let direct_text = !virtual_pad;
+            for event in events {
+                let at = event.timestamp();
+                let summary = event.destructure();
+                if direct_text {
+                    if let EventSummary::Led(_, led, value) = summary {
+                        if led == evdev::LedCode::LED_NUML {
+                            edges.push((PendingInput::NumLamp(value != 0, node), at));
+                        }
+                        continue;
+                    }
+                }
+                if let EventSummary::Key(_, code, value) = summary {
+                    let mut modifier_key = false;
+                    if direct_text {
+                        let binding = if value == 1 {
+                            keyboard_text::bound_symbol(code.code(), self.held.state())
+                        } else {
+                            None
+                        };
+                        modifier_key = self.held.contains(code.code());
+                        self.held.record(code.code(), value, binding);
+                        modifier_key |= self.held.contains(code.code());
+                        // A keyboard need not expose any LEDs. Use its real
+                        // VT keymap, not the position printed on the key.
+                        if value == 1 {
+                            let change = match binding {
+                                Some(0x0207) => Some((4, None)),       // K_CAPS
+                                Some(0x020d) => Some((4, Some(true))), // K_CAPSON
+                                Some(0x0208) => {
+                                    // K_NUM: conditional on the VT keypad mode
+                                    edges.push((PendingInput::KeypadNum(node), at));
+                                    None
+                                }
+                                Some(0x0213) => Some((2, None)), // K_BARENUMLOCK
+                                Some(0x0708) => Some((4, Some(false))), // K_CAPSSHIFT
+                                _ => None,
+                            };
+                            if let Some((bit, value)) = change {
+                                edges.push((PendingInput::Lock { bit, value, node }, at));
+                            }
+                        }
+                    }
+                    let code = code.code();
+                    let modifiers = self.held.state();
+                    if direct_text && keyboard_text::is_text_key(code) {
+                        edges.push((
+                            PendingInput::Keyboard {
+                                route: Rc::clone(&self.route),
+                                code,
+                                value,
+                                may_type: !modifier_key,
+                                modifiers,
+                                node,
+                            },
+                            at,
+                        ));
+                    } else if let Some(input) =
+                        self.route
+                            .event(code, value, None, virtual_pad, modifiers, node)
+                    {
+                        edges.push((PendingInput::Navigation(input), at));
+                    }
+                }
+            }
+        }
+        fn seed_modifiers(&mut self, down: &evdev::AttributeSetRef<evdev::KeyCode>) {
+            self.held = HeldModifiers::default();
+            for key in down.iter() {
+                let code = key.code();
+                self.held.record(
+                    code,
+                    1,
+                    keyboard_text::bound_symbol(code, Modifiers::default()),
+                );
+            }
+        }
+        fn open(device: &Device, virtual_pad: bool) -> std::io::Result<Self> {
+            let mut state = Self::default();
+            if !virtual_pad {
+                // evdev's event cache starts empty. Seed actual held keys once,
+                // then apply ordered presses/releases from this descriptor.
+                state.seed_modifiers(&device.get_key_state()?);
+            }
+            Ok(state)
+        }
+    }
+
+    fn useful_device(device: &Device) -> bool {
+        let virtual_pad = device
+            .name()
+            .is_some_and(|n| n.contains("MiSTer virtual input"));
+        device.supported_keys().is_some_and(|keys| {
+            keys.iter().any(|k| {
+                action_for_key(k.code()).is_some()
+                    || (!virtual_pad && keyboard_text::is_text_key(k.code()))
+            })
+        })
+    }
+
     pub struct InputReader {
-        devices: Vec<(PathBuf, Device, bool)>,
+        devices: Vec<(PathBuf, Device, bool, DeviceKeys)>,
+        direct_packet: Vec<evdev::InputEvent>,
         summaries: Vec<DeviceSummary>,
         missing_scans: BTreeMap<PathBuf, u8>,
         device_lost: bool,
         last_scan: Instant,
+        last_locks: Option<u8>,
+        unplaced_locks: Option<u8>,
     }
 
     const INPUT_SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -863,15 +1213,13 @@ mod linux {
     impl InputReader {
         /// Open every keyboard-capable input device, without grabbing any.
         pub fn open() -> Result<Self> {
+            let before_open = keyboard_text::console_locks().ok();
             let mut devices = Vec::new();
             let mut summaries = Vec::new();
 
             for (path, device) in evdev::enumerate() {
                 // Only devices that can produce the keys we act on.
-                let useful = device
-                    .supported_keys()
-                    .is_some_and(|keys| keys.iter().any(|k| action_for_key(k.code()).is_some()));
-                if !useful {
+                if !useful_device(&device) {
                     continue;
                 }
 
@@ -883,6 +1231,16 @@ mod linux {
 
                 let name = device.name().unwrap_or("unnamed").to_string();
                 let is_mister_virtual = name.contains("MiSTer virtual input");
+                let keys = match DeviceKeys::open(&device, is_mister_virtual) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        crate::note(&format!(
+                            "input        cannot read held keys on {}: {e}",
+                            path.display()
+                        ));
+                        continue;
+                    }
+                };
                 summaries.push(DeviceSummary {
                     path: path.clone(),
                     // MiSTer names its translated-gamepad device this; unlike
@@ -891,16 +1249,30 @@ mod linux {
                     is_mister_virtual,
                     name,
                 });
-                devices.push((path, device, is_mister_virtual));
+                devices.push((path, device, is_mister_virtual, keys));
             }
 
-            Ok(InputReader {
+            let mut reader = InputReader {
                 devices,
+                direct_packet: Vec::new(),
                 summaries,
                 missing_scans: BTreeMap::new(),
                 device_lost: false,
                 last_scan: Instant::now(),
-            })
+                last_locks: before_open,
+                unplaced_locks: None,
+            };
+            reader.finish_open();
+            Ok(reader)
+        }
+
+        fn finish_open(&mut self) {
+            let current = keyboard_text::console_locks().ok();
+            // Sample first, then check the queue. If a key was received
+            // during opening, replay it from the pre-open flags only once.
+            if !self.keyboard_events_waiting() {
+                self.last_locks = current;
+            }
         }
 
         pub fn devices(&self) -> &[DeviceSummary] {
@@ -917,10 +1289,7 @@ mod linux {
         fn refresh_devices(&mut self) {
             let mut discovered = Vec::new();
             for (path, device) in evdev::enumerate() {
-                let useful = device
-                    .supported_keys()
-                    .is_some_and(|keys| keys.iter().any(|k| action_for_key(k.code()).is_some()));
-                if useful {
+                if useful_device(&device) {
                     discovered.push((path, device));
                 }
             }
@@ -928,7 +1297,7 @@ mod linux {
             let existing_paths = self
                 .devices
                 .iter()
-                .map(|(path, _, _)| path.clone())
+                .map(|(path, ..)| path.clone())
                 .collect::<Vec<_>>();
             let discovered_paths = discovered
                 .iter()
@@ -941,7 +1310,7 @@ mod linux {
                 crate::note(&format!("input        disconnected {}", path.display()));
             }
             self.device_lost |= !removed.is_empty();
-            self.devices.retain(|(path, _, _)| !removed.contains(path));
+            self.devices.retain(|(path, ..)| !removed.contains(path));
             self.summaries
                 .retain(|summary| !removed.contains(&summary.path));
 
@@ -959,6 +1328,16 @@ mod linux {
 
                 let name = device.name().unwrap_or("unnamed").to_string();
                 let is_mister_virtual = name.contains("MiSTer virtual input");
+                let keys = match DeviceKeys::open(&device, is_mister_virtual) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        crate::note(&format!(
+                            "input        cannot read held keys on {}: {e}",
+                            path.display()
+                        ));
+                        continue;
+                    }
+                };
                 let summary = DeviceSummary {
                     path: path.clone(),
                     is_mister_virtual,
@@ -970,13 +1349,13 @@ mod linux {
                     summary.name
                 ));
                 self.summaries.push(summary);
-                self.devices.push((path, device, is_mister_virtual));
+                self.devices.push((path, device, is_mister_virtual, keys));
             }
         }
 
         /// Drain whatever is waiting, each edge with the time the kernel
         /// stamped on its event, in stamp order. Never blocks.
-        pub fn poll(&mut self) -> Vec<(InputEdge, SystemTime)> {
+        pub fn poll(&mut self) -> Vec<(PendingInput, SystemTime)> {
             let now = Instant::now();
             if now.duration_since(self.last_scan) >= INPUT_SCAN_INTERVAL {
                 self.refresh_devices();
@@ -984,62 +1363,153 @@ mod linux {
             }
 
             let mut edges = Vec::new();
+            self.drain_devices(&mut edges);
+            self.finish_lock_batch(&mut edges);
+            edges
+        }
+
+        fn drain_devices(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
             let mut disconnected = Vec::new();
-            for (path, device, is_mister_virtual) in &mut self.devices {
-                let events = match device.fetch_events() {
-                    Ok(events) => events,
-                    // WouldBlock simply means nothing is waiting. Any other
-                    // error means this descriptor is no longer usable; drop
-                    // it so the next scan can reopen a reconnected device.
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
+            for (path, device, virtual_pad, keys) in &mut self.devices {
+                let start = edges.len();
+                let node = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("event"))
+                    .and_then(|s| s.parse().ok());
+                let result = if *virtual_pad {
+                    // Keep Main's controller navigation on its existing synchronized stream.
+                    device
+                        .fetch_events()
+                        .map(|events| keys.append_events(events, true, node, edges))
+                } else {
+                    let snapshot = device.cached_state().timestamp();
+                    self.direct_packet.clear();
+                    let read = device
+                        .fetch_events()
+                        .map(|events| self.direct_packet.extend(events));
+                    // In evdev 0.13 the snapshot changes only on SYN_DROPPED.
+                    // Its synthetic correction packet ends at the first SYN_REPORT.
+                    if device.cached_state().timestamp() != snapshot {
+                        self.device_lost = true; // Cancel holds whose releases may have been lost.
+                        keys.route = Rc::default();
+                        if let Some(end) = self.direct_packet.iter().position(|event| {
+                            matches!(
+                                event.destructure(),
+                                EventSummary::Synchronization(
+                                    _,
+                                    evdev::SynchronizationCode::SYN_REPORT,
+                                    _
+                                )
+                            )
+                        }) {
+                            self.direct_packet.drain(..=end);
+                        }
+                        if let Some(down) = device.cached_state().key_vals() {
+                            // evdev's cache includes the real packets following recovery.
+                            // Undo their edges before seeding, then replay them once in order.
+                            let mut at_sync: evdev::AttributeSet<_> = down.iter().collect();
+                            for event in self.direct_packet.iter().rev() {
+                                match event.destructure() {
+                                    EventSummary::Key(_, code, 1) => at_sync.remove(code),
+                                    EventSummary::Key(_, code, 0) => at_sync.insert(code),
+                                    _ => {}
+                                }
+                            }
+                            keys.seed_modifiers(&at_sync);
+                        }
+                    }
+                    read.map(|()| {
+                        keys.append_events(self.direct_packet.drain(..), false, node, edges)
+                    })
+                };
+                match result {
+                    Ok(()) => merge_by_stamp(edges, start),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => (),
                     Err(error) => {
                         crate::note(&format!(
                             "input        {} stopped responding: {error}",
                             path.display()
                         ));
                         disconnected.push(path.clone());
-                        continue;
-                    }
-                };
-                let drained = edges.len();
-                for event in events {
-                    let at = event.timestamp();
-                    if let EventSummary::Key(_, code, value) = event.destructure() {
-                        let Some(unmapped) = action_for_key(code.code()) else {
-                            continue;
-                        };
-                        let physical_button = button_for_action(unmapped);
-                        if let Some(edge) = key_edge(unmapped, value) {
-                            edges.push((
-                                InputEdge {
-                                    edge,
-                                    physical_button,
-                                    controller: *is_mister_virtual,
-                                    key_code: code.code(),
-                                    source_node: path
-                                        .file_name()
-                                        .and_then(|name| name.to_str())
-                                        .and_then(|name| name.strip_prefix("event"))
-                                        .and_then(|number| number.parse().ok()),
-                                },
-                                at,
-                            ));
-                        }
                     }
                 }
-                merge_by_stamp(&mut edges, drained);
             }
             if !disconnected.is_empty() {
                 self.device_lost = true;
                 self.devices
-                    .retain(|(path, _, _)| !disconnected.contains(path));
-                self.summaries
-                    .retain(|summary| !disconnected.contains(&summary.path));
+                    .retain(|(path, ..)| !disconnected.contains(path));
+                self.summaries.retain(|s| !disconnected.contains(&s.path));
                 for path in disconnected {
                     self.missing_scans.remove(&path);
                 }
             }
-            edges
+        }
+
+        fn finish_lock_batch(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
+            if !edges
+                .iter()
+                .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
+            {
+                // The previous observation predates this empty keyboard drain.
+                if let Some(placed) = self.unplaced_locks.take() {
+                    self.last_locks = Some(placed);
+                }
+                return;
+            }
+            let mut observed = keyboard_text::console_locks().ok();
+            let mut num_hint = None;
+            if let (Some(before), Some(first)) = (self.last_locks, observed) {
+                let changed = before ^ first;
+                if changed & 6 != 0 && self.keyboard_events_waiting() {
+                    // Read the queued events once. A digit waiting behind Num
+                    // Lock cannot invalidate the flags observed for that key.
+                    let mut tail = Vec::new();
+                    self.drain_devices(&mut tail);
+                    let later_num = tail.iter().any(|(key, _)| {
+                        matches!(
+                            key,
+                            PendingInput::KeypadNum(_) | PendingInput::Lock { bit: 2, .. }
+                        )
+                    });
+                    super::merge_keyboard_tail(edges, tail);
+                    observed = keyboard_text::console_locks().ok();
+                    num_hint = observed.map(|last| num_after_second_read(first, last, later_num));
+                }
+            }
+            if let (Some(before), Some(after)) = (self.last_locks, observed) {
+                let placed = super::freeze_keyboard_locks(edges, before, num_hint.unwrap_or(after));
+                self.last_locks = Some(placed);
+                self.unplaced_locks = (placed != after).then_some(after);
+            } else {
+                // Non-VT navigation does not require this observation; typing
+                // still reports the real console error when it needs the layout.
+                self.last_locks = observed;
+                self.unplaced_locks = None;
+            }
+        }
+
+        fn keyboard_events_waiting(&self) -> bool {
+            use std::os::fd::AsRawFd;
+            let mut fds: Vec<_> = self
+                .devices
+                .iter()
+                .filter(|(_, _, virtual_pad, _)| !virtual_pad)
+                .map(|(_, dev, _, _)| libc::pollfd {
+                    fd: dev.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            // SAFETY: poll reads and updates exactly the supplied pollfd array.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) };
+            if ready < 0 {
+                crate::note(&format!(
+                    "input        cannot check pending keyboard events: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            ready != 0
         }
 
         pub fn take_device_loss(&mut self) -> bool {
@@ -1047,11 +1517,846 @@ mod linux {
         }
     }
 
+    fn num_after_second_read(first: u8, last: u8, collected_num: bool) -> u8 {
+        // Use the later sample only for a Num Lock actually read in the tail.
+        // Another readable descriptor is not evidence of another lock press.
+        if collected_num {
+            last
+        } else {
+            first
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn confirmed_num_lock_is_not_rolled_back_by_an_unread_letter() {
+        assert_eq!(num_after_second_read(2, 2, true), 2);
+        assert_eq!(num_after_second_read(0, 0, true), 0);
+        assert_eq!(
+            num_after_second_read(4, 6, true),
+            6,
+            "Caps first, then Num and KP1"
+        );
+        assert_eq!(
+            num_after_second_read(4, 6, false),
+            4,
+            "uncollected Num cannot affect an earlier digit"
+        );
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "requires a disposable Linux kernel, isolated /dev/input, /dev/uinput, and a real VT on stdin"]
+    fn isolated_keyboard_hotplug_to_console_text() {
+        use super::{keyboard_text::Composer, InputKind};
+        use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent, KeyCode};
+        if let Some(probe) = std::env::var_os("DEGAUSS_ISOLATED_TERM_PROBE") {
+            assert_eq!(
+                std::env::var("DEGAUSS_ISOLATED_INPUT_TEST").as_deref(),
+                Ok("1")
+            );
+            let marker = || {
+                let mut byte = 0u8;
+                // SAFETY: the parent installed its private marker on fd 3.
+                let count = unsafe { libc::pread(3, (&mut byte as *mut u8).cast(), 1, 0) };
+                assert!(count >= 0);
+                (count == 1).then_some(byte)
+            };
+            assert_eq!(marker(), None);
+            super::install_signal_handlers();
+            let mut terminal = TerminalGuard::acquire().unwrap();
+            assert_eq!(marker(), Some(b'1'));
+            if probe == "sigint" {
+                // This child is its own process group. Raw-mode Ctrl+C
+                // cannot send this signal; model an external group interrupt.
+                assert_eq!(unsafe { libc::getpgrp() }, std::process::id() as i32);
+                assert_eq!(unsafe { libc::kill(0, libc::SIGINT) }, 0);
+                std::thread::sleep(Duration::from_secs(2));
+                panic!("SIGINT did not terminate the child");
+            }
+            terminal.restore();
+            assert_eq!(marker(), Some(b'0'));
+            return;
+        }
+        let mut composer = Composer::default();
+
+        assert_eq!(
+            std::env::var("DEGAUSS_ISOLATED_INPUT_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(std::fs::read_dir("/dev/input").unwrap().count(), 0);
+        let mut reader = InputReader::open().unwrap();
+        assert!(reader.devices().is_empty());
+        let mut keys = AttributeSet::<KeyCode>::new();
+        for code in [14, 16, 25, 28, 29, 42, 57, 58, 69, 79, 103, 118, 179, 180] {
+            keys.insert(KeyCode(code));
+        }
+        let mut keyboard = VirtualDevice::builder()
+            .unwrap()
+            .name("Degauss isolated keyboard")
+            .with_keys(&keys)
+            .unwrap()
+            .build()
+            .unwrap();
+        fn expose(keyboard: &mut VirtualDevice) {
+            let path = keyboard
+                .enumerate_dev_nodes_blocking()
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            let number = std::fs::read_to_string(
+                keyboard
+                    .get_syspath()
+                    .unwrap()
+                    .join(path.file_name().unwrap())
+                    .join("dev"),
+            )
+            .unwrap();
+            let (major, minor) = number.trim().split_once(':').unwrap();
+            if path.exists() {
+                use std::os::unix::fs::MetadataExt;
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().rdev(),
+                    libc::makedev(major.parse().unwrap(), minor.parse().unwrap()) as u64
+                );
+                return;
+            }
+            assert!(std::process::Command::new("mknod")
+                .arg(&path)
+                .args(["c", major, minor])
+                .status()
+                .unwrap()
+                .success());
+        }
+        expose(&mut keyboard);
+        // Drive the normal rescan, not a separate device-reading implementation.
+        keyboard.emit(&[InputEvent::new(1, 42, 1)]).unwrap();
+        reader.last_scan = Instant::now() - INPUT_SCAN_INTERVAL;
+        assert!(reader.poll().is_empty());
+        assert_eq!(reader.devices().len(), 1);
+        assert!(!reader.devices()[0].is_mister_virtual);
+        keyboard
+            .emit(&[(16, 1), (16, 0), (42, 0)].map(|(c, v)| InputEvent::new(1, c, v)))
+            .unwrap();
+        let mut seeded = String::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut seeded, 20);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            seeded, "Q",
+            "a key held before the reader opened must already be active"
+        );
+        keyboard
+            .emit(
+                &[
+                    (42, 1),
+                    (16, 1),
+                    (16, 0),
+                    (42, 0),
+                    (57, 1),
+                    (57, 0),
+                    (16, 1),
+                    (16, 2),
+                    (16, 0),
+                    (14, 1),
+                    (14, 0),
+                ]
+                .map(|(c, v)| InputEvent::new(1, c, v)),
+            )
+            .unwrap();
+        let mut draft = String::new();
+        for (key, _) in reader.poll() {
+            let Some(edge) = key.resolve(true) else {
+                continue;
+            };
+            let InputKind::Text(mods) = edge.kind else {
+                panic!("unexpected navigation whilst typing")
+            };
+            for edit in composer
+                .console_edits(edge.key_code, mods)
+                .unwrap()
+                .into_iter()
+                .flatten()
+            {
+                edit.apply(&mut draft, 20);
+            }
+        }
+        assert_eq!(draft, "Q q");
+        // Control was already down on opening, Q was then pressed while
+        // browsing, and both releases disappeared in a real kernel overrun.
+        keyboard.emit(&[InputEvent::new(1, 29, 1)]).unwrap();
+        reader = InputReader::open().unwrap();
+        assert!(reader.devices[0].3.held.contains(29));
+        let revision = reader.devices[0].1.cached_state().timestamp();
+        let mut chord = super::IniChord::default();
+        keyboard.emit(&[InputEvent::new(1, 16, 1)]).unwrap();
+        let down = reader
+            .poll()
+            .into_iter()
+            .find_map(|(k, _)| k.resolve(false))
+            .unwrap();
+        assert_eq!(
+            down.kind,
+            InputKind::Navigation(super::KeyEdge::Down(super::Action::Quit))
+        );
+        chord.intercept(super::KeyEdge::Down(super::Action::Quit));
+        keyboard
+            .emit(&[InputEvent::new(1, 16, 0), InputEvent::new(1, 29, 0)])
+            .unwrap();
+        for _ in 0..2048 {
+            keyboard
+                .emit(&[InputEvent::new(1, 25, 1), InputEvent::new(1, 25, 0)])
+                .unwrap();
+        }
+        for _ in 0..32 {
+            keyboard
+                .emit(&[InputEvent::new(1, 25, 1), InputEvent::new(1, 25, 0)])
+                .unwrap();
+            let pending = reader.poll();
+            if reader.take_device_loss() {
+                chord.reset_for_device_loss();
+            }
+            for (key, _) in pending {
+                if let Some(InputKind::Navigation(edge)) = key.resolve(true).map(|k| k.kind) {
+                    chord.intercept(edge);
+                }
+            }
+            if reader.devices[0].1.cached_state().timestamp() != revision {
+                break;
+            }
+        }
+        assert_ne!(reader.devices[0].1.cached_state().timestamp(), revision);
+        keyboard
+            .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+            .unwrap();
+        let mut after_loss = String::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut after_loss, 20);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            (
+                chord.intercept(super::KeyEdge::Down(super::Action::Up)),
+                after_loss.as_str()
+            ),
+            (super::IniChordResult::Forward, "q"),
+            "lost releases cannot leave an INI chord or suppress a new search character"
+        );
+        // Overrun the disposable evdev ring while Backspace is held in
+        // browsing. A compensated down is state, not a press in the new field.
+        let revision = reader.devices[0].1.cached_state().timestamp();
+        keyboard.emit(&[InputEvent::new(1, 14, 1)]).unwrap();
+        for _ in 0..2048 {
+            keyboard
+                .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+                .unwrap();
+        }
+        for (key, _) in reader.poll() {
+            let _ = key.resolve(false);
+        }
+        let mut phantom = false;
+        for _ in 0..24 {
+            keyboard
+                .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+                .unwrap();
+            phantom |= reader
+                .poll()
+                .into_iter()
+                .filter_map(|(key, _)| key.resolve(true))
+                .any(|edge| edge.key_code == 14 && matches!(edge.kind, InputKind::Text(_)));
+            if reader.devices[0].1.cached_state().timestamp() != revision {
+                break;
+            }
+        }
+        assert_ne!(
+            reader.devices[0].1.cached_state().timestamp(),
+            revision,
+            "exercise a real kernel overrun and evdev resync"
+        );
+        keyboard
+            .emit(&[InputEvent::new(1, 14, 2), InputEvent::new(1, 14, 0)])
+            .unwrap();
+        phantom |= reader
+            .poll()
+            .into_iter()
+            .filter_map(|(key, _)| key.resolve(true))
+            .any(|edge| edge.key_code == 14 && matches!(edge.kind, InputKind::Text(_)));
+        assert!(
+            !phantom,
+            "a recovered Backspace must not start or repeat an edit"
+        );
+        keyboard
+            .emit(&[InputEvent::new(1, 14, 1), InputEvent::new(1, 14, 0)])
+            .unwrap();
+        assert_eq!(
+            reader
+                .poll()
+                .into_iter()
+                .filter_map(|(k, _)| k.resolve(true))
+                .filter(|e| e.key_code == 14 && matches!(e.kind, InputKind::Text(_)))
+                .count(),
+            1,
+            "first real press after resync is accepted"
+        );
+        keyboard.emit(&[InputEvent::new(1, 14, 1)]).unwrap();
+        for (key, _) in reader.poll() {
+            let _ = key.resolve(false);
+        }
+        keyboard
+            .emit(&[InputEvent::new(1, 14, 2), InputEvent::new(1, 14, 0)])
+            .unwrap();
+        assert!(!reader
+            .poll()
+            .into_iter()
+            .filter_map(|(key, _)| key.resolve(true))
+            .any(|edge| matches!(edge.kind, InputKind::Text(_))));
+        // A fast Enter followed by Q reaches one poll. Enter opens the
+        // editor; Q and its release must not subsequently act as Quit.
+        keyboard
+            .emit(&[(28, 1), (28, 0), (16, 1), (16, 0)].map(|(c, v)| InputEvent::new(1, c, v)))
+            .unwrap();
+        let mut editing = false;
+        let mut text = String::new();
+        for (key, _) in reader.poll() {
+            let Some(edge) = key.resolve(editing) else {
+                continue;
+            };
+            match edge.kind {
+                InputKind::Navigation(super::KeyEdge::Down(super::Action::Accept)) => {
+                    editing = true
+                }
+                InputKind::Navigation(super::KeyEdge::Up(super::Action::Accept)) => {}
+                InputKind::Text(mods) => {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut text, 20);
+                    }
+                }
+                _ => panic!("a queued letter leaked into navigation"),
+            }
+        }
+        assert_eq!(text, "q");
+        // No LED capability is advertised by this keyboard. The real VT
+        // still applies Caps/Num Lock between text presses before the poll.
+        for code in [16, 58, 16, 79, 69, 79] {
+            keyboard
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+        }
+        let mut text = String::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut text, 20);
+                    }
+                }
+            }
+        }
+        assert_eq!(text, "qQ1");
+        // ESC = selects application keypad mode on the real VT. Ordinary
+        // K_NUM now sends an application key instead of toggling Num Lock.
+        use std::io::Write;
+        let mut vt = std::fs::OpenOptions::new()
+            .write(true)
+            // Reopen stdin's VT for writing; the test launcher opened it read-only.
+            .open("/proc/self/fd/0")
+            .unwrap();
+        keyboard
+            .emit(&[InputEvent::new(1, 69, 1), InputEvent::new(1, 69, 0)])
+            .unwrap();
+        reader.poll();
+        assert_eq!(keyboard_text::console_locks().unwrap() & 2, 0);
+        vt.write_all(b"\x1b=").unwrap();
+        for code in [69, 79, 69] {
+            keyboard
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+        }
+        let mut edits = Vec::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    edits.extend(
+                        composer
+                            .console_edits(edge.key_code, mods)
+                            .unwrap()
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
+            }
+        }
+        vt.write_all(b"\x1b>").unwrap();
+        assert!(
+            edits.is_empty(),
+            "application Num Lock did not enable digit entry: {edits:?}"
+        );
+        // Exercise a real kernel keymap and accent table in this isolated VT.
+        // KT_DEAD,2 is dead_circumflex; Space must emit its literal ASCII mark.
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        struct Binding {
+            table: u8,
+            code: u8,
+            symbol: u16,
+        }
+        struct SavedBinding(Binding);
+        impl SavedBinding {
+            fn capture(code: u8) -> Self {
+                Self::capture_at(0, code)
+            }
+            fn capture_at(table: u8, code: u8) -> Self {
+                let mut entry = Binding {
+                    table,
+                    code,
+                    symbol: 0,
+                };
+                // SAFETY: the ioctl initializes this one Linux kbentry.
+                assert_eq!(
+                    unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b46, &mut entry) },
+                    0
+                );
+                Self(entry)
+            }
+            fn set(&self, symbol: u16) {
+                let entry = Binding { symbol, ..self.0 };
+                // SAFETY: the ioctl reads exactly this initialized kbentry.
+                assert_eq!(
+                    unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &entry) },
+                    0
+                );
+            }
+        }
+        impl Drop for SavedBinding {
+            fn drop(&mut self) {
+                // SAFETY: the original entry stays valid through this call.
+                if unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b47, &self.0) } != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if std::thread::panicking() {
+                        eprintln!("failed to restore test key binding: {e}");
+                    } else {
+                        panic!("failed to restore test key binding: {e}");
+                    }
+                }
+            }
+        }
+        let original = SavedBinding::capture(16).0.symbol;
+        let interrupted = std::panic::catch_unwind(|| {
+            let temporary = SavedBinding::capture(16);
+            temporary.set(0x0402);
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(SavedBinding::capture(16).0.symbol, original);
+        let binding = SavedBinding::capture(16);
+        binding.set(0x0402);
+        let mut type_key = |code, draft: &mut String| {
+            keyboard
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+            for (key, _) in reader.poll() {
+                if let Some(edge) = key.resolve(true) {
+                    if let InputKind::Text(mods) = edge.kind {
+                        for edit in composer
+                            .console_edits(edge.key_code, mods)
+                            .unwrap()
+                            .into_iter()
+                            .flatten()
+                        {
+                            edit.apply(draft, 20);
+                        }
+                    }
+                }
+            }
+        };
+        let left_paren = SavedBinding::capture(179);
+        let right_paren = SavedBinding::capture(180);
+        let plus_minus = SavedBinding::capture(118);
+        left_paren.set(0x0312);
+        right_paren.set(0x0313);
+        plus_minus.set(0x0311);
+        let mut parens = String::new();
+        type_key(179, &mut parens);
+        type_key(180, &mut parens);
+        type_key(118, &mut parens);
+        assert_eq!(parens, "()?");
+        drop((left_paren, right_paren, plus_minus));
+        let mut literal = String::new();
+        for code in [16, 57] {
+            type_key(code, &mut literal);
+        }
+        let mut filtered = String::new();
+        let mut observed = Vec::new();
+        for symbol in [0x0402, 0x00e9, 0x0031] {
+            binding.set(symbol);
+            type_key(16, &mut filtered);
+            observed.push(filtered.clone());
+        }
+        drop(binding);
+        assert_eq!(literal, "^");
+        assert_eq!(
+            observed,
+            ["", "^", "^1"],
+            "filter the unsupported glyph, not the next printable key"
+        );
+        // The console has already seen a press which arrived after the
+        // first evdev drain. Its earlier letter must keep its original case,
+        // and subsequent input must see the actual Caps Lock transition once.
+        let earlier = keyboard_text::console_locks().unwrap();
+        keyboard
+            .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+            .unwrap();
+        let mut first = reader.poll();
+        keyboard
+            .emit(&[InputEvent::new(1, 58, 1), InputEvent::new(1, 58, 0)])
+            .unwrap();
+        assert_eq!(keyboard_text::console_locks().unwrap(), earlier ^ 4);
+        reader.finish_lock_batch(&mut first);
+        assert_eq!(reader.last_locks, Some(earlier ^ 4));
+        assert!(first
+            .into_iter()
+            .filter_map(|(k, _)| k.resolve(true))
+            .any(|e| matches!(e.kind,InputKind::Text(m) if m.locks==Some(earlier))));
+        reader.poll();
+        assert_eq!(reader.last_locks, Some(earlier ^ 4));
+        let remap = SavedBinding::capture(58);
+        remap.set(0x0702); // K_CTRL at the physical Caps Lock position
+        keyboard
+            .emit(
+                &[(58, 1), (16, 1), (16, 0), (58, 0), (16, 1), (16, 0)]
+                    .map(|(c, v)| InputEvent::new(1, c, v)),
+            )
+            .unwrap();
+        let mut controlled = String::new();
+        for (key, _) in reader.poll() {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut controlled, 20);
+                    }
+                }
+            }
+        }
+        drop(remap);
+        assert_eq!(
+            controlled, "q",
+            "only the Q after releasing the remapped Control enters the draft"
+        );
+        let modifier = SavedBinding::capture(16);
+        let shifted = SavedBinding::capture_at(1, 16);
+        modifier.set(0x0700);
+        shifted.set(0x0058);
+        keyboard
+            .emit(
+                &[(16, 1), (16, 2), (25, 1), (25, 0), (16, 0)]
+                    .map(|(c, v)| InputEvent::new(1, c, v)),
+            )
+            .unwrap();
+        let remapped: Vec<_> = reader
+            .poll()
+            .into_iter()
+            .filter_map(|(k, _)| {
+                let e = k.resolve(true)?;
+                if let InputKind::Text(m) = e.kind {
+                    return Some(composer.console_edits(e.key_code, m).unwrap());
+                }
+                None
+            })
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(
+            remapped,
+            [super::keyboard_text::Edit::Insert('P')],
+            "the modifier itself is not text; its layer affects the next key"
+        );
+        drop((modifier, shifted));
+        // A's first read is empty. B then receives Num Lock and Q, with
+        // a real Caps Lock from A timestamped between the two. Model the
+        // interval between device reads without changing either kernel queue.
+        assert_eq!(keyboard_text::console_locks().unwrap() & 6, 0);
+        let mut caps_keys = AttributeSet::<KeyCode>::new();
+        caps_keys.insert(KeyCode(58));
+        caps_keys.insert(KeyCode(16));
+        caps_keys.insert(KeyCode(69));
+        let mut caps_board = VirtualDevice::builder()
+            .unwrap()
+            .name("Degauss isolated Caps keyboard")
+            .with_keys(&caps_keys)
+            .unwrap()
+            .build()
+            .unwrap();
+        expose(&mut caps_board);
+        reader.refresh_devices();
+        let a = reader
+            .devices
+            .iter()
+            .position(|(_, d, _, _)| d.name() == Some("Degauss isolated Caps keyboard"))
+            .unwrap();
+        let stroke = |dev: &mut VirtualDevice, code| {
+            dev.emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+        };
+        for with_num in [true, false] {
+            let already_drained = reader.devices.remove(a);
+            if with_num {
+                stroke(&mut keyboard, 69);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            stroke(&mut caps_board, 58);
+            std::thread::sleep(Duration::from_millis(2));
+            stroke(&mut keyboard, 16);
+            let mut interleaved = Vec::new();
+            reader.drain_devices(&mut interleaved);
+            reader.devices.insert(a, already_drained);
+            reader.finish_lock_batch(&mut interleaved);
+            let decoded: Vec<_> = interleaved
+                .into_iter()
+                .filter_map(|(key, _)| {
+                    let edge = key.resolve(true)?;
+                    if let InputKind::Text(mods) = edge.kind {
+                        return Some(composer.console_edits(edge.key_code, mods).unwrap());
+                    }
+                    None
+                })
+                .flatten()
+                .flatten()
+                .collect();
+            assert_eq!(decoded, [super::keyboard_text::Edit::Insert('Q')]);
+            stroke(&mut caps_board, 58);
+            if with_num {
+                stroke(&mut keyboard, 69);
+            }
+            reader.poll();
+            assert_eq!(keyboard_text::console_locks().unwrap() & 6, 0);
+        }
+        let already_drained = reader.devices.remove(a);
+        stroke(&mut caps_board, 69);
+        std::thread::sleep(Duration::from_millis(2));
+        stroke(&mut keyboard, 79);
+        let mut numeric = Vec::new();
+        reader.drain_devices(&mut numeric);
+        reader.devices.insert(a, already_drained);
+        reader.finish_lock_batch(&mut numeric);
+        let digits: Vec<_> = numeric
+            .into_iter()
+            .filter_map(|(k, _)| {
+                let e = k.resolve(true)?;
+                if let InputKind::Text(m) = e.kind {
+                    return Some(composer.console_edits(e.key_code, m).unwrap());
+                }
+                None
+            })
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(
+            digits,
+            [super::keyboard_text::Edit::Insert('1')],
+            "Num Lock on A precedes a digit on B"
+        );
+        stroke(&mut caps_board, 69);
+        reader.poll();
+        drop(caps_board);
+        reader.poll();
+        drop(keyboard);
+        reader.poll();
+        assert!(reader.take_device_loss());
+        assert!(reader.devices().is_empty());
+        let mut keypad_keys = AttributeSet::<KeyCode>::new();
+        for code in [69, 79, 80] {
+            keypad_keys.insert(KeyCode(code));
+        }
+        let mut keypad = VirtualDevice::builder()
+            .unwrap()
+            .name("Degauss isolated numeric keypad")
+            .with_keys(&keypad_keys)
+            .unwrap()
+            .build()
+            .unwrap();
+        expose(&mut keypad);
+        assert_eq!(
+            InputReader::open().unwrap().devices().len(),
+            1,
+            "a numeric-only keypad is admitted at startup"
+        );
+        reader.last_scan = Instant::now() - INPUT_SCAN_INTERVAL;
+        reader.poll();
+        assert_eq!(
+            reader.devices().len(),
+            1,
+            "the same keypad is admitted on hotplug"
+        );
+        for code in [69, 79] {
+            keypad
+                .emit(&[InputEvent::new(1, code, 1), InputEvent::new(1, code, 0)])
+                .unwrap();
+        }
+        let mut first = Vec::new();
+        // As at start-up, the VT now reflects the queued Num Lock press.
+        // Do not put the observed new flag into the baseline and replay it.
+        reader.finish_open();
+        reader.drain_devices(&mut first);
+        // Model a backward wall-clock step without changing the guest or host clock.
+        for (_, stamp) in &mut first {
+            *stamp += Duration::from_secs(5);
+        }
+        // A second digit can arrive between the evdev read and the VT
+        // flags observation. It does not undo the earlier Num Lock press.
+        keypad
+            .emit(&[InputEvent::new(1, 80, 1), InputEvent::new(1, 80, 0)])
+            .unwrap();
+        reader.finish_lock_batch(&mut first);
+        let mut number = String::new();
+        for (key, _) in first.into_iter().chain(reader.poll()) {
+            if let Some(edge) = key.resolve(true) {
+                if let InputKind::Text(mods) = edge.kind {
+                    for edit in composer
+                        .console_edits(edge.key_code, mods)
+                        .unwrap()
+                        .into_iter()
+                        .flatten()
+                    {
+                        edit.apply(&mut number, 20);
+                    }
+                }
+            }
+        }
+        assert_eq!(number, "12");
+        super::clear_frontend_terminal_input().unwrap();
+        // Exercise the production claim/release on a real VT. Never replace
+        // an existing fd in the main input test (only in its new child).
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let temp = std::env::temp_dir();
+        std::fs::create_dir_all(&temp).unwrap();
+        let path = temp.join(format!("degauss-tty-test-{}", std::process::id()));
+        let marker = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        let fd = marker.as_raw_fd();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "input::linux::isolated_keyboard_hotplug_to_console_text",
+                "--exact",
+                "--ignored",
+            ])
+            .env("DEGAUSS_ISOLATED_TERM_PROBE", "1")
+            .env("DEGAUSS_TTY_NOTICE_PARENT", std::process::id().to_string());
+        // SAFETY: only async-signal-safe descriptor operations before exec.
+        unsafe {
+            child.pre_exec(move || {
+                if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        assert!(child.status().unwrap().success());
+        use std::os::unix::{fs::FileExt, process::ExitStatusExt};
+        marker.set_len(0).unwrap();
+        child
+            .process_group(0)
+            .env("DEGAUSS_ISOLATED_TERM_PROBE", "sigint");
+        assert_eq!(child.status().unwrap().signal(), Some(libc::SIGINT));
+        let mut released = [0];
+        marker.read_exact_at(&mut released, 0).unwrap();
+        assert_eq!(
+            released, *b"0",
+            "the signal handler itself flushed and released the terminal"
+        );
+    }
+
     /// The terminal settings as they were before Degauss touched them.
     /// Kept globally as well as in the guard because the release build
     /// aborts on panic, which skips destructors: the panic hook restores
     /// the console through this.
-    static ORIGINAL: std::sync::Mutex<Option<(i32, libc::termios)>> = std::sync::Mutex::new(None);
+    struct OriginalTerminal {
+        fd: i32,
+        mode: libc::termios,
+        notice: Option<i32>,
+    }
+    static ORIGINAL: std::sync::Mutex<Option<OriginalTerminal>> = std::sync::Mutex::new(None);
+
+    fn launcher_notice() -> std::io::Result<Option<i32>> {
+        // Descendants and independent launches do not own their parent's notice.
+        if std::env::var("DEGAUSS_TTY_NOTICE_PARENT").ok().as_deref()
+            != Some(unsafe { libc::getppid() }.to_string().as_str())
+        {
+            return Ok(None);
+        }
+        // SAFETY: fstat writes a valid stat into initialized storage.
+        let mut found: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(3, &mut found) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if found.st_mode & libc::S_IFMT != libc::S_IFREG
+            || found.st_nlink != 0
+            || found.st_uid != unsafe { libc::geteuid() }
+        {
+            return Err(std::io::Error::other(
+                "launcher notice is not a private unlinked regular file",
+            ));
+        }
+        if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Some(3))
+    }
+
+    fn notify_launcher(fd: Option<i32>, owned: bool) -> std::io::Result<()> {
+        if let Some(fd) = fd {
+            let byte = if owned { b'1' } else { b'0' };
+            // SAFETY: write one byte without changing either reader's offset.
+            match unsafe { libc::pwrite(fd, (&byte as *const u8).cast(), 1, 0) } {
+                1 => (),
+                -1 => return Err(std::io::Error::last_os_error()),
+                _ => return Err(std::io::ErrorKind::WriteZero.into()),
+            }
+        }
+        Ok(())
+    }
 
     /// Put the console back. Safe to call more than once, and from a panic
     /// hook. Never fails loudly: it runs while something else is already
@@ -1060,11 +2365,16 @@ mod linux {
         let Ok(mut slot) = ORIGINAL.lock() else {
             return;
         };
-        if let Some((fd, original)) = slot.take() {
+        if let Some(original) = slot.take() {
             // SAFETY: restoring settings captured from this same descriptor.
             unsafe {
-                libc::tcsetattr(fd, libc::TCSANOW, &original);
-                libc::tcflush(fd, libc::TCIFLUSH);
+                libc::tcsetattr(original.fd, libc::TCSANOW, &original.mode);
+                if libc::tcflush(original.fd, libc::TCIFLUSH) == 0
+                    && notify_launcher(original.notice, false).is_err()
+                {
+                    const MESSAGE: &[u8] = b"Degauss could not release its terminal notice.\n";
+                    libc::write(libc::STDERR_FILENO, MESSAGE.as_ptr().cast(), MESSAGE.len());
+                }
             }
         }
     }
@@ -1263,6 +2573,8 @@ mod linux {
     impl TerminalGuard {
         pub fn acquire() -> Result<Self> {
             let fd = libc::STDIN_FILENO;
+            let notice = launcher_notice()
+                .map_err(|e| DegaussError::io("opening launcher terminal notice", "fd 3", e))?;
             // SAFETY: zeroed termios is a valid value to fill in via ioctl.
             let mut original: libc::termios = unsafe { std::mem::zeroed() };
             // SAFETY: fd is a valid descriptor, pointer is correctly typed.
@@ -1288,9 +2600,16 @@ mod linux {
             }
 
             if let Ok(mut slot) = ORIGINAL.lock() {
-                *slot = Some((fd, original));
+                *slot = Some(OriginalTerminal {
+                    fd,
+                    mode: original,
+                    notice,
+                });
             }
-            Ok(TerminalGuard { active: true })
+            let guard = TerminalGuard { active: true };
+            notify_launcher(notice, true)
+                .map_err(|e| DegaussError::io("claiming launcher terminal notice", "fd 3", e))?;
+            Ok(guard)
         }
 
         /// Put the terminal back exactly as it was found, discarding
@@ -1328,7 +2647,7 @@ mod elsewhere {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
-    use super::InputEdge;
+    use super::PendingInput;
     use crate::error::Result;
 
     #[derive(Debug, Clone)]
@@ -1350,7 +2669,7 @@ mod elsewhere {
         pub fn has_mister_virtual(&self) -> bool {
             false
         }
-        pub fn poll(&mut self) -> Vec<(InputEdge, SystemTime)> {
+        pub fn poll(&mut self) -> Vec<(PendingInput, SystemTime)> {
             Vec::new()
         }
         pub fn take_device_loss(&mut self) -> bool {
@@ -1438,6 +2757,256 @@ mod tests {
             shortcuts[button.index()] = Some(*shortcut);
         }
         shortcuts
+    }
+
+    #[test]
+    fn a_remapped_modifier_keeps_the_navigation_release_that_owns_its_press() {
+        let route = Rc::new(KeyboardRoute::default());
+        let key = |value, field| {
+            PendingInput::Keyboard {
+                route: Rc::clone(&route),
+                code: 16,
+                value,
+                may_type: false,
+                modifiers: keyboard_text::Modifiers::default(),
+                node: Some(3),
+            }
+            .resolve_in(field)
+            .map(|k| k.kind)
+        };
+        assert_eq!(
+            key(1, None),
+            Some(InputKind::Navigation(KeyEdge::Down(Action::Quit)))
+        );
+        assert_eq!(
+            key(0, Some(1)),
+            Some(InputKind::Navigation(KeyEdge::Up(Action::Quit)))
+        );
+        assert_eq!(key(1, Some(1)), None);
+        assert_eq!(key(2, Some(1)), None);
+        assert_eq!(key(0, None), None);
+    }
+
+    #[test]
+    fn queued_letters_use_the_lock_state_before_and_after_the_console_toggles() {
+        let stamp = SystemTime::UNIX_EPOCH;
+        let route = Rc::new(KeyboardRoute::default());
+        let key = || {
+            (
+                PendingInput::Keyboard {
+                    route: Rc::clone(&route),
+                    code: 16,
+                    value: 1,
+                    may_type: true,
+                    modifiers: keyboard_text::Modifiers::default(),
+                    node: Some(3),
+                },
+                stamp,
+            )
+        };
+        let toggle = || {
+            (
+                PendingInput::Lock {
+                    bit: 4,
+                    value: None,
+                    node: Some(3),
+                },
+                stamp,
+            )
+        };
+        let led = |value| {
+            (
+                PendingInput::Lock {
+                    bit: 4,
+                    value: Some(value),
+                    node: Some(3),
+                },
+                stamp,
+            )
+        };
+        let mut late = [key()];
+        freeze_keyboard_locks(&mut late, 0, 4);
+        assert!(
+            matches!(late.into_iter().next().unwrap().0.resolve(true).unwrap().kind,
+                         InputKind::Text(mods) if mods.locks==Some(0)),
+            "a lock transition absent from this batch cannot precede a drained letter"
+        );
+        let mut external_lamp = [(PendingInput::NumLamp(true, Some(3)), stamp), key()];
+        freeze_keyboard_locks(&mut external_lamp, 0, 0);
+        assert!(
+            external_lamp
+                .into_iter()
+                .filter_map(|(k, _)| k.resolve(true))
+                .all(|e| matches!(e.kind,InputKind::Text(m) if m.locks==Some(0))),
+            "a forced lamp alone is not logical Num Lock"
+        );
+        let mut contradicted_lamp = [
+            (PendingInput::KeypadNum(Some(3)), stamp),
+            (PendingInput::NumLamp(true, Some(3)), stamp),
+            key(),
+        ];
+        freeze_keyboard_locks(&mut contradicted_lamp, 0, 0);
+        assert!(
+            matches!(
+                contradicted_lamp.into_iter().last().unwrap().0.resolve(true).unwrap().kind,
+                InputKind::Text(m) if m.locks == Some(0)
+            ),
+            "a lamp cannot confirm an application-mode key if it contradicts the logical end state"
+        );
+        let mut verified_num = [
+            (PendingInput::KeypadNum(Some(3)), stamp),
+            (PendingInput::NumLamp(true, Some(3)), stamp),
+            key(),
+            (PendingInput::KeypadNum(Some(3)), stamp),
+            (PendingInput::NumLamp(false, Some(3)), stamp),
+            key(),
+        ];
+        freeze_keyboard_locks(&mut verified_num, 0, 0);
+        assert_eq!(
+            verified_num
+                .into_iter()
+                .filter_map(|(k, _)| match k.resolve(true)?.kind {
+                    InputKind::Text(m) => m.locks,
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [2, 0]
+        );
+        let mut events = [
+            key(),
+            toggle(),
+            led(true),
+            key(),
+            toggle(),
+            led(false),
+            key(),
+        ];
+        freeze_keyboard_locks(&mut events, 2, 2);
+        let locks: Vec<_> = events
+            .into_iter()
+            .filter_map(|(k, _)| match k.resolve(true)?.kind {
+                InputKind::Text(mods) => mods.locks,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            locks,
+            [2, 6, 2],
+            "duplicate per-device LED reports do not double-toggle"
+        );
+        let num = || (PendingInput::KeypadNum(Some(3)), stamp);
+        let mut events = [key(), num(), key(), num(), key()];
+        freeze_keyboard_locks(&mut events, 0, 0);
+        assert!(
+            events
+                .into_iter()
+                .filter_map(|(k, _)| k.resolve(true))
+                .all(|e| matches!(e.kind,InputKind::Text(mods) if mods.locks==Some(0))),
+            "an application-mode Num Lock key must not fabricate a VT state change"
+        );
+        let bare = || {
+            (
+                PendingInput::Lock {
+                    bit: 2,
+                    value: None,
+                    node: Some(3),
+                },
+                stamp,
+            )
+        };
+        let mut events = [key(), bare(), key(), bare(), key()];
+        freeze_keyboard_locks(&mut events, 0, 0);
+        assert_eq!(
+            events
+                .into_iter()
+                .filter_map(|(key, _)| match key.resolve(true)?.kind {
+                    InputKind::Text(mods) => mods.locks,
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [0, 2, 0],
+            "bare Num Lock always toggles"
+        );
+    }
+
+    #[test]
+    fn text_shortcuts_stay_with_the_press_that_started_them() {
+        let route = KeyboardRoute::default();
+        let kind = |code, value, typing: bool, controller| {
+            route
+                .event(
+                    code,
+                    value,
+                    typing.then_some(0),
+                    controller,
+                    keyboard_text::Modifiers::default(),
+                    Some(3),
+                )
+                .map(|event| event.kind)
+        };
+        for (code, action) in [
+            (16, Action::Quit),
+            (25, Action::CyclePresent),
+            (57, Action::Menu),
+        ] {
+            assert!(matches!(
+                kind(code, 1, true, false),
+                Some(InputKind::Text(_))
+            ));
+            assert!(matches!(
+                kind(code, 2, true, false),
+                Some(InputKind::Text(_))
+            ));
+            assert_eq!(kind(code, 0, false, false), None);
+            assert_eq!(
+                kind(code, 1, false, false),
+                Some(InputKind::Navigation(KeyEdge::Down(action)))
+            );
+            assert_eq!(kind(code, 2, true, false), None);
+            assert_eq!(
+                kind(code, 0, true, false),
+                Some(InputKind::Navigation(KeyEdge::Up(action)))
+            );
+            assert_eq!(
+                kind(code, 1, true, true),
+                Some(InputKind::Navigation(KeyEdge::Down(action)))
+            );
+            assert_eq!(
+                kind(code, 0, true, true),
+                Some(InputKind::Navigation(KeyEdge::Up(action)))
+            );
+        }
+        for code in [14, 30] {
+            let _ = kind(code, 1, false, false);
+            assert_eq!(
+                kind(code, 2, true, false),
+                None,
+                "a held key must not edit a newly opened field"
+            );
+            let _ = kind(code, 0, true, false);
+            assert!(matches!(
+                kind(code, 1, true, false),
+                Some(InputKind::Text(_))
+            ));
+            assert!(matches!(
+                kind(code, 2, true, false),
+                Some(InputKind::Text(_))
+            ));
+            assert_eq!(kind(code, 0, true, false), None);
+        }
+        assert_eq!(
+            kind(14, 2, true, false),
+            None,
+            "a Backspace repeat after release is not a new press"
+        );
+        assert_eq!(
+            kind(28, 1, true, false),
+            Some(InputKind::Navigation(KeyEdge::Down(Action::Accept)))
+        );
+        assert_eq!(
+            kind(103, 1, true, false),
+            Some(InputKind::Navigation(KeyEdge::Down(Action::Up)))
+        );
     }
 
     #[test]

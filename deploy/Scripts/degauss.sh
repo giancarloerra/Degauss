@@ -284,8 +284,25 @@ echo "Starting Degauss frontend..."
 
 # Deliberately no `set -e` around this: Degauss's own error message and exit
 # code are the useful output, and aborting here would hide them.
-"${BIN}" --config "${DIR}/degauss.toml" --systems "${DIR}/systems.toml" "$@"
-status=$?
+run_frontend() {
+    "${BIN}" --config "${DIR}/degauss.toml" --systems "${DIR}/systems.toml" "$@"
+}
+if [ -t 0 ]; then
+    # Independent read/write offsets on an immediately unlinked private file.
+    # An older frontend ignores fd 3. A diagnostic never claims the terminal.
+    notice=$(mktemp /tmp/degauss-tty.XXXXXX) || exit 1
+    {
+        rm -- "${notice}" || exit 1
+        DEGAUSS_TTY_NOTICE_PARENT="${BASHPID:-$$}" run_frontend "$@" 3>&5 4<&- 5>&-
+        status=$?
+        if [ "${status}" -gt 128 ] && IFS= read -r -n 1 -u 4 owned && [ "${owned}" = 1 ]; then
+            "${BIN}" --clear-frontend-input "$@" 4<&- 5>&- || echo "Degauss could not clear its terminal input." >&2
+        fi
+    } 4<"${notice}" 5>"${notice}"
+else
+    run_frontend "$@"
+    status=$?
+fi
 
 if [ "${status}" != "0" ] && ! { [ "${status}" = "42" ] && [ "${DEGAUSS_NATIVE_SCRIPTS:-}" = "1" ]; }; then
     echo

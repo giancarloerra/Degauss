@@ -136,6 +136,7 @@ degauss - a fast game browser for MiSTer FPGA
   --present <mode>    direct or staged (default depends on framebuffer mapping)
   --rotation <mode>   off, cw or ccw; temporary override for this run
   --version, -V       print the Degauss version and exit
+  --clear-frontend-input  discard pending stdin terminal input (launcher cleanup)
   --help              this text
 
 With no flags it takes over the framebuffer and browses.
@@ -188,6 +189,7 @@ fn main() -> ExitCode {
 
 struct Args {
     version: bool,
+    clear_frontend_input: bool,
     validate_catalogue: Option<PathBuf>,
     config: Option<PathBuf>,
     systems: Option<PathBuf>,
@@ -222,6 +224,7 @@ impl Default for Args {
     fn default() -> Self {
         Args {
             version: false,
+            clear_frontend_input: false,
             validate_catalogue: None,
             config: None,
             systems: None,
@@ -255,6 +258,8 @@ impl Args {
     /// snapshot and never take over the screen to ask a question.
     fn interactive_startup(&self) -> bool {
         !self.version
+            && !self.clear_frontend_input
+            && self.validate_catalogue.is_none()
             && !self.check_install
             && !self.list_systems
             && !self.report
@@ -280,6 +285,7 @@ fn parse_from<I: Iterator<Item = String>>(argv: I) -> std::result::Result<Option
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--version" | "-V" => args.version = true,
+            "--clear-frontend-input" => args.clear_frontend_input = true,
             "--validate-catalogue" => {
                 args.validate_catalogue =
                     Some(PathBuf::from(next(&mut argv, "--validate-catalogue")?))
@@ -960,7 +966,7 @@ verdict      {} problem(s):",
 }
 
 fn run() -> Result<()> {
-    let args = match parse_args() {
+    let mut args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => {
             print!("{USAGE}");
@@ -972,6 +978,15 @@ fn run() -> Result<()> {
         }
     };
 
+    if args.clear_frontend_input {
+        args.clear_frontend_input = false;
+        if args.interactive_startup() {
+            input::clear_frontend_terminal_input().map_err(|e| {
+                DegaussError::io("clearing frontend terminal input", "/dev/stdin", e)
+            })?;
+        }
+        return Ok(());
+    }
     if args.version {
         println!("degauss {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -2919,6 +2934,7 @@ mod tests {
         assert!(Args::default().interactive_startup());
         for args in [
             parse(&["--version"]),
+            parse(&["--clear-frontend-input"]),
             parse(&["--check-install"]),
             parse(&["--list-systems"]),
             parse(&["--report"]),

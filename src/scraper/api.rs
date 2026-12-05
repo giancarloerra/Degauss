@@ -1888,7 +1888,7 @@ fn apply_capture(
         }
         "favregion" => {
             *saw_account = true;
-            account.preferred_region = Some(normalise_account_region(&value)?);
+            account.preferred_region = normalise_account_region(&value)?;
         }
         _ => {
             let Some(game) = game else {
@@ -2043,12 +2043,13 @@ fn parse_not_game(value: &str) -> Result<bool> {
     }
 }
 
-fn normalise_account_region(value: &str) -> Result<String> {
+fn normalise_account_region(value: &str) -> Result<Option<String>> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "france" | "fr" => Ok("fr".into()),
-        "europe" | "eu" => Ok("eu".into()),
-        "usa" | "us" => Ok("us".into()),
-        "japon" | "jp" => Ok("jp".into()),
+        "1" => Ok(None), // ssuserInfos can return this instead of a named region.
+        "france" | "fr" => Ok(Some("fr".into())),
+        "europe" | "eu" => Ok(Some("eu".into())),
+        "usa" | "us" => Ok(Some("us".into())),
+        "japon" | "jp" => Ok(Some("jp".into())),
         _ => Err(Error::new(
             ErrorKind::MalformedResponse,
             "ScreenScraper returned an unknown account region",
@@ -2443,6 +2444,69 @@ mod tests {
     }
 
     #[test]
+    fn account_without_a_named_region_can_scrape_with_local_media_preferences() {
+        let xml = FIXTURE.replace("<favregion>eu</favregion>", "<favregion>1</favregion>");
+        let account = client(HttpResponse {
+            status: 200,
+            content_type: Some("application/xml".into()),
+            body: xml.as_bytes().to_vec(),
+        })
+        .account()
+        .unwrap();
+        assert_eq!(account.preferred_region, None);
+        assert_eq!(account.max_threads, Some(3));
+        for (chosen, expected) in [(None, "World Name"), (Some("jp"), "Nihon")] {
+            let result = parse(xml.as_bytes(), chosen, None, "ss").unwrap();
+            assert_eq!(result.games[0].name, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an authorised ScreenScraper account with no regional preference"]
+    fn live_regionless_account_can_complete_a_manual_title_search() {
+        use crate::scraper::worker::{start_search, SearchEvent, SearchRequest};
+        let cache_dir = std::env::var_os("DEGAUSS_LIVE_SCRAPER_TEST_CACHE")
+            .expect("provide an isolated, empty cache for this live test");
+        let cache_dir = PathBuf::from(cache_dir);
+        assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 0);
+        // Supply this test's credentials on stdin, never in a process argument
+        // or diagnostic. No library or user's scraper configuration is written.
+        let parsed = serde_json::from_reader::<_, (DeveloperCredentials, ScraperSettings)>(
+            std::io::stdin().lock(),
+        );
+        assert!(parsed.is_ok(), "expected the test credentials on stdin");
+        let (developer, settings) = parsed.unwrap();
+        assert!(settings.region.is_none());
+        let mut job = start_search(SearchRequest {
+            system_id: 1,
+            term: "Sonic the Hedgehog".into(),
+            settings,
+            developer: Some(developer),
+            cache_dir,
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "manual search did not finish"
+            );
+            match job.try_recv() {
+                Some(SearchEvent::Finished {
+                    matches, account, ..
+                }) => {
+                    assert!(account.unwrap().preferred_region.is_none());
+                    assert!(!matches.is_empty());
+                    break;
+                }
+                Some(SearchEvent::Failed(e)) => panic!("ScreenScraper search failed: {:?}", e.kind),
+                Some(SearchEvent::Cancelled) => panic!("ScreenScraper search cancelled"),
+                _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+
+    #[test]
     fn documented_account_regions_are_normalised_for_media_selection() {
         for (reported, expected) in [
             ("france", "fr"),
@@ -2451,7 +2515,10 @@ mod tests {
             ("japon", "jp"),
             ("EU", "eu"),
         ] {
-            assert_eq!(normalise_account_region(reported).unwrap(), expected);
+            assert_eq!(
+                normalise_account_region(reported).unwrap().as_deref(),
+                Some(expected)
+            );
         }
         assert_eq!(
             normalise_account_region("unknown").unwrap_err().kind,

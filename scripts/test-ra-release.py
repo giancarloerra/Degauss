@@ -183,6 +183,38 @@ class ReleaseTests(unittest.TestCase):
         actual = hashlib.sha256((menu_dir / 'menu.rbf').read_bytes()).hexdigest()
         self.assertEqual(actual, expected)
 
+    def test_menu_source_notice_matches_the_synthesis_base_and_native_clock(self):
+        menu_dir = ROOT / 'support/menu-core'
+        notice = (menu_dir / 'Degauss_Menu.SOURCE.txt').read_text()
+        revision = notice.split('Upstream source revision:\n', 1)[1].split()[0]
+        self.assertIsNotNone(re.fullmatch('[0-9a-f]{40}', revision), 'the shipped Menu notice must select a real source revision')
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        menu_checkout = workflow.split('repository: MiSTer-devel/Menu_MiSTer', 1)[1].split('path:', 1)[0]
+        self.assertIn('ref: ${{ steps.menu-source.outputs.sha }}', menu_checkout)
+        step = workflow.split('id: menu-source\n', 1)[1].split('run: |\n', 1)[1].split('\n      - name:', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            path = base / 'support/menu-core/Degauss_Menu.SOURCE.txt'
+            path.parent.mkdir(parents=True)
+            output = base / 'outputs'
+            for selected in [revision, '5502db909c66c65075c63e79c020cd550462c21c', 'invalid', None]:
+                if selected is not None:
+                    path.write_text(notice.replace(revision, selected))
+                else:
+                    path.unlink()
+                output.write_text('')
+                result = subprocess.run(['bash', '-c', textwrap.dedent(step)], cwd=base,
+                                        env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True)
+                if selected and re.fullmatch('[0-9a-f]{40}', selected):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().strip(), 'sha=' + selected)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output.read_text(), '')
+        self.assertIn('100 MHz', notice)
+        patch = (menu_dir / 'degauss-menu-0.9.1.patch').read_text()
+        self.assertIn("+wire native_fb_ce = native_ce_phase == 3'd4;", patch)
+
     def test_degauss_menu_native_framebuffer_window_uses_inclusive_bounds(self):
         patch = (ROOT / 'support/menu-core/degauss-menu-0.9.1.patch').read_text()
         self.assertIn("+\t.hdisp(native_custom_timing ? native_hdisp : 12'd1058),", patch)

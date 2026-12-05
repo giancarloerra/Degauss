@@ -1374,13 +1374,13 @@ fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
                                 std::time::SystemTime::now()
                             };
                             (
-                                InputEdge {
-                                    edge,
+                                PendingInput::Navigation(crate::input::InputEdge {
+                                    kind: InputKind::Navigation(edge),
                                     physical_button: Some(physical),
                                     controller: true,
                                     source_node: None,
                                     key_code,
-                                },
+                                }),
                                 at,
                             )
                         })
@@ -15031,6 +15031,15 @@ fn run_paged_theme_name_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.select(save_as);
     app.handle(Action::Accept);
     assert_eq!(app.theme_editor.as_ref().unwrap().mode, EditorMode::Name);
+    assert!(app.keyboard_text_active());
+    let original_name = app.theme_editor.as_ref().unwrap().name.clone();
+    app.physical_text_edits([TextEdit::Insert('Q')]);
+    assert_eq!(
+        app.theme_editor.as_ref().unwrap().name,
+        format!("{original_name}Q")
+    );
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.theme_editor.as_ref().unwrap().name, original_name);
     assert_eq!(
         app.theme_editor.as_ref().unwrap().name_page,
         NamePage::Lower
@@ -15627,6 +15636,109 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     restarted.ui.hide().unwrap();
 }
 
+fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let mut app = fixture_app(root, window, Settings::default());
+    assert!(!app.keyboard_text_active());
+    app.open_find(FindMode::Jump);
+    assert!(!app.keyboard_text_active());
+    app.open_find(FindMode::Search);
+    assert!(app.keyboard_text_active());
+    app.start_build(false);
+    assert!(app.build.is_some());
+    assert!(
+        !app.keyboard_text_active(),
+        "indexing owns the visible input"
+    );
+    app.build = None;
+    app.index_terminal = Some(IndexOverview::default());
+    assert!(
+        !app.keyboard_text_active(),
+        "the index report still covers Search"
+    );
+    app.index_terminal = None;
+    assert!(app.keyboard_text_active());
+    app.start_manual_attract_mode();
+    assert!(app.saver_job.is_some());
+    app.physical_text_edits([]);
+    assert!(
+        app.saver_job.is_none() && !app.manual_attract_mode,
+        "a dead-key press is activity before it emits a character"
+    );
+    app.start_manual_attract_mode();
+    assert!(app.saver_job.is_some());
+    for c in "Second ".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert!(app.saver_job.is_none() && !app.manual_attract_mode);
+    app.poll_saver_job();
+    assert_eq!(app.screen, Screen::Find);
+    assert_eq!(app.filter, "Second ");
+    assert_eq!(app.here.len(), 1);
+    assert!(app.here[0].name.contains("Second"));
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.filter, "Second");
+    app.explore.active = true;
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.explore.query.title, "Secon");
+    app.explore.active = false;
+    app.open_name_keyboard(NamePurpose::HomeFolder, String::new());
+    for c in "Q p3/".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert_eq!(app.name_keyboard_draft, "Q p3");
+    app.message = Some("A modal owns input".into());
+    assert!(!app.keyboard_text_active());
+    app.message = None;
+    app.open_name_keyboard(
+        NamePurpose::AiQuickQuestion,
+        "a".repeat(guides::PROMPT_TEXT_LIMIT),
+    );
+    app.physical_text_edits([TextEdit::Insert('b')]);
+    assert_eq!(app.name_keyboard_draft.len(), guides::PROMPT_TEXT_LIMIT);
+    app.open_name_keyboard(NamePurpose::UnlockKiosk, String::new());
+    for c in "a1 2".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert_eq!(app.name_keyboard_draft, "12");
+    app.open_scraper_keyboard(ScraperField::Password);
+    app.scraper_keyboard_draft.clear();
+    for c in "Q p?".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert_eq!(
+        scraper_draft_display(ScraperField::Password, &app.scraper_keyboard_draft),
+        "****"
+    );
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.scraper_keyboard_draft, "Q p");
+    app.scraper_keyboard_draft = "a".repeat(256);
+    app.physical_text_edits([TextEdit::Insert('b')]);
+    assert_eq!(app.scraper_keyboard_draft.len(), 256);
+    let route = Rc::new(crate::input::KeyboardRoute::default());
+    let backspace = |value| crate::input::PendingInput::Keyboard {
+        route: Rc::clone(&route),
+        code: 14,
+        value,
+        may_type: true,
+        modifiers: crate::input::keyboard_text::Modifiers::default(),
+        node: Some(1),
+    };
+    app.open_name_keyboard(NamePurpose::HomeFolder, "First".into());
+    let first = app.physical_text_field();
+    assert!(first.is_some() && backspace(1).resolve_in(first).is_some());
+    assert!(backspace(2).resolve_in(app.physical_text_field()).is_some());
+    app.open_name_keyboard(NamePurpose::HomeFolder, "Second".into());
+    let second = app.physical_text_field();
+    assert_ne!(first, second);
+    assert!(backspace(2).resolve_in(second).is_none());
+    assert_eq!(app.name_keyboard_draft, "Second");
+    assert!(backspace(0).resolve_in(second).is_none());
+    assert!(backspace(1).resolve_in(second).is_some());
+    app.open_scraper_keyboard(ScraperField::Password);
+    assert!(backspace(2).resolve_in(app.physical_text_field()).is_none());
+    app.ui.hide().unwrap();
+}
+
 pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     let root = fixture_directory();
     std::fs::create_dir_all(root.join("games/NES")).unwrap();
@@ -15637,6 +15749,7 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     let gamelist_path = root.join("games/NES/gamelist.xml");
     let gamelist_xml = format!("<gameList><game><path>First Game.nes</path><desc><![CDATA[{complete_description}]]></desc></game><game><path>Second Game.nes</path><desc><![CDATA[{complete_description}]]></desc></game></gameList>");
     std::fs::write(&gamelist_path, &gamelist_xml).unwrap();
+    run_physical_text_flow(&root, window.clone());
     run_information_manual_scroll_flow(&root, window.clone());
     explore_acceptance_tests::run(&root, window.clone());
     home_acceptance_tests::run(&root, window.clone());

@@ -715,21 +715,26 @@ impl ThemeEditor {
         self.draft != before
     }
 
+    pub fn edit_name_text(&mut self, edit: crate::input::keyboard_text::Edit) {
+        use crate::input::keyboard_text::Edit;
+        if self.mode == EditorMode::Name
+            && !matches!(edit, Edit::Insert(c) if !name_keyboard::character_is_offered(c))
+        {
+            edit.apply(&mut self.name, 250);
+        }
+    }
+
     fn accept_name_cell(&mut self) -> EditorEffect {
         let Some(key) = self.name_keys().get(self.sub_selected).copied() else {
             return EditorEffect::None;
         };
         match key {
             NameKey::Character(character) => {
-                if self.name.chars().count() < 250 {
-                    self.name.push(character);
-                }
+                self.edit_name_text(crate::input::keyboard_text::Edit::Insert(character));
                 EditorEffect::None
             }
             NameKey::Space => {
-                if self.name.chars().count() < 250 {
-                    self.name.push(' ');
-                }
+                self.edit_name_text(crate::input::keyboard_text::Edit::Insert(' '));
                 EditorEffect::None
             }
             NameKey::Clear => {
