@@ -24069,6 +24069,13 @@ impl App {
         }
     }
 
+    fn reset_after_input_loss(&mut self, ini_chord: &mut IniChord, repeater: &mut Repeater) {
+        self.new_physical_text_field();
+        self.invalidate_controller_report();
+        ini_chord.reset_for_device_loss();
+        repeater.clear_all();
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn run(
         &mut self,
@@ -24189,9 +24196,6 @@ impl App {
                 discover_frame = None;
             }
             let (edges, device_lost) = poll_input();
-            if device_lost {
-                self.new_physical_text_field();
-            }
             let _ = self.physical_text_field();
             if self.controllers.reset_input {
                 repeater.clear_all();
@@ -24199,12 +24203,14 @@ impl App {
                 self.controllers.reset_input = false;
             }
             if device_lost {
-                self.invalidate_controller_report();
-                ini_chord.reset_for_device_loss();
-                repeater.clear_all();
+                self.reset_after_input_loss(&mut ini_chord, &mut repeater);
             }
             let mut terminal_input_cleared = false;
             for (key, at) in edges {
+                if matches!(key, PendingInput::InputResync(_)) {
+                    self.reset_after_input_loss(&mut ini_chord, &mut repeater);
+                    continue;
+                }
                 self.poll_controller_report(now, true);
                 if self.controllers.reset_input {
                     repeater.clear_all();

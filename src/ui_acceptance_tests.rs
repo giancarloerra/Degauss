@@ -15746,6 +15746,44 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert!(backspace(1).resolve_in(second).is_some());
     app.open_scraper_keyboard(ScraperField::Password);
     assert!(backspace(2).resolve_in(app.physical_text_field()).is_none());
+
+    // A Quit press can be returned in the same frame as the kernel's notice
+    // that the release was lost. The following real Up navigates, not INI 2.
+    app.open_menu();
+    app.menu_list.select(1);
+    let mut surface =
+        crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Xrgb8888);
+    let mut presenter = Presenter::new(surface.geometry(), PresentMode::Direct);
+    let mut active = true;
+    let outcome = app
+        .run(
+            &mut surface,
+            || {
+                let when = std::time::SystemTime::now();
+                let down = |code, action| {
+                    PendingInput::Navigation(crate::input::InputEdge {
+                        kind: InputKind::Navigation(KeyEdge::Down(action)),
+                        physical_button: None,
+                        controller: false,
+                        source_node: Some(1),
+                        key_code: code,
+                    })
+                };
+                (
+                    vec![
+                        (down(16, Action::Quit), when),
+                        (PendingInput::InputResync(Some(1)), when),
+                        (down(103, Action::Up), when),
+                    ],
+                    false,
+                )
+            },
+            &mut presenter,
+            || Ok(std::mem::take(&mut active)),
+        )
+        .unwrap();
+    assert!(matches!(outcome, Outcome::LauncherReplaced));
+    assert_eq!((app.screen, app.menu_list.selected()), (Screen::Menu, 0));
     app.ui.hide().unwrap();
 }
 

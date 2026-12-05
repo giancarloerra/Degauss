@@ -704,6 +704,8 @@ pub enum InputKind {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum PendingInput {
     Navigation(InputEdge),
+    /// Lost input from this keyboard: clear holds here, between real packets.
+    InputResync(Option<u16>),
     /// Ordered changes of the foreground VT's two typing locks.
     Lock {
         bit: u8,
@@ -733,6 +735,7 @@ impl PendingInput {
             Self::Navigation(edge) => edge.source_node,
             Self::Keyboard { node, .. }
             | Self::Lock { node, .. }
+            | Self::InputResync(node)
             | Self::KeypadNum(node)
             | Self::NumLamp(_, node) => *node,
         }
@@ -746,7 +749,9 @@ impl PendingInput {
     pub fn resolve_in(self, field: Option<u64>) -> Option<InputEdge> {
         match self {
             Self::Navigation(edge) => Some(edge),
-            Self::Lock { .. } | Self::KeypadNum(_) | Self::NumLamp(..) => None,
+            Self::InputResync(_) | Self::Lock { .. } | Self::KeypadNum(_) | Self::NumLamp(..) => {
+                None
+            }
             Self::Keyboard {
                 route,
                 code,
@@ -1391,7 +1396,10 @@ mod linux {
                     // In evdev 0.13 the snapshot changes only on SYN_DROPPED.
                     // Its synthetic correction packet ends at the first SYN_REPORT.
                     if device.cached_state().timestamp() != snapshot {
-                        self.device_lost = true; // Cancel holds whose releases may have been lost.
+                        edges.push((
+                            PendingInput::InputResync(node),
+                            device.cached_state().timestamp(),
+                        ));
                         keys.route = Rc::default();
                         if let Some(end) = self.direct_packet.iter().position(|event| {
                             matches!(
@@ -1424,7 +1432,7 @@ mod linux {
                     })
                 };
                 match result {
-                    Ok(()) => merge_by_stamp(edges, start),
+                    Ok(()) => (),
                     Err(error) if error.kind() == ErrorKind::WouldBlock => (),
                     Err(error) => {
                         crate::note(&format!(
@@ -1434,6 +1442,8 @@ mod linux {
                         disconnected.push(path.clone());
                     }
                 }
+                // Resync can advance the state even when the subsequent read would block.
+                merge_by_stamp(edges, start);
             }
             if !disconnected.is_empty() {
                 self.device_lost = true;
@@ -1447,10 +1457,12 @@ mod linux {
         }
 
         fn finish_lock_batch(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
-            if !edges
-                .iter()
-                .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
-            {
+            if !edges.iter().any(|(key, _)| {
+                !matches!(
+                    key,
+                    PendingInput::Navigation(_) | PendingInput::InputResync(_)
+                )
+            }) {
                 // The previous observation predates this empty keyboard drain.
                 if let Some(placed) = self.unplaced_locks.take() {
                     self.last_locks = Some(placed);
@@ -1563,6 +1575,15 @@ mod linux {
                 (count == 1).then_some(byte)
             };
             assert_eq!(marker(), None);
+            if probe == "sigint" {
+                // This test child is in its own (background) process group.
+                // Let it change the controlling VT before sending the group SIGINT.
+                // SAFETY: SIG_IGN is a valid disposition for SIGTTOU.
+                assert_ne!(
+                    unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) },
+                    libc::SIG_ERR
+                );
+            }
             super::install_signal_handlers();
             let mut terminal = TerminalGuard::acquire().unwrap();
             assert_eq!(marker(), Some(b'1'));
@@ -1585,6 +1606,40 @@ mod linux {
             Ok("1")
         );
         assert_eq!(std::fs::read_dir("/dev/input").unwrap().count(), 0);
+        // The assertions below use a known Caps/Num state. Preserve the
+        // disposable VT's other flags and restore its original state on unwind.
+        struct RestoreVtLocks(u8);
+        impl Drop for RestoreVtLocks {
+            fn drop(&mut self) {
+                // SAFETY: KDSKBLED accepts its flags as an integer on the test VT.
+                let rc =
+                    unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b65, libc::c_ulong::from(self.0)) };
+                if rc < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if !std::thread::panicking() {
+                        panic!("restoring test VT locks: {error}");
+                    }
+                    eprintln!("restoring test VT locks on unwind: {error}");
+                }
+            }
+        }
+        let mut original_locks = 0u8;
+        // SAFETY: KDGKBLED writes one byte; KDSKBLED takes the flags by value.
+        assert_eq!(
+            unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b64, &mut original_locks) },
+            0
+        );
+        let _restore_locks = RestoreVtLocks(original_locks);
+        assert_eq!(
+            unsafe {
+                libc::ioctl(
+                    libc::STDIN_FILENO,
+                    0x4b65,
+                    libc::c_ulong::from(original_locks & !6),
+                )
+            },
+            0
+        );
         let mut reader = InputReader::open().unwrap();
         assert!(reader.devices().is_empty());
         let mut keys = AttributeSet::<KeyCode>::new();
@@ -1729,6 +1784,10 @@ mod linux {
                 chord.reset_for_device_loss();
             }
             for (key, _) in pending {
+                if matches!(key, PendingInput::InputResync(_)) {
+                    chord.reset_for_device_loss();
+                    continue;
+                }
                 if let Some(InputKind::Navigation(edge)) = key.resolve(true).map(|k| k.kind) {
                     chord.intercept(edge);
                 }
