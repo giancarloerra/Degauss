@@ -15719,6 +15719,7 @@ fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         route: Rc::clone(&route),
         code: 14,
         value,
+        may_type: true,
         modifiers: crate::input::keyboard_text::Modifiers::default(),
         node: Some(1),
     };

@@ -41,12 +41,15 @@ impl Modifiers {
 pub(super) struct HeldModifiers(Vec<(u16, u16)>);
 
 impl HeldModifiers {
+    pub(super) fn contains(&self, code: u16) -> bool {
+        self.0.iter().any(|(key, _)| *key == code)
+    }
     pub(super) fn record(&mut self, code: u16, value: i32, binding: Option<u16>) {
         if value == 0 {
             self.0.retain(|(key, _)| *key != code);
             return;
         }
-        if value != 1 || self.0.iter().any(|(key, _)| *key == code) {
+        if value != 1 || self.contains(code) {
             return;
         }
         let mask = match binding {
@@ -68,7 +71,7 @@ impl HeldModifiers {
 // Linux input-event-codes.h: typing block, space, ISO/international and keypad
 // characters. Esc, Enter, Tab and direction keys retain their navigation actions.
 pub fn is_text_key(code: u16) -> bool {
-    matches!(code, 2..=14 | 16..=27 | 30..=41 | 43..=53 | 55 | 57 | 71..=83 | 86 | 89 | 95 | 98 | 117 | 121 | 124 | 179 | 180)
+    matches!(code, 2..=14 | 16..=27 | 30..=41 | 43..=53 | 55 | 57 | 71..=83 | 86 | 89 | 95 | 98 | 117 | 118 | 121 | 124 | 179 | 180)
 }
 
 pub fn translate(
@@ -127,6 +130,7 @@ pub fn translate(
                 11 => b'-',
                 12 => b'*',
                 13 => b'/',
+                17 => b'?',
                 18 => b'(',
                 19 => b')',
                 15 | 16 if locks()? & 2 != 0 => {
@@ -461,6 +465,8 @@ mod tests {
             (0x305, 0, None),
             (0x30a, 0, Some('+')),
             (0x310, 2, Some('.')),
+            (0x311, 0, Some('?')),
+            (0x311, 2, Some('?')),
             (0x312, 0, Some('(')),
             (0x313, 0, Some(')')),
             (0x0200, 0, None),
@@ -489,7 +495,7 @@ mod tests {
             edit.apply(&mut draft, 3);
         }
         assert_eq!(draft, "éa");
-        for code in [16, 25, 57, 14, 76, 86, 179, 180] {
+        for code in [16, 25, 57, 14, 76, 86, 118, 179, 180] {
             assert!(is_text_key(code));
         }
         for code in [1, 15, 28, 96, 103, 105, 108] {

@@ -27,19 +27,31 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
     let child = dir.join("degauss");
     // The fixture returns the shell's signal-exit status. Cleanup itself
     // is the real executable operating on a fresh, isolated pseudo-terminal.
-    fs::write(&child,b"#!/bin/sh\nif [ \"$1\" = --clear-frontend-input ]; then exec \"$REAL_FRONTEND\" \"$@\"; fi\nexit \"$CHILD_STATUS\"\n").unwrap();
+    fs::write(
+        &child,
+        br#"#!/bin/sh
+if [ "$1" = --clear-frontend-input ]; then exec "$REAL_FRONTEND" "$@"; fi
+[ "$DEGAUSS_TTY_NOTICE_PARENT" = "$PPID" ] || exit 70
+case "$TTY_CLAIM" in active) printf 1 >&3;; released) printf 0 >&3;; esac
+exit "$CHILD_STATUS"
+"#,
+    )
+    .unwrap();
     fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
-    for (status, args, quiet, discarded) in [
-        (0, &[][..], true, false),
-        (42, &[][..], true, false),
-        (137, &[][..], true, true),
-        (137, &[][..], false, false),
-        (137, &["--audit"][..], false, false),
-        (137, &["--audit"][..], true, false),
+    for (status, args, quiet, claim, discarded) in [
+        (0, &[][..], true, "active", false),
+        (42, &[][..], true, "active", false),
+        (137, &[][..], true, "active", true),
+        (137, &[][..], true, "none", false),
+        (137, &[][..], true, "released", false),
+        (137, &[][..], false, "none", false),
+        (137, &["--audit"][..], false, "none", false),
+        (137, &["--audit"][..], true, "none", false),
         (
             137,
             &["--validate-catalogue", "unused.toml"][..],
             true,
+            "none",
             false,
         ),
     ] {
@@ -60,10 +72,9 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
         // SAFETY: the two newly opened descriptors each have one owner.
         let (mut master, slave) = unsafe { (File::from_raw_fd(m), File::from_raw_fd(s)) };
         if quiet {
-            let mut state = std::mem::MaybeUninit::<libc::termios>::uninit();
-            // SAFETY: tcgetattr fills the valid termios for our private PTY.
-            assert_eq!(unsafe { libc::tcgetattr(s, state.as_mut_ptr()) }, 0);
-            let mut state = unsafe { state.assume_init() };
+            // SAFETY: initialize fields that the kernel's TCGETS need not fill.
+            let mut state: libc::termios = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::tcgetattr(s, &mut state) }, 0);
             state.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
             state.c_cc[libc::VMIN] = 0;
             state.c_cc[libc::VTIME] = 0;
@@ -81,6 +92,7 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
             .arg(&shim)
             .args(args)
             .env("CHILD_STATUS", status.to_string())
+            .env("TTY_CLAIM", claim)
             .env("REAL_FRONTEND", env!("CARGO_BIN_EXE_degauss"))
             .env("DEGAUSS_NATIVE_SCRIPTS", "1")
             .stdin(slave.try_clone().unwrap())

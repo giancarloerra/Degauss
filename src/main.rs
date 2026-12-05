@@ -981,7 +981,7 @@ fn run() -> Result<()> {
     if args.clear_frontend_input {
         args.clear_frontend_input = false;
         if args.interactive_startup() {
-            input::clear_interrupted_frontend_input().map_err(|e| {
+            input::clear_frontend_terminal_input().map_err(|e| {
                 DegaussError::io("clearing frontend terminal input", "/dev/stdin", e)
             })?;
         }
