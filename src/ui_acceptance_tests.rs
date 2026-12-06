@@ -9,6 +9,8 @@ mod explore_acceptance_tests;
 mod folder_options_acceptance_tests;
 #[path = "home_acceptance_tests.rs"]
 mod home_acceptance_tests;
+#[path = "text_scroll_acceptance_tests.rs"]
+pub(super) mod text_scroll_acceptance_tests;
 #[path = "web_acceptance_tests.rs"]
 mod web_acceptance_tests;
 

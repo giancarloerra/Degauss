@@ -51,6 +51,8 @@ pub enum OptionId {
     ShowGamePosition,
     /// Move overflowing text in the top title strip only.
     ScrollTitleStrip,
+    /// Pace of automatic horizontal text scrolling.
+    TextScrollSpeed,
     /// Which typeface the interface is set in.
     Font,
     /// Which named palette from the themes folder is on, if any.
@@ -167,6 +169,7 @@ pub const OPTIONS: &[OptionId] = &[
     OptionId::FolderBrackets,
     OptionId::ShowGamePosition,
     OptionId::ScrollTitleStrip,
+    OptionId::TextScrollSpeed,
     OptionId::Font,
     OptionId::ShowArt,
     OptionId::CrtSmoothing,
@@ -323,6 +326,7 @@ impl OptionsPage {
                 OptionId::FolderBrackets,
                 OptionId::ShowGamePosition,
                 OptionId::ScrollTitleStrip,
+                OptionId::TextScrollSpeed,
                 OptionId::Font,
                 OptionId::ShowArt,
                 OptionId::CrtSmoothing,
@@ -407,6 +411,7 @@ impl OptionId {
             OptionId::FolderBrackets => "Folder Brackets",
             OptionId::ShowGamePosition => "Game Total/Position",
             OptionId::ScrollTitleStrip => "Scrolling Title Strip",
+            OptionId::TextScrollSpeed => "Text Scroll Speed",
             OptionId::Font => "Text",
             OptionId::Theme => "Theme",
             OptionId::ShowArt => "Artwork",
@@ -515,6 +520,9 @@ impl OptionId {
             }
             OptionId::ScrollTitleStrip => {
                 "Scroll long names in the top title strip. Off keeps them still and shortens them to fit; game-list text is unchanged."
+            }
+            OptionId::TextScrollSpeed => {
+                "How fast long text moves sideways. 3 is Normal. Held directions still use Navigation's Scroll Speed."
             }
             OptionId::Font => {
                 "Choose Smooth or Pixel text. Smooth 2 and Pixel 2 use bolder lettering."

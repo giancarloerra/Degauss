@@ -443,6 +443,9 @@ pub struct Settings {
     /// game titles and metadata retain their existing scrolling behaviour.
     #[serde(default)]
     pub scroll_title_strip: Option<bool>,
+    /// Automatic sideways text pace, from 1 to 5. Absent means 3 (Normal).
+    #[serde(default)]
+    pub text_scroll_speed: Option<u8>,
     pub present: Option<String>,
     /// Optional full-interface quarter turn. Absent preserves the landscape
     /// orientation used by every release before TATE support.

@@ -1709,6 +1709,7 @@ require **A** and confirmation, never a sideways press.
 | Appearance | Folder Brackets | On by default. Turn off only Degauss's outer `[ name ]` marker for folders; square brackets that are part of the underlying name still follow Game Name Display |
 | Appearance | Game Total/Position | On by default. Turn off the selected-position and total counter while browsing games |
 | Appearance | Scrolling Title Strip | On by default. Off keeps the top title strip still and shortens long names to fit, without changing scrolling in game lists or metadata |
+| Appearance | Text Scroll Speed | How fast overflowing text moves sideways on MiSTer, from 1 (Very Slow) to 5 (Very Fast). 3 (Normal) keeps the original pace. This does not change vertical help scrolling or the speed of moving through lists with a held direction |
 | Appearance | Text | The typeface: Smooth, Pixel (a DOS font on whole pixels), and the bolder Smooth 2 and Pixel 2 |
 | Appearance | Artwork | Turn pictures off entirely |
 | Appearance | CRT Image Smoothing | On by default for 240p/288p output: smoother artwork and logos in the browsing views and screensaver. Off uses the original, faster scaling; higher-resolution output is unchanged |
