@@ -996,27 +996,17 @@ const ACTION_SLOTS: usize = 14;
 /// No physical face button, followed by A, B, X and Y.
 const INPUT_IDENTITIES: usize = 5;
 
-/// Identity used to map an accepted press and its eventual release alike.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InputOrigin {
-    pub node: Option<u16>,
-    pub controller: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default)]
 struct Slot {
     /// When the device delivered the last accepted press of this action.
     /// It anchors the window: a rejected duplicate never moves it, so a
     /// run of duplicates cannot keep the window open.
     accepted_at: Option<SystemTime>,
-    accepted_origin: Option<InputOrigin>,
+    accepted_source: Option<u16>,
     /// A rejected duplicate is still down as far as its device is
     /// concerned, so a release is owed for each one. Those releases must
     /// be swallowed rather than end the genuine hold under them.
-    duplicates_down: u8,
-    /// Once a duplicate is seen, the last release still belongs to the
-    /// original press, even when it arrives through another input node.
-    duplicate_release_origin: Option<InputOrigin>,
+    duplicates_down: Vec<(Option<u16>, u8)>,
 }
 
 /// Drops the second delivery of one physical press before it reaches the
@@ -1028,8 +1018,8 @@ struct Slot {
 /// device delivered the event, not on the run loop's clock: a frame that
 /// stalls on a system read drains every press queued behind it in one
 /// poll, and two deliberate taps in that queue must still count as two.
-/// One array index, one subtraction and one comparison per edge, nothing
-/// allocated.
+/// An ordinary press does not allocate. Only an actual duplicate records
+/// a release debt, owned by the device that delivered it.
 #[derive(Debug)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct DuplicateGuard {
@@ -1040,12 +1030,7 @@ impl DuplicateGuard {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn new() -> Self {
         DuplicateGuard {
-            slots: [Slot {
-                accepted_at: None,
-                accepted_origin: None,
-                duplicates_down: 0,
-                duplicate_release_origin: None,
-            }; ACTION_SLOTS * INPUT_IDENTITIES],
+            slots: std::array::from_fn(|_| Slot::default()),
         }
     }
 
@@ -1058,8 +1043,8 @@ impl DuplicateGuard {
     ///
     /// A press inside [`DUPLICATE_WINDOW`] of the last accepted press of the
     /// same action and physical face button is a duplicate: rejected, and its
-    /// eventual release is swallowed too, one release per rejected press, so
-    /// a press delivered three times still ends its hold on the last release.
+    /// eventual release is swallowed too, on the same source. Copies from
+    /// another device cannot swallow the original device's release.
     /// A press exactly at the window's end is accepted. A different action or
     /// physical button is never affected, an opposite direction included. An
     /// accepted press clears any releases still owed, so a duplicate whose
@@ -1078,8 +1063,7 @@ impl DuplicateGuard {
         button: Option<HoldButton>,
         at: SystemTime,
     ) -> Option<KeyEdge> {
-        self.admit_from(edge, button, at, InputOrigin::default())
-            .map(|(edge, _)| edge)
+        self.admit_from(edge, button, at, None)
     }
 
     pub fn admit_from(
@@ -1087,8 +1071,8 @@ impl DuplicateGuard {
         edge: KeyEdge,
         button: Option<HoldButton>,
         at: SystemTime,
-        origin: InputOrigin,
-    ) -> Option<(KeyEdge, InputOrigin)> {
+        source: Option<u16>,
+    ) -> Option<KeyEdge> {
         match edge {
             KeyEdge::Down(action) => {
                 let slot = &mut self.slots[Self::slot(action, button)];
@@ -1099,29 +1083,49 @@ impl DuplicateGuard {
                     };
                     apart < DUPLICATE_WINDOW
                 }) {
-                    if slot.duplicates_down == 0 {
-                        slot.duplicate_release_origin = slot.accepted_origin;
+                    if let Some((_, owed)) = slot
+                        .duplicates_down
+                        .iter_mut()
+                        .find(|(node, _)| *node == source)
+                    {
+                        *owed = owed.saturating_add(1);
+                    } else {
+                        slot.duplicates_down.push((source, 1));
                     }
-                    slot.duplicates_down = slot.duplicates_down.saturating_add(1);
                     return None;
                 }
                 slot.accepted_at = Some(at);
-                slot.accepted_origin = Some(origin);
-                slot.duplicates_down = 0;
-                slot.duplicate_release_origin = None;
-                Some((edge, origin))
+                slot.accepted_source = source;
+                slot.duplicates_down.clear();
+                Some(edge)
             }
             KeyEdge::Up(action) => {
                 let slot = &mut self.slots[Self::slot(action, button)];
-                if slot.duplicates_down > 0 {
-                    slot.duplicates_down -= 1;
+                if let Some(index) = slot
+                    .duplicates_down
+                    .iter()
+                    .position(|(node, _)| *node == source)
+                {
+                    slot.duplicates_down[index].1 -= 1;
+                    if slot.duplicates_down[index].1 == 0 {
+                        slot.duplicates_down.swap_remove(index);
+                    }
                     return None;
                 }
-                let release = slot.duplicate_release_origin.take().unwrap_or(origin);
-                if slot.accepted_origin == Some(release) {
-                    slot.accepted_origin = None;
-                }
-                Some((edge, release))
+                Some(edge)
+            }
+        }
+    }
+
+    /// A source that lost its input stream cannot owe a release, and an old
+    /// press from that source must not debounce its first recovered press.
+    pub fn clear_source(&mut self, source: u16) {
+        for slot in &mut self.slots {
+            slot.duplicates_down
+                .retain(|(node, _)| *node != Some(source));
+            if slot.accepted_source == Some(source) {
+                slot.accepted_at = None;
+                slot.accepted_source = None;
             }
         }
     }
@@ -3055,57 +3059,72 @@ mod tests {
     fn a_translated_duplicate_release_ends_the_hold_on_its_original_device() {
         let start = Instant::now();
         let at = SystemTime::UNIX_EPOCH;
-        let keyboard = InputOrigin {
-            node: Some(3),
-            controller: false,
-        };
-        let virtual_pad = InputOrigin {
-            node: Some(9),
-            controller: true,
-        };
-        for order in [[keyboard, virtual_pad], [virtual_pad, keyboard]] {
+        let keyboard = Some(3);
+        let virtual_pad = Some(9);
+        for (order, overrun) in [
+            (&[keyboard, virtual_pad][..], false),
+            (&[virtual_pad, keyboard][..], false),
+            (&[virtual_pad][..], true),
+        ] {
             let mut repeater = Repeater::new(RepeatConfig::default());
             let mut guard = DuplicateGuard::new();
             let down = KeyEdge::Down(Action::Down);
             let up = KeyEdge::Up(Action::Down);
+            assert_eq!(guard.admit_from(down, None, at, virtual_pad), Some(down));
             assert_eq!(
-                guard.admit_from(down, None, at, keyboard),
-                Some((down, keyboard))
-            );
-            assert_eq!(
-                repeater.press_with_button(Action::Down, None, keyboard.node, start),
+                repeater.press_with_button(Action::Down, None, virtual_pad, start),
                 Some(Action::Down)
             );
             assert!(guard
-                .admit_from(down, None, at + Duration::from_millis(2), virtual_pad)
+                .admit_from(down, None, at + Duration::from_millis(2), keyboard)
                 .is_none());
-            assert!(guard
-                .admit_from(up, None, at + Duration::from_millis(60), order[0])
-                .is_none());
-            let (released, source) = guard
-                .admit_from(up, None, at + Duration::from_millis(62), order[1])
-                .unwrap();
-            assert_eq!((released, source), (up, keyboard));
-            assert_eq!(
-                repeater.release_with_button(
-                    Action::Down,
-                    None,
-                    source.node,
-                    start + Duration::from_millis(62)
-                ),
-                None
-            );
+            if overrun {
+                guard.clear_source(3);
+                repeater.clear_source(3);
+                assert_eq!(
+                    repeater.tick(start + Duration::from_millis(225)),
+                    [Action::Down]
+                );
+            }
+            for &source in order {
+                let released = guard.admit_from(up, None, at + Duration::from_millis(300), source);
+                assert_eq!(released, (source == virtual_pad).then_some(up));
+                if released.is_some() {
+                    assert_eq!(
+                        repeater.release_with_button(
+                            Action::Down,
+                            None,
+                            source,
+                            start + Duration::from_millis(300)
+                        ),
+                        None
+                    );
+                }
+            }
             assert!(repeater.tick(start + Duration::from_millis(350)).is_empty());
             // A later genuine controller press and release still go through.
             assert_eq!(
                 guard.admit_from(down, None, at + Duration::from_millis(410), virtual_pad),
-                Some((down, virtual_pad))
+                Some(down)
             );
             assert_eq!(
                 guard.admit_from(up, None, at + Duration::from_millis(480), virtual_pad),
-                Some((up, virtual_pad))
+                Some(up)
             );
         }
+    }
+
+    #[test]
+    fn first_press_after_recovering_a_keyboard_is_not_a_duplicate_of_its_lost_press() {
+        let mut guard = DuplicateGuard::new();
+        let at = SystemTime::UNIX_EPOCH;
+        let down = KeyEdge::Down(Action::Down);
+        assert_eq!(guard.admit_from(down, None, at, Some(3)), Some(down));
+        guard.clear_source(3);
+        assert_eq!(
+            guard.admit_from(down, None, at + Duration::from_millis(4), Some(3)),
+            Some(down)
+        );
     }
 
     #[test]

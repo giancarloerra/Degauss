@@ -24261,6 +24261,7 @@ impl App {
                     if let Some(node) = node {
                         self.new_physical_text_field();
                         ini_chord.reset_for_device_loss();
+                        duplicates.clear_source(node);
                         repeater.clear_source(node);
                     } else {
                         self.reset_after_input_loss(&mut ini_chord, &mut repeater);
@@ -24347,21 +24348,20 @@ impl App {
                 // Judged on the kernel's stamp for each event rather than
                 // this frame's `now`: a frame stalled on a system read
                 // drains every press queued behind it in one poll.
-                let origin = crate::input::InputOrigin {
-                    node: input_edge.source_node,
-                    controller: input_edge.controller,
-                };
-                let Some((edge, origin)) =
-                    duplicates.admit_from(navigation, input_edge.physical_button, at, origin)
-                else {
+                let Some(edge) = duplicates.admit_from(
+                    navigation,
+                    input_edge.physical_button,
+                    at,
+                    input_edge.source_node,
+                ) else {
                     continue;
                 };
-                let edge = if origin.controller {
+                let edge = if input_edge.controller {
                     controller_mapping.map_edge(edge)
                 } else {
                     edge
                 };
-                if self.controller_intercept_edge(edge, origin.controller, now) {
+                if self.controller_intercept_edge(edge, input_edge.controller, now) {
                     repeater.clear_all();
                     ini_chord.reset_for_device_loss();
                     if self.controllers.reset_input {
@@ -24389,13 +24389,13 @@ impl App {
                     KeyEdge::Down(action) => repeater.press_with_button(
                         action,
                         input_edge.physical_button,
-                        origin.node,
+                        input_edge.source_node,
                         now,
                     ),
                     KeyEdge::Up(action) => repeater.release_with_button(
                         action,
                         input_edge.physical_button,
-                        origin.node,
+                        input_edge.source_node,
                         now,
                     ),
                 };
