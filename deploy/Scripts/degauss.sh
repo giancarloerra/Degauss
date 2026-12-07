@@ -290,12 +290,14 @@ run_frontend() {
 if [ -t 0 ]; then
     # Independent read/write offsets on an immediately unlinked private file.
     # An older frontend ignores fd 3. A diagnostic never claims the terminal.
+    tty_mode=$(stty -g) || exit 1
     notice=$(mktemp /tmp/degauss-tty.XXXXXX) || exit 1
     {
         rm -- "${notice}" || exit 1
         DEGAUSS_TTY_NOTICE_PARENT="${BASHPID:-$$}" run_frontend "$@" 3>&5 4<&- 5>&-
         status=$?
         if [ "${status}" -gt 128 ] && IFS= read -r -n 1 -u 4 owned && [ "${owned}" = 1 ]; then
+            stty "${tty_mode}" || echo "Degauss could not restore its terminal mode." >&2
             "${BIN}" --clear-frontend-input "$@" 4<&- 5>&- || echo "Degauss could not clear its terminal input." >&2
         fi
     } 4<"${notice}" 5>"${notice}"

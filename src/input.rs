@@ -848,36 +848,36 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
     }
     let numeric_keypad = (without_num ^ after) & 2 != 0
         || (confirmed_numeric && (possible_numeric ^ after) & 2 == 0);
-    // A lost Caps event cannot affect old keys. Work backwards from the
-    // observed VT state to the latest recovery boundary, undoing only the
-    // genuine toggles that follow it. A later explicit "Caps on/off" tells
-    // us nothing about the state before that explicit change.
-    let caps_at_recovery = events
+    // Lost lock events cannot affect old keys. Work backwards from the
+    // observed VT state to the latest recovery boundary, undoing only
+    // definite toggles. A forced value or an ordinary K_NUM (mode dependent)
+    // cannot establish what that flag was before the event.
+    let locks_at_recovery = events
         .iter()
         .rposition(|(e, _)| matches!(e, PendingInput::InputResync(_)))
-        .and_then(|at| {
-            let mut caps = after & 4;
+        .map(|at| {
+            let mut recoverable = 6;
+            let mut flags = after;
             for (event, _) in &events[at + 1..] {
                 match event {
                     PendingInput::Lock {
-                        bit: 4,
-                        value: None,
-                        ..
-                    } => caps ^= 4,
+                        bit, value: None, ..
+                    } => flags ^= bit,
                     PendingInput::Lock {
-                        bit: 4,
+                        bit,
                         value: Some(_),
                         ..
-                    } => return None,
+                    } => recoverable &= !bit,
+                    PendingInput::KeypadNum(_) => recoverable &= !2,
                     _ => {}
                 }
             }
-            Some((at, caps))
+            (at, recoverable, flags)
         });
     let mut flags = before;
     for (index, (event, _)) in events.iter_mut().enumerate() {
-        if let Some((_, caps)) = caps_at_recovery.filter(|(at, _)| *at == index) {
-            flags = (flags & !4) | caps;
+        if let Some((_, mask, recovered)) = locks_at_recovery.filter(|(at, ..)| *at == index) {
+            flags = (flags & !mask) | (recovered & mask);
         }
         flags = change(flags, event, numeric_keypad);
         if let PendingInput::Keyboard { modifiers, .. } = event {
@@ -996,16 +996,27 @@ const ACTION_SLOTS: usize = 14;
 /// No physical face button, followed by A, B, X and Y.
 const INPUT_IDENTITIES: usize = 5;
 
+/// Identity used to map an accepted press and its eventual release alike.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputOrigin {
+    pub node: Option<u16>,
+    pub controller: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     /// When the device delivered the last accepted press of this action.
     /// It anchors the window: a rejected duplicate never moves it, so a
     /// run of duplicates cannot keep the window open.
     accepted_at: Option<SystemTime>,
+    accepted_origin: Option<InputOrigin>,
     /// A rejected duplicate is still down as far as its device is
     /// concerned, so a release is owed for each one. Those releases must
     /// be swallowed rather than end the genuine hold under them.
     duplicates_down: u8,
+    /// Once a duplicate is seen, the last release still belongs to the
+    /// original press, even when it arrives through another input node.
+    duplicate_release_origin: Option<InputOrigin>,
 }
 
 /// Drops the second delivery of one physical press before it reaches the
@@ -1031,7 +1042,9 @@ impl DuplicateGuard {
         DuplicateGuard {
             slots: [Slot {
                 accepted_at: None,
+                accepted_origin: None,
                 duplicates_down: 0,
+                duplicate_release_origin: None,
             }; ACTION_SLOTS * INPUT_IDENTITIES],
         }
     }
@@ -1058,13 +1071,24 @@ impl DuplicateGuard {
     /// device's copy stamped later; and the stamps come from the wall
     /// clock, which can step. A step larger than the window lets one press
     /// through and the next accepted press re-anchors.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub fn admit(
+    #[cfg(test)]
+    fn admit(
         &mut self,
         edge: KeyEdge,
         button: Option<HoldButton>,
         at: SystemTime,
     ) -> Option<KeyEdge> {
+        self.admit_from(edge, button, at, InputOrigin::default())
+            .map(|(edge, _)| edge)
+    }
+
+    pub fn admit_from(
+        &mut self,
+        edge: KeyEdge,
+        button: Option<HoldButton>,
+        at: SystemTime,
+        origin: InputOrigin,
+    ) -> Option<(KeyEdge, InputOrigin)> {
         match edge {
             KeyEdge::Down(action) => {
                 let slot = &mut self.slots[Self::slot(action, button)];
@@ -1075,12 +1099,17 @@ impl DuplicateGuard {
                     };
                     apart < DUPLICATE_WINDOW
                 }) {
+                    if slot.duplicates_down == 0 {
+                        slot.duplicate_release_origin = slot.accepted_origin;
+                    }
                     slot.duplicates_down = slot.duplicates_down.saturating_add(1);
                     return None;
                 }
                 slot.accepted_at = Some(at);
+                slot.accepted_origin = Some(origin);
                 slot.duplicates_down = 0;
-                Some(edge)
+                slot.duplicate_release_origin = None;
+                Some((edge, origin))
             }
             KeyEdge::Up(action) => {
                 let slot = &mut self.slots[Self::slot(action, button)];
@@ -1088,7 +1117,11 @@ impl DuplicateGuard {
                     slot.duplicates_down -= 1;
                     return None;
                 }
-                Some(edge)
+                let release = slot.duplicate_release_origin.take().unwrap_or(origin);
+                if slot.accepted_origin == Some(release) {
+                    slot.accepted_origin = None;
+                }
+                Some((edge, release))
             }
         }
     }
@@ -2512,10 +2545,9 @@ mod linux {
         if let Some(original) = slot.take() {
             // SAFETY: restoring settings captured from this same descriptor.
             unsafe {
-                libc::tcsetattr(original.fd, libc::TCSANOW, &original.mode);
-                if libc::tcflush(original.fd, libc::TCIFLUSH) == 0
-                    && notify_launcher(original.notice, false).is_err()
-                {
+                let restored = libc::tcsetattr(original.fd, libc::TCSANOW, &original.mode) == 0;
+                let cleared = libc::tcflush(original.fd, libc::TCIFLUSH) == 0;
+                if restored && cleared && notify_launcher(original.notice, false).is_err() {
                     const MESSAGE: &[u8] = b"Degauss could not release its terminal notice.\n";
                     libc::write(libc::STDERR_FILENO, MESSAGE.as_ptr().cast(), MESSAGE.len());
                 }
@@ -2706,10 +2738,8 @@ mod linux {
     /// no echo, no line buffering, so keystrokes do not print over the UI
     /// and do not queue up for the shell.
     ///
-    /// The original settings are restored on drop and on panic, because
-    /// leaving a terminal in raw mode would make the machine feel broken.
-    /// A signal that terminates the process (SIGTERM, SIGHUP) is not
-    /// handled: no destructor runs, so the terminal is left raw.
+    /// Drop, the panic hook and the signal handlers restore the prior mode.
+    /// The launcher can recover it when a signal cannot run a handler.
     pub struct TerminalGuard {
         active: bool,
     }
@@ -2734,15 +2764,6 @@ mod linux {
             raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG);
             raw.c_cc[libc::VMIN] = 0;
             raw.c_cc[libc::VTIME] = 0;
-            // SAFETY: raw is a fully initialised termios for this fd.
-            if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
-                return Err(DegaussError::io(
-                    "setting terminal to quiet mode",
-                    "/dev/stdin",
-                    std::io::Error::last_os_error(),
-                ));
-            }
-
             if let Ok(mut slot) = ORIGINAL.lock() {
                 *slot = Some(OriginalTerminal {
                     fd,
@@ -2751,8 +2772,18 @@ mod linux {
                 });
             }
             let guard = TerminalGuard { active: true };
+            // Make the recovery notice visible before changing any terminal
+            // settings, so an uncatchable signal cannot strand the tty.
             notify_launcher(notice, true)
                 .map_err(|e| DegaussError::io("claiming launcher terminal notice", "fd 3", e))?;
+            // SAFETY: raw is a fully initialised termios for this fd.
+            if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
+                return Err(DegaussError::io(
+                    "setting terminal to quiet mode",
+                    "/dev/stdin",
+                    std::io::Error::last_os_error(),
+                ));
+            }
             Ok(guard)
         }
 
@@ -3002,6 +3033,79 @@ mod tests {
             events.into_iter().filter_map(locks).collect::<Vec<_>>(),
             [0, 4, 0]
         );
+
+        let num_toggle = (
+            PendingInput::Lock {
+                bit: 2,
+                value: None,
+                node: Some(3),
+            },
+            stamp,
+        );
+        let mut events = [key(), marker(), key(), num_toggle, key()];
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0), 0);
+        assert_eq!(
+            events.into_iter().filter_map(locks).collect::<Vec<_>>(),
+            [0, 2, 0],
+            "a lost Num Lock activation is visible only past recovery; bare Num still toggles once"
+        );
+    }
+
+    #[test]
+    fn a_translated_duplicate_release_ends_the_hold_on_its_original_device() {
+        let start = Instant::now();
+        let at = SystemTime::UNIX_EPOCH;
+        let keyboard = InputOrigin {
+            node: Some(3),
+            controller: false,
+        };
+        let virtual_pad = InputOrigin {
+            node: Some(9),
+            controller: true,
+        };
+        for order in [[keyboard, virtual_pad], [virtual_pad, keyboard]] {
+            let mut repeater = Repeater::new(RepeatConfig::default());
+            let mut guard = DuplicateGuard::new();
+            let down = KeyEdge::Down(Action::Down);
+            let up = KeyEdge::Up(Action::Down);
+            assert_eq!(
+                guard.admit_from(down, None, at, keyboard),
+                Some((down, keyboard))
+            );
+            assert_eq!(
+                repeater.press_with_button(Action::Down, None, keyboard.node, start),
+                Some(Action::Down)
+            );
+            assert!(guard
+                .admit_from(down, None, at + Duration::from_millis(2), virtual_pad)
+                .is_none());
+            assert!(guard
+                .admit_from(up, None, at + Duration::from_millis(60), order[0])
+                .is_none());
+            let (released, source) = guard
+                .admit_from(up, None, at + Duration::from_millis(62), order[1])
+                .unwrap();
+            assert_eq!((released, source), (up, keyboard));
+            assert_eq!(
+                repeater.release_with_button(
+                    Action::Down,
+                    None,
+                    source.node,
+                    start + Duration::from_millis(62)
+                ),
+                None
+            );
+            assert!(repeater.tick(start + Duration::from_millis(350)).is_empty());
+            // A later genuine controller press and release still go through.
+            assert_eq!(
+                guard.admit_from(down, None, at + Duration::from_millis(410), virtual_pad),
+                Some((down, virtual_pad))
+            );
+            assert_eq!(
+                guard.admit_from(up, None, at + Duration::from_millis(480), virtual_pad),
+                Some((up, virtual_pad))
+            );
+        }
     }
 
     #[test]

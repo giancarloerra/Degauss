@@ -1708,7 +1708,7 @@ mod tests {
     #[test]
     fn december_catalogue_routes_media_and_preserves_explicit_drives() {
         let root = std::env::temp_dir().join(format!(
-            "degauss-december-media-{}",
+            "degauss-december-media-&-{}",
             crate::web::random_token().unwrap()
         ));
         let handoff = root.join("handoff.mgl");
@@ -1810,10 +1810,18 @@ mod tests {
                     favorite_mgl_with_selections(&system, &game, &root, false, None, None)
                         .unwrap()
                         .unwrap();
-                let file = format!("type=\"{kind}\" index=\"{slot}\"");
+                let slot = slot.to_string();
                 for xml in [selection.mgl, favorite] {
-                    assert!(xml.contains(&file), "{id}: {xml}");
-                    assert!(xml.contains(game.to_str().unwrap()), "{id}: {xml}");
+                    let doc = roxmltree::Document::parse(&xml).unwrap();
+                    assert!(
+                        doc.root_element().children().any(|node| {
+                            node.has_tag_name("file")
+                                && node.attribute("type") == Some(kind)
+                                && node.attribute("index") == Some(slot.as_str())
+                                && node.attribute("path") == game.to_str()
+                        }),
+                        "{id}: {xml}"
+                    );
                 }
             }
             if !explicit.is_empty() {
@@ -1823,7 +1831,7 @@ mod tests {
                     let media = games.join(format!("Media.{ext}"));
                     text.push_str(&format!(
                         r#"<file delay="1" type="s" index="{index}" path="{}"/>"#,
-                        media.display()
+                        escape_attr(media.to_str().unwrap())
                     ));
                 }
                 text.push_str("</mistergamedescription>");

@@ -33,25 +33,31 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
 if [ "$1" = --clear-frontend-input ]; then exec "$REAL_FRONTEND" "$@"; fi
 [ "$DEGAUSS_TTY_NOTICE_PARENT" = "$PPID" ] || exit 70
 case "$TTY_CLAIM" in active) printf 1 >&3;; released) printf 0 >&3;; esac
+if [ "$TOUCH_TTY" = yes ]; then
+    stty -echo -icanon -isig min 0 time 0 || exit 71
+    kill -KILL "$$"
+fi
 exit "$CHILD_STATUS"
 "#,
     )
     .unwrap();
     fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
-    for (status, args, quiet, claim, discarded) in [
-        (0, &[][..], true, "active", false),
-        (42, &[][..], true, "active", false),
-        (137, &[][..], true, "active", true),
-        (137, &[][..], true, "none", false),
-        (137, &[][..], true, "released", false),
-        (137, &[][..], false, "none", false),
-        (137, &["--audit"][..], false, "none", false),
-        (137, &["--audit"][..], true, "none", false),
+    for (status, args, quiet, claim, discarded, change_mode) in [
+        (0, &[][..], true, "active", false, false),
+        (42, &[][..], true, "active", false, false),
+        (137, &[][..], true, "active", true, false),
+        (137, &[][..], false, "active", true, true),
+        (137, &[][..], true, "none", false, false),
+        (137, &[][..], true, "released", false, false),
+        (137, &[][..], false, "none", false, false),
+        (137, &["--audit"][..], false, "none", false, false),
+        (137, &["--audit"][..], true, "none", false, false),
         (
             137,
             &["--validate-catalogue", "unused.toml"][..],
             true,
             "none",
+            false,
             false,
         ),
     ] {
@@ -80,6 +86,9 @@ exit "$CHILD_STATUS"
             state.c_cc[libc::VTIME] = 0;
             assert_eq!(unsafe { libc::tcsetattr(s, libc::TCSANOW, &state) }, 0);
         }
+        // SAFETY: both initialized structs are destination buffers for the same PTY.
+        let mut initial: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(s, &mut initial) }, 0);
         master.write_all(b"keyboard-test\n").unwrap();
         let mut ready = libc::pollfd {
             fd: slave.as_raw_fd(),
@@ -93,6 +102,7 @@ exit "$CHILD_STATUS"
             .args(args)
             .env("CHILD_STATUS", status.to_string())
             .env("TTY_CLAIM", claim)
+            .env("TOUCH_TTY", if change_mode { "yes" } else { "no" })
             .env("REAL_FRONTEND", env!("CARGO_BIN_EXE_degauss"))
             .env("DEGAUSS_NATIVE_SCRIPTS", "1")
             .stdin(slave.try_clone().unwrap())
@@ -100,7 +110,13 @@ exit "$CHILD_STATUS"
             .output()
             .unwrap();
         assert_eq!(run.status.code(), Some(status), "{:?}", run.stderr);
-        assert!(run.stderr.is_empty(), "{:?}", run.stderr);
+        if !change_mode {
+            assert!(run.stderr.is_empty(), "{:?}", run.stderr);
+        }
+        let mut restored: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(s, &mut restored) }, 0);
+        assert_eq!(restored.c_lflag, initial.c_lflag);
+        assert_eq!(restored.c_cc, initial.c_cc);
         let mut available: libc::c_int = 0;
         // SAFETY: FIONREAD writes an integer count, not the input contents.
         assert_eq!(unsafe { libc::ioctl(s, libc::FIONREAD, &mut available) }, 0);
@@ -119,5 +135,12 @@ exit "$CHILD_STATUS"
         !no_tty.status.success()
             && String::from_utf8_lossy(&no_tty.stderr).contains("clearing frontend terminal input")
     );
+    let conflict = Command::new(env!("CARGO_BIN_EXE_degauss"))
+        .args(["--clear-frontend-input", "--version"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    assert!(conflict.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("cannot be combined"));
     fs::remove_dir_all(root).unwrap();
 }

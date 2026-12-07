@@ -980,11 +980,14 @@ fn run() -> Result<()> {
 
     if args.clear_frontend_input {
         args.clear_frontend_input = false;
-        if args.interactive_startup() {
-            input::clear_frontend_terminal_input().map_err(|e| {
-                DegaussError::io("clearing frontend terminal input", "/dev/stdin", e)
-            })?;
+        if !args.interactive_startup() {
+            return Err(DegaussError::unsupported(
+                "arguments",
+                "--clear-frontend-input cannot be combined with another operation",
+            ));
         }
+        input::clear_frontend_terminal_input()
+            .map_err(|e| DegaussError::io("clearing frontend terminal input", "/dev/stdin", e))?;
         return Ok(());
     }
     if args.version {
