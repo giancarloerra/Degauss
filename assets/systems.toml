@@ -56,10 +56,10 @@ name = "Amiga"
 id = "Amiga"
 folders = ["Amiga"]
 rbf = "_Computer/Minimig"
-extensions = ["adf", "mgl"]
+extensions = ["adf", "scp", "ipf", "mgl"]
 
 [[systems.launch]]
-extensions = ["adf", "mgl"]
+extensions = ["adf", "scp", "ipf", "mgl"]
 type = "f"
 index = 0
 delay = 1
@@ -1071,12 +1071,18 @@ name = "Magnavox Odyssey2"
 id = "Odyssey2"
 folders = ["ODYSSEY2"]
 rbf = "_Console/Odyssey2"
-extensions = ["bin", "mgl"]
+extensions = ["bin", "rom", "bas", "wav", "mgl"]
 
 [[systems.launch]]
-extensions = ["bin"]
+extensions = ["bin", "rom"]
 type = "f"
 index = 1
+delay = 1
+
+[[systems.launch]]
+extensions = ["bas", "wav"]
+type = "s"
+index = 0
 delay = 1
 
 [[systems]]
@@ -3254,3 +3260,98 @@ type = "s"
 index = 2
 delay = 2
 reset_delay = 1
+
+[[systems]]
+name = "Exelvision EXL 100 / Exeltel"
+id = "EXL100"
+folders = ["EXL100"]
+rbf = "_Computer/EXL100"
+extensions = ["rom", "bin", "k7", "fd", "mgl"]
+
+[[systems.launch]]
+extensions = ["rom", "bin"]
+type = "f"
+index = 1
+delay = 1
+
+[[systems.launch]]
+extensions = ["k7"]
+type = "f"
+index = 3
+delay = 1
+
+[[systems.launch]]
+extensions = ["fd"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems]]
+name = "Osborne 1"
+id = "Osborne"
+folders = ["Osborne"]
+rbf = "_Computer/Osborne"
+extensions = ["img", "dsk", "mgl"]
+
+[[systems.launch]]
+extensions = ["img", "dsk"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems]]
+name = "Philips P2000T / P2000M"
+id = "P2000T"
+folders = ["P2000T"]
+rbf = "_Computer/P2000T"
+extensions = ["cas", "dsk", "bin", "mgl"]
+
+[[systems.launch]]
+extensions = ["cas"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["dsk"]
+type = "s"
+index = 1
+delay = 1
+
+[[systems.launch]]
+extensions = ["bin"]
+type = "f"
+index = 2
+delay = 1
+
+[[systems]]
+name = "NEC PC-FX"
+id = "PCFX"
+folders = ["PCFX"]
+rbf = "_Console/PCFX"
+extensions = ["cue", "chd", "iso", "mgl"]
+
+[[systems.launch]]
+extensions = ["cue", "chd", "iso"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems]]
+name = "Symbolics XL1200"
+id = "XL1200"
+folders = ["XL1200"]
+rbf = "_Computer/XL1200"
+extensions = ["dd", "img", "vhd", "iso", "mgl"]
+
+[[systems.launch]]
+extensions = ["dd", "img", "vhd"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["iso"]
+type = "s"
+index = 2
+delay = 1

@@ -183,11 +183,12 @@ const ACORN_MEDIA_CORES: [(&str, &str); 2] = [
 ];
 const SHARP_MZ_2500: (&str, &str) = ("SharpMZ2500", "SharpMZ2500_DualSDRAM");
 const VIDEO_BRAIN: (&str, &str) = ("VideoBrain", "VideoBrain_DualSDRAM");
+const ODYSSEY2_MEDIA_BUILD: &str = "20261202";
 
 /// Resolve these undated families before checking their media build dates.
 /// An explicitly dated reference stays fixed.
 pub(crate) fn undated_media_core(stem: &str) -> bool {
-    ["Svi328", "Laser310", "Lynx48", "PC8001", "MSX"]
+    ["Svi328", "Laser310", "Lynx48", "PC8001", "MSX", "Odyssey2"]
         .iter()
         .any(|name| stem.eq_ignore_ascii_case(name))
         || ACORN_MEDIA_CORES
@@ -423,13 +424,14 @@ fn preserve_setname_attributes(old: &str, new: &str, path: &Path) -> Result<Stri
     Ok(result)
 }
 
-/// Adapt verified variant-specific ROM slots and the legacy Atom VHD slot.
+/// Adapt verified build- and variant-specific media slots.
 /// Explicit secondary drives and all unrelated file actions stay untouched.
 fn core_file_slot_patches(
     text: &str,
     path: &Path,
     core: &EffectiveCore,
     source_rbf: &str,
+    target_reference: &str,
 ) -> Result<Vec<(Range<usize>, String)>> {
     let stem = Path::new(&core.rbf)
         .file_name()
@@ -465,6 +467,20 @@ fn core_file_slot_patches(
                 ("s", "1", "0", &["vhd"])
             } else {
                 ("s", "0", "1", &["vhd"])
+            }
+        } else if same_core_identity(stem, "Odyssey2")
+            || crate::core_choices::nightly_matches(stem, "_Console/Odyssey2")
+        {
+            // A shared undated favourite uses F2: it is the legacy XROM
+            // slot, and on the unified core Main's plain MGL compatibility
+            // rule selects the first row, FS1 (BINROM), for absent F2.
+            // A handoff that names a specific build uses its exact slot.
+            if !target_reference.eq_ignore_ascii_case("_Console/Odyssey2")
+                && crate::core_choices::nightly_meets_minimum(stem, Some(ODYSSEY2_MEDIA_BUILD))
+            {
+                ("f", "2", "1", &["rom"])
+            } else {
+                ("f", "1", "2", &["rom"])
             }
         } else if acorn_media_family(stem) == Some("AcornAtom") {
             ("s", "1", "0", &["vhd"])
@@ -561,7 +577,9 @@ pub(crate) fn apply_with_reference(
         (None, Some(new)) => patches.push((rbf.range.end..rbf.range.end, format!("\n\t{new}"))),
         _ => {}
     }
-    patches.extend(core_file_slot_patches(text, path, core, &rbf.value)?);
+    patches.extend(core_file_slot_patches(
+        text, path, core, &rbf.value, reference,
+    )?);
     patches.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut result = text.to_owned();
     for (range, replacement) in patches {
@@ -664,7 +682,7 @@ pub fn needs_conversion(path: &Path, core: &EffectiveCore) -> Result<bool> {
         return Ok(true);
     }
     Ok(
-        !core_file_slot_patches(&text, path, core, &rbf.value)?.is_empty()
+        !core_file_slot_patches(&text, path, core, &rbf.value, &core.rbf)?.is_empty()
             || match (setname, &core.setname_xml) {
                 (None, None) => false,
                 (Some(old), Some(new)) => text[old.range] != *new,
@@ -724,6 +742,8 @@ fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()
         ("PC-8001", &[("20261118", &["cas"])])
     } else if matches("MSX") {
         ("unified MSX", &[("20261118", &["dsk", "rom", "cas"])])
+    } else if matches("Odyssey2") {
+        ("Odyssey2", &[(ODYSSEY2_MEDIA_BUILD, &["bas", "wav"])])
     } else if matches("Lynx48") {
         ("Camputers Lynx", &[("20261118", &["ldf", "tzx", "wav"])])
     } else if matches(SHARP_MZ_2500.0) || matches(SHARP_MZ_2500.1) {

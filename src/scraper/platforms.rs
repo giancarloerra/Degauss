@@ -237,6 +237,7 @@ mod tests {
             "Cray-XMP",
             "EDSAC",
             "Enterprise",
+            "EXL100",
             "Favorites",
             "Galaksija",
             "GameKing",
@@ -258,9 +259,12 @@ mod tests {
             "NeXT-Color",
             "Neon",
             "Orao",
+            "Osborne",
             "OtherCores",
+            "P2000T",
             "PC6001",
             "PC8001",
+            "PCFX",
             "PCXT",
             "PCjr",
             "PDP1",
@@ -291,6 +295,7 @@ mod tests {
             "UtilityCores",
             "Vector06C",
             "VideoBrain",
+            "XL1200",
             "ZXNext",
         ]
         .into_iter()

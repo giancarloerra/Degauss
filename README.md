@@ -1372,6 +1372,7 @@ if missing. Keep any working ROMs on an existing installation.
 | [Sun-2](https://github.com/MiSTer-devel/Sun-2_MiSTer/blob/d7d3d3bf9c7ecfd01cdb0e085d76701a32bc9ad0/README.md#L42-L46) | The 32 KiB Sun-2 Rev Q PROM at `games/Sun-2/boot0.rom`. If an older installation has the 64 KiB Sun-3 ROM there, replace it with the Sun-2 PROM. |
 | [Sun-3](https://github.com/MiSTer-devel/Sun-3_MiSTer/blob/890813539afcd9505610d661825586f99dd3690f/README.md#L55-L71) | The patched Sun-3/60 Rev 3.0.1 PROM for the current core at `games/Sun-3/boot0.rom`. |
 | [Macintosh LC](https://github.com/MiSTer-devel/MacLC_MiSTer/blob/0b6db885a8554ba060aeb6a415fd2f8760387682/readme.md#L34-L49) | The 512 KiB Mac LC ROM at `games/MacLC/boot0.rom`. |
+| [Macintosh Quadra 800](https://github.com/MiSTer-devel/MacQuadra800_MiSTer/blob/9f3e0b1ce9349c8f1ab2a028ed4edc2a7527911f/BUILD.md#L114-L123) | The 1 MiB Quadra 800 ROM at `games/MacQuadra800/boot.rom`. |
 | [SGI Indy](https://github.com/MiSTer-devel/SGIIndy_MiSTer/blob/a12b5e8c6de97045e7e2e9a5d55c464e1ca8b3f7/README.md#L53-L66) | The SGI IP24 PROM at `games/SGIIndy/boot.rom`. |
 
 The released Marty core retains its upstream limitation for floppy tracks
@@ -1383,6 +1384,34 @@ checksums. Writable ProDOS and supported 2MG images retain write support.
 Sharp MZ keeps its existing library: MZF uses the build-dependent download entry
 described above; MZT mounts as a tape; DSK/D88/D77 mount as a floppy; QDF/MZQ as a Quick Disk.
 Existing MGLs and older native Sharp MZ tape launches remain supported.
+
+#### December 2026 core and media setup
+
+If newly supported media is missing from a previously indexed library, open
+that system and use **Actions → Library → Rebuild This System List**. Existing
+gamelists work with the new libraries. They do not yet have built-in
+ScreenScraper mappings.
+
+| Library | Media and setup |
+| --- | --- |
+| [Exelvision EXL 100 / Exeltel](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/EXL100/README.md#L15-L46) | In `games/EXL100`, install the combined `boot.rom`. Add `.rom` or `.bin` cartridges, `.k7` tapes, or `.fd` disks. Disks mount in Drive A; use an explicit MGL for Drive B (slot 1). The optional `boot2.vhd` provides Exelmémoire storage. Tapes may need the appropriate ExelBASIC cartridge and tape commands. |
+| [Osborne 1](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/Osborne/README.md#L47-L76) | In `games/Osborne`, install the 4 KiB BIOS as `boot0.rom` and the 2 KiB character generator as `boot1.rom`. Use raw 100 or 200 KiB `.img` or `.dsk` images. An explicit MGL can mount Drive B (slot 1). |
+| [Philips P2000T / P2000M](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/P2000T/README.md#L21-L68) | In `games/P2000T`, install the monitor ROM (`boot0.rom` or `boot.rom`), BASIC-NL (`boot1.rom` or included in a combined `boot.rom`) and the P2000M character ROM (`boot2.rom`, P2000M only). Degauss indexes `.cas` tapes, `.bin` cartridges and `.dsk` disks. Set **Disk drives → On** and choose **Apply and reset** in the core before using disks. An explicit MGL can mount Drive 2 (slot 2). |
+| [NEC PC-FX](https://github.com/MiSTer-devel/PC-FX_MiSTer/blob/062cfacd5b6c45fd801c825d54a1f7fb41b544a2/Readme.md#L5-L9) | Supply the BIOS as `games/PCFX/boot.rom` and place your `.cue`, `.chd` or `.iso` discs there. Use the bundled Degauss Main for the PC-FX CD service. |
+| [Odyssey2 / Videopac+](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/ODYSSEY2/README.md#L17-L25) | In `games/ODYSSEY2`, keep `.bin` cartridges and add `.rom` XROM cartridges. Degauss uses the XROM slot for the selected core build. For `.bas` and `.wav` tapes, use core build 20261202 or later, a Videopac+ model and the C7420 module set up as described by the core. The optional `boot.rom` starts with the core and is not listed as a game. |
+| [Symbolics XL1200](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/0a91f596ffd141cd826c2f6e582ab260077a99c2/docs/XL1200/Readme.md#L39-L55) | In `games/XL1200`, use raw SCSI2SD `.dd`, `.img` and `.vhd` disk images (1,280-byte blocks in 1,536-byte records) or `.iso` CDs. An explicit MGL can mount Disk 1 (slot 1) as well. Put the Genera boot disk at `games/XL1200/boot0.vhd` and run `Hello`, then `Boot`, at the FEP prompt. Use the bundled Degauss Main. |
+
+**Amiga and Amiga CD32:** Use the MiSTer `Minimig_20261205` core and bundled
+Degauss Main. The Amiga library mounts `.adf`, `.scp` and `.ipf` floppies
+in DF0. IPF requires [`libcapsimg.so`](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer/blob/6ad3f7a62cd27596d07ae09596e9e1a746b57053/README.md#L31-L37)
+at `/media/fat/linux/libcapsimg.so`. CD32 keeps its own disc library in
+`games/AmigaCD32` with `.cue`, `.chd` and `.iso` support.
+
+**Killer Instinct and Killer Instinct 2:** Launch the supplied MRA from Arcade
+with the bundled Degauss Main. Supply the matching ROM ZIP in `games/mame`
+and a raw disk image at `games/kinst/kinst.img` or
+`games/kinst2/kinst2.img`. See the [core’s media setup](https://github.com/MiSTer-devel/Arcade-KillerInstinct_MiSTer/blob/36682ec999de8b0524b5f4a0656c16065a5855ce/README.md#L36-L52)
+to convert a CHD to a raw disk image.
 
 ### Installed core launchers, RetroAchievements and Unstable cores
 
