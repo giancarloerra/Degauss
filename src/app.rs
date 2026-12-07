@@ -24257,8 +24257,14 @@ impl App {
             }
             let mut terminal_input_cleared = false;
             for (key, at) in edges {
-                if matches!(key, PendingInput::InputResync(_)) {
-                    self.reset_after_input_loss(&mut ini_chord, &mut repeater);
+                if let PendingInput::InputResync(node) = key {
+                    if let Some(node) = node {
+                        self.new_physical_text_field();
+                        ini_chord.reset_for_device_loss();
+                        repeater.clear_source(node);
+                    } else {
+                        self.reset_after_input_loss(&mut ini_chord, &mut repeater);
+                    }
                     continue;
                 }
                 self.poll_controller_report(now, true);
@@ -24375,12 +24381,18 @@ impl App {
                     }
                 }
                 let action = match edge {
-                    KeyEdge::Down(action) => {
-                        repeater.press_with_button(action, input_edge.physical_button, now)
-                    }
-                    KeyEdge::Up(action) => {
-                        repeater.release_with_button(action, input_edge.physical_button, now)
-                    }
+                    KeyEdge::Down(action) => repeater.press_with_button(
+                        action,
+                        input_edge.physical_button,
+                        input_edge.source_node,
+                        now,
+                    ),
+                    KeyEdge::Up(action) => repeater.release_with_button(
+                        action,
+                        input_edge.physical_button,
+                        input_edge.source_node,
+                        now,
+                    ),
                 };
                 if let Some(action) = action {
                     if let Some(outcome) = self.handle(action) {

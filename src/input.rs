@@ -362,6 +362,7 @@ struct Held {
     action: Action,
     /// The physical face button, before an optional controller swap.
     button: Option<HoldButton>,
+    source: Option<u16>,
     pressed_at: Instant,
     last_fired: Instant,
     repeating: bool,
@@ -474,7 +475,7 @@ impl Repeater {
     /// A key went down. Returns the action to perform immediately.
     #[cfg(test)]
     pub fn press(&mut self, action: Action, now: Instant) -> Option<Action> {
-        self.press_with_button(action, button_for_action(action), now)
+        self.press_with_button(action, button_for_action(action), None, now)
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -482,6 +483,7 @@ impl Repeater {
         &mut self,
         action: Action,
         button: Option<HoldButton>,
+        source: Option<u16>,
         now: Instant,
     ) -> Option<Action> {
         // Every shortcut acts on the exact selection and screen where its
@@ -518,6 +520,7 @@ impl Repeater {
             self.held.push(Held {
                 action,
                 button,
+                source,
                 pressed_at: now,
                 last_fired: now,
                 repeating: false,
@@ -532,7 +535,7 @@ impl Repeater {
 
     #[cfg(test)]
     pub fn release(&mut self, action: Action, now: Instant) -> Option<Action> {
-        self.release_with_button(action, button_for_action(action), now)
+        self.release_with_button(action, button_for_action(action), None, now)
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -540,12 +543,15 @@ impl Repeater {
         &mut self,
         action: Action,
         button: Option<HoldButton>,
+        source: Option<u16>,
         now: Instant,
     ) -> Option<Action> {
         let held = self
             .held
             .iter()
-            .position(|held| held.action == action && held.button == button)
+            .position(|held| {
+                held.action == action && held.button == button && held.source == source
+            })
             .map(|at| self.held.remove(at));
         let held = held?;
         if let Some(shortcut) = self.hold_action(held.button).filter(|_| !held.repeating) {
@@ -569,6 +575,11 @@ impl Repeater {
     /// A removed input device cannot deliver releases for its held keys.
     pub fn clear_all(&mut self) {
         self.held.clear();
+    }
+
+    /// A keyboard overrun does not drop held input from another device.
+    pub fn clear_source(&mut self, source: u16) {
+        self.held.retain(|held| held.source != Some(source));
     }
 
     /// Actions due because a key is still held.
@@ -837,8 +848,37 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
     }
     let numeric_keypad = (without_num ^ after) & 2 != 0
         || (confirmed_numeric && (possible_numeric ^ after) & 2 == 0);
+    // A lost Caps event cannot affect old keys. Work backwards from the
+    // observed VT state to the latest recovery boundary, undoing only the
+    // genuine toggles that follow it. A later explicit "Caps on/off" tells
+    // us nothing about the state before that explicit change.
+    let caps_at_recovery = events
+        .iter()
+        .rposition(|(e, _)| matches!(e, PendingInput::InputResync(_)))
+        .and_then(|at| {
+            let mut caps = after & 4;
+            for (event, _) in &events[at + 1..] {
+                match event {
+                    PendingInput::Lock {
+                        bit: 4,
+                        value: None,
+                        ..
+                    } => caps ^= 4,
+                    PendingInput::Lock {
+                        bit: 4,
+                        value: Some(_),
+                        ..
+                    } => return None,
+                    _ => {}
+                }
+            }
+            Some((at, caps))
+        });
     let mut flags = before;
-    for (event, _) in events {
+    for (index, (event, _)) in events.iter_mut().enumerate() {
+        if let Some((_, caps)) = caps_at_recovery.filter(|(at, _)| *at == index) {
+            flags = (flags & !4) | caps;
+        }
         flags = change(flags, event, numeric_keypad);
         if let PendingInput::Keyboard { modifiers, .. } = event {
             modifiers.locks = Some(flags);
@@ -1072,7 +1112,7 @@ mod linux {
 
     use super::{
         action_for_key, input_path_changes,
-        keyboard_text::{self, HeldModifiers, Modifiers},
+        keyboard_text::{self, HeldModifiers},
         merge_by_stamp, KeyboardRoute, PendingInput,
     };
     use crate::error::{DegaussError, Result};
@@ -1172,11 +1212,7 @@ mod linux {
             self.held = HeldModifiers::default();
             for key in down.iter() {
                 let code = key.code();
-                self.held.record(
-                    code,
-                    1,
-                    keyboard_text::bound_symbol(code, Modifiers::default()),
-                );
+                self.held.record(code, 1, keyboard_text::held_symbol(code));
             }
         }
         fn open(device: &Device, virtual_pad: bool) -> std::io::Result<Self> {
@@ -1457,12 +1493,10 @@ mod linux {
         }
 
         fn finish_lock_batch(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
-            if !edges.iter().any(|(key, _)| {
-                !matches!(
-                    key,
-                    PendingInput::Navigation(_) | PendingInput::InputResync(_)
-                )
-            }) {
+            if !edges
+                .iter()
+                .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
+            {
                 // The previous observation predates this empty keyboard drain.
                 if let Some(placed) = self.unplaced_locks.take() {
                     self.last_locks = Some(placed);
@@ -1486,7 +1520,11 @@ mod linux {
                     });
                     super::merge_keyboard_tail(edges, tail);
                     observed = keyboard_text::console_locks().ok();
-                    num_hint = observed.map(|last| num_after_second_read(first, last, later_num));
+                    num_hint = observed.map(|last| {
+                        let pending_reversal = (first ^ before) & (first ^ last) & 2 != 0
+                            && self.keyboard_events_waiting();
+                        num_after_second_read(first, last, later_num, pending_reversal)
+                    });
                 }
             }
             if let (Some(before), Some(after)) = (self.last_locks, observed) {
@@ -1529,30 +1567,46 @@ mod linux {
         }
     }
 
-    fn num_after_second_read(first: u8, last: u8, collected_num: bool) -> u8 {
-        // Use the later sample only for a Num Lock actually read in the tail.
-        // Another readable descriptor is not evidence of another lock press.
-        if collected_num {
-            last
+    fn num_after_second_read(
+        first: u8,
+        last: u8,
+        collected_num: bool,
+        pending_reversal: bool,
+    ) -> u8 {
+        // Do not let a possible unread reversal erase an already observed
+        // Num transition. Caps uses the later sample at a recovery boundary.
+        let num = if collected_num && !pending_reversal {
+            last & 2
         } else {
-            first
-        }
+            first & 2
+        };
+        (last & !2) | num
     }
 
     #[cfg(test)]
     #[test]
     fn confirmed_num_lock_is_not_rolled_back_by_an_unread_letter() {
-        assert_eq!(num_after_second_read(2, 2, true), 2);
-        assert_eq!(num_after_second_read(0, 0, true), 0);
+        assert_eq!(num_after_second_read(2, 2, true, false), 2);
+        assert_eq!(num_after_second_read(0, 0, true, false), 0);
         assert_eq!(
-            num_after_second_read(4, 6, true),
+            num_after_second_read(4, 6, true, false),
             6,
             "Caps first, then Num and KP1"
         );
         assert_eq!(
-            num_after_second_read(4, 6, false),
+            num_after_second_read(4, 6, false, false),
             4,
             "uncollected Num cannot affect an earlier digit"
+        );
+        assert_eq!(
+            num_after_second_read(2, 4, true, true),
+            6,
+            "retain the observed Num activation when its reversal is still unread"
+        );
+        assert_eq!(
+            num_after_second_read(2, 4, true, false),
+            4,
+            "when all input has been read, the latest Num sample is authoritative"
         );
     }
 
@@ -1562,6 +1616,7 @@ mod linux {
     fn isolated_keyboard_hotplug_to_console_text() {
         use super::{keyboard_text::Composer, InputKind};
         use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent, KeyCode};
+        use std::io::Write;
         if let Some(probe) = std::env::var_os("DEGAUSS_ISOLATED_TERM_PROBE") {
             assert_eq!(
                 std::env::var("DEGAUSS_ISOLATED_INPUT_TEST").as_deref(),
@@ -1640,6 +1695,12 @@ mod linux {
             },
             0
         );
+        let mut vt = std::fs::OpenOptions::new()
+            .write(true)
+            // Reopen stdin's VT for writing; the test launcher opened it read-only.
+            .open("/proc/self/fd/0")
+            .unwrap();
+        vt.write_all(b"\x1b>").unwrap();
         let mut reader = InputReader::open().unwrap();
         assert!(reader.devices().is_empty());
         let mut keys = AttributeSet::<KeyCode>::new();
@@ -1946,12 +2007,6 @@ mod linux {
         assert_eq!(text, "qQ1");
         // ESC = selects application keypad mode on the real VT. Ordinary
         // K_NUM now sends an application key instead of toggling Num Lock.
-        use std::io::Write;
-        let mut vt = std::fs::OpenOptions::new()
-            .write(true)
-            // Reopen stdin's VT for writing; the test launcher opened it read-only.
-            .open("/proc/self/fd/0")
-            .unwrap();
         keyboard
             .emit(&[InputEvent::new(1, 69, 1), InputEvent::new(1, 69, 0)])
             .unwrap();
@@ -2165,6 +2220,36 @@ mod linux {
             remapped,
             [super::keyboard_text::Edit::Insert('P')],
             "the modifier itself is not text; its layer affects the next key"
+        );
+        drop((modifier, shifted));
+        let modifier = SavedBinding::capture(16);
+        let shifted = SavedBinding::capture_at(1, 16);
+        modifier.set(0x0702); // Control only in the plain layer.
+        shifted.set(0x0058);
+        keyboard
+            .emit(&[(42, 1), (16, 1), (42, 0)].map(|(c, v)| InputEvent::new(1, c, v)))
+            .unwrap();
+        reader = InputReader::open().unwrap();
+        keyboard
+            .emit(&[(25, 1), (25, 0), (16, 0)].map(|(c, v)| InputEvent::new(1, c, v)))
+            .unwrap();
+        let typed: Vec<_> = reader
+            .poll()
+            .into_iter()
+            .filter_map(|(event, _)| {
+                let edge = event.resolve(true)?;
+                if let InputKind::Text(mods) = edge.kind {
+                    return Some(composer.console_edits(edge.key_code, mods).unwrap());
+                }
+                None
+            })
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(
+            typed,
+            [super::keyboard_text::Edit::Insert('p')],
+            "Q was held as a letter across attach, not as a Control key"
         );
         drop((modifier, shifted));
         // A's first read is empty. B then receives Num Lock and Q, with
@@ -2847,6 +2932,79 @@ mod tests {
     }
 
     #[test]
+    fn recovering_a_keyboard_does_not_stop_a_controller_hold() {
+        let now = Instant::now();
+        let mut repeater = Repeater::new(RepeatConfig::default());
+        assert_eq!(
+            repeater.press_with_button(Action::Down, None, Some(9), now),
+            Some(Action::Down)
+        );
+        assert_eq!(
+            repeater.press_with_button(Action::Up, None, Some(3), now),
+            Some(Action::Up)
+        );
+        repeater.clear_source(3);
+        assert_eq!(
+            repeater.release_with_button(Action::Down, None, Some(3), now),
+            None
+        );
+        assert_eq!(
+            repeater.tick(now + Duration::from_millis(300)),
+            [Action::Down]
+        );
+        assert_eq!(
+            repeater.release_with_button(Action::Down, None, Some(9), now),
+            None
+        );
+        assert!(repeater.tick(now + Duration::from_millis(400)).is_empty());
+    }
+
+    #[test]
+    fn only_keys_after_a_recovery_see_a_caps_toggle_lost_to_the_overrun() {
+        let stamp = SystemTime::UNIX_EPOCH;
+        let key = || {
+            (
+                PendingInput::Keyboard {
+                    route: Rc::default(),
+                    code: 16,
+                    value: 1,
+                    may_type: true,
+                    modifiers: keyboard_text::Modifiers::default(),
+                    node: Some(3),
+                },
+                stamp,
+            )
+        };
+        let marker = || (PendingInput::InputResync(Some(3)), stamp);
+        let toggle = (
+            PendingInput::Lock {
+                bit: 4,
+                value: None,
+                node: Some(3),
+            },
+            stamp,
+        );
+        let locks = |(event, _): (PendingInput, SystemTime)| match event {
+            PendingInput::Keyboard { modifiers, .. } => modifiers.locks,
+            _ => None,
+        };
+
+        let mut events = [key(), marker(), key()];
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 4), 4);
+        assert_eq!(
+            events.into_iter().filter_map(locks).collect::<Vec<_>>(),
+            [0, 4]
+        );
+
+        let mut events = [key(), marker(), key(), toggle, key()];
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0), 0);
+        assert_eq!(
+            events.into_iter().filter_map(locks).collect::<Vec<_>>(),
+            [0, 4, 0]
+        );
+    }
+
+    #[test]
     fn queued_letters_use_the_lock_state_before_and_after_the_console_toggles() {
         let stamp = SystemTime::UNIX_EPOCH;
         let route = Rc::new(KeyboardRoute::default());
@@ -3197,20 +3355,20 @@ mod tests {
 
         let (action, button) = device_action(mapping, Action::Accept, true);
         assert_eq!((action, button), (Action::Quit, Some(HoldButton::A)));
-        assert_eq!(repeater.press_with_button(action, button, now), None);
+        assert_eq!(repeater.press_with_button(action, button, None, now), None);
         assert_eq!(
             repeater.tick(now + SHORTCUT_HOLD),
             vec![Action::HoldShortcut(HoldShortcut::CycleView)]
         );
         assert_eq!(
-            repeater.release_with_button(action, button, now + SHORTCUT_HOLD),
+            repeater.release_with_button(action, button, None, now + SHORTCUT_HOLD),
             None
         );
 
         let (action, button) = device_action(mapping, Action::Context, true);
         assert_eq!((action, button), (Action::Menu, Some(HoldButton::X)));
         assert_eq!(
-            repeater.press_with_button(action, button, now + Duration::from_secs(2)),
+            repeater.press_with_button(action, button, None, now + Duration::from_secs(2)),
             None
         );
         assert_eq!(

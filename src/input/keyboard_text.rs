@@ -40,6 +40,14 @@ impl Modifiers {
 #[derive(Default)]
 pub(super) struct HeldModifiers(Vec<(u16, u16)>);
 
+fn modifier_mask(binding: u16) -> Option<u16> {
+    match binding {
+        sym @ 0x0700..=0x0707 => Some(1 << (sym & 0xff)),
+        0x0708 => Some(1), // KG_CAPSSHIFT is the normal Shift layer.
+        _ => None,
+    }
+}
+
 impl HeldModifiers {
     pub(super) fn contains(&self, code: u16) -> bool {
         self.0.iter().any(|(key, _)| *key == code)
@@ -52,11 +60,10 @@ impl HeldModifiers {
         if value != 1 || self.contains(code) {
             return;
         }
-        let mask = match binding {
-            Some(sym @ 0x0700..=0x0707) => 1 << (sym & 0xff),
-            Some(0x0708) => 1, // KG_CAPSSHIFT is the normal Shift layer.
-            _ if matches!(code, 125 | 126) => 0x100, // Degauss reserves Super shortcuts.
-            _ => return,
+        let mask = match binding.and_then(modifier_mask) {
+            Some(mask) => mask,
+            None if matches!(code, 125 | 126) => 0x100, // Degauss reserves Super shortcuts.
+            None => return,
         };
         self.0.push((code, mask));
     }
@@ -194,6 +201,31 @@ pub(super) fn bound_symbol(code: u16, mods: Modifiers) -> Option<u16> {
     console_entry(mods.held as u8, u8::try_from(code).ok()?).ok()
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn steady_modifier(
+    code: u16,
+    mut entry: impl FnMut(u8, u8) -> io::Result<u16>,
+) -> Option<u16> {
+    let index = u8::try_from(code).ok()?;
+    let plain = entry(0, index).ok()?;
+    let wanted = modifier_mask(plain)?;
+    // A key reported held at attach/recovery arrived without a press layer.
+    // Seed it only if all allocated VT layers give it the same modifier role.
+    for table in 1..=u8::MAX {
+        if entry(table, 0).ok()? != 0x027f
+            && modifier_mask(entry(table, index).ok()?) != Some(wanted)
+        {
+            return None;
+        }
+    }
+    Some(plain)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn held_symbol(code: u16) -> Option<u16> {
+    steady_modifier(code, console_entry)
+}
+
 /// A dead key belongs to the open physical text editor, not the next dialog.
 #[derive(Default)]
 pub struct Composer(Option<char>);
@@ -316,6 +348,23 @@ fn console_accent(accent: char, base: char) -> io::Result<Option<char>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_modifiers_with_a_known_role_across_layers_are_seeded() {
+        let keymap = |table, key| {
+            Ok(match (table, key) {
+                (0, 16 | 29) | (1, 29) => 0x0702, // Q is also Control, but only unshifted.
+                (1, 16) => 0x0058,
+                (0 | 1, 42) => 0x0700,
+                (0 | 1, _) => 0x0200,
+                (_, 0) => 0x027f,
+                _ => unreachable!("a missing table has no key binding"),
+            })
+        };
+        assert_eq!(steady_modifier(16, keymap), None);
+        assert_eq!(steady_modifier(29, keymap), Some(0x0702));
+        assert_eq!(steady_modifier(42, keymap), Some(0x0700));
+    }
 
     #[test]
     fn console_dead_keys_produce_supported_punctuation_without_crossing_fields() {

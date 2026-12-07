@@ -1565,9 +1565,11 @@ the global setting. At Home these view controls are
 directly in its flat Actions menu.
 
 **X Actions → Folder Options → Custom Views** inside a game-library or
-Favourites folder creates named views from four
+Favourites folder creates named views from five
 templates: two columns, a left column with two panels on the right, two
-panels on the left with a right column, or two stacked panels. On Home and
+panels on the left with a right column, two stacked panels, or **Stacked Split**.
+Stacked Split starts with a full-width list above artwork and full game
+information, with adjustable row and column dividers. On Home and
 in Explore, Custom Views is directly in Actions. Exactly one panel is the
 browser list; the others can show artwork, short information or full
 information. Choosing a new list panel moves the existing list rather than

@@ -709,11 +709,21 @@ async function layoutsPage(epoch) {
   const data = await command('views'); if (epoch !== state.epoch) return; state.revision = data.revision;
   header('Layouts Designer', button('New layout', () => layoutEditor(null, null)), button('Global layout', () => chooseView()));
   const rows = Object.entries(data.items).map(([id, definition]) => el('div', { class: 'row' }, el('div', { class: 'grow' }, el('h3', {}, definition.name), el('small', {}, definition.template)), el('div', { class: 'actions' }, button('Edit', () => layoutEditor(id, definition)), button('Use globally', async () => { await edit('view-assign', { target: null, view: 'custom:' + id }); await renderRoute(); }), button('Delete', async () => { await edit('view-delete', { id }); await renderRoute(); }))));
-  $('page').append(notice('Custom layouts use the same panels and proportions on MiSTer. Assign a layout from any system or folder’s actions.'), rows.length ? el('div', { class: 'rows' }, rows) : empty('Create a layout using two columns, stacked panels, or a split column.'));
+  $('page').append(notice('Custom layouts use the same panels and proportions on MiSTer. Assign a layout from any system or folder’s actions.'), rows.length ? el('div', { class: 'rows' }, rows) : empty('Create a layout using columns, stacked panels, or split panels.'));
+}
+function layoutRectangles(template, x, y) {
+  switch (template) {
+    case 'columns': return [[0, 0, x, 100], [x, 0, 100 - x, 100]];
+    case 'stacked': return [[0, 0, 100, y], [0, y, 100, 100 - y]];
+    case 'split-right': return [[0, 0, x, 100], [x, 0, 100 - x, y], [x, y, 100 - x, 100 - y]];
+    case 'split-left': return [[0, 0, x, y], [0, y, x, 100 - y], [x, 0, 100 - x, 100]];
+    case 'stacked-split': return [[0, 0, 100, y], [0, y, x, 100 - y], [x, y, 100 - x, 100 - y]];
+    default: throw new Error('Unknown layout template');
+  }
 }
 async function layoutEditor(id, source) {
   const definition = structuredClone(source || { name: '', template: 'columns', panels: ['list', 'artwork'], columns: 50, rows: 50 });
-  const name = input(definition.name), template = select([['columns', 'Two columns'], ['split-right', 'Left + split right'], ['split-left', 'Split left + right'], ['stacked', 'Two stacked panels']], definition.template);
+  const name = input(definition.name), template = select([['columns', 'Two columns'], ['split-right', 'Left + split right'], ['split-left', 'Split left + right'], ['stacked', 'Two stacked panels'], ['stacked-split', 'Stacked Split']], definition.template);
   const columns = input(definition.columns, 'range'), rows = input(definition.rows, 'range');
   [columns, rows].forEach(control => { control.min = '20'; control.max = '80'; });
   const panelChoices = [['list', 'Browser list'], ['artwork', 'Artwork'], ['short-information', 'Short information'], ['full-information', 'Full information']];
@@ -721,7 +731,7 @@ async function layoutEditor(id, source) {
   const paint = () => {
     definition.columns = Number(columns.value); definition.rows = Number(rows.value);
     const x = definition.columns, y = definition.rows, gap = .6;
-    const rects = definition.template === 'columns' ? [[0, 0, x, 100], [x, 0, 100 - x, 100]] : definition.template === 'stacked' ? [[0, 0, 100, y], [0, y, 100, 100 - y]] : definition.template === 'split-right' ? [[0, 0, x, 100], [x, 0, 100 - x, y], [x, y, 100 - x, 100 - y]] : [[0, 0, x, y], [0, y, x, 100 - y], [x, 0, 100 - x, 100]];
+    const rects = layoutRectangles(definition.template, x, y);
     preview.replaceChildren();
     rects.forEach(([left, top, width, height], i) => {
       const panel = el('div', { class: 'preview-panel' });
@@ -736,7 +746,8 @@ async function layoutEditor(id, source) {
     for (const [axis, control, enabled] of [['vertical', columns, definition.template !== 'stacked'], ['horizontal', rows, definition.template !== 'columns']]) {
       if (!enabled) continue;
       const handle = el('div', { class: 'preview-divider ' + axis, role: 'separator', tabindex: '0', 'aria-label': axis === 'vertical' ? 'Column divider' : 'Row divider', 'aria-valuemin': '20', 'aria-valuemax': '80', 'aria-valuenow': control.value });
-      Object.assign(handle.style, axis === 'vertical' ? { left: 'calc(' + control.value + '% - 4px)', top: 0, height: '100%' } : { top: 'calc(' + control.value + '% - 4px)', left: 0, width: '100%' });
+      if (axis === 'vertical') positionColumnDivider(handle);
+      else Object.assign(handle.style, { top: 'calc(' + control.value + '% - 4px)', left: 0, width: '100%' });
       handle.onpointerdown = event => {
         event.preventDefault(); handle.setPointerCapture(event.pointerId);
         const move = event => { const bounds = preview.getBoundingClientRect(); const ratio = axis === 'vertical' ? (event.clientX - bounds.left) / bounds.width : (event.clientY - bounds.top) / bounds.height; control.value = String(Math.round(Math.max(20, Math.min(80, ratio * 100)))); updatePositions(); };
@@ -747,13 +758,18 @@ async function layoutEditor(id, source) {
       preview.append(handle);
     }
   };
+  const positionColumnDivider = handle => {
+    const top = definition.template === 'stacked-split' ? definition.rows : 0;
+    Object.assign(handle.style, { left: 'calc(' + columns.value + '% - 4px)', top: top + '%', height: (100 - top) + '%' });
+    handle.setAttribute('aria-valuenow', columns.value);
+  };
   const updatePositions = () => {
     // Keep the captured pointer node alive while the browser is dragging.
     definition.columns = Number(columns.value); definition.rows = Number(rows.value);
     const x = definition.columns, y = definition.rows, gap = .6;
-    const rects = definition.template === 'columns' ? [[0, 0, x, 100], [x, 0, 100 - x, 100]] : definition.template === 'stacked' ? [[0, 0, 100, y], [0, y, 100, 100 - y]] : definition.template === 'split-right' ? [[0, 0, x, 100], [x, 0, 100 - x, y], [x, y, 100 - x, 100 - y]] : [[0, 0, x, y], [0, y, x, 100 - y], [x, 0, 100 - x, 100]];
+    const rects = layoutRectangles(definition.template, x, y);
     preview.querySelectorAll('.preview-panel').forEach((panel, i) => { const [left, top, width, height] = rects[i]; Object.assign(panel.style, { left: left + '%', top: top + '%', width: (width - gap) + '%', height: (height - gap) + '%' }); });
-    const active = preview.querySelector('.preview-divider.vertical'); if (active) { active.style.left = 'calc(' + columns.value + '% - 4px)'; active.setAttribute('aria-valuenow', columns.value); }
+    const active = preview.querySelector('.preview-divider.vertical'); if (active) positionColumnDivider(active);
     const horizontal = preview.querySelector('.preview-divider.horizontal'); if (horizontal) { horizontal.style.top = 'calc(' + rows.value + '% - 4px)'; horizontal.setAttribute('aria-valuenow', rows.value); }
   };
   const panelForm = () => {
@@ -770,8 +786,11 @@ async function layoutEditor(id, source) {
     });
   };
   template.onchange = () => {
-    definition.template = template.value; const count = template.value.startsWith('split') ? 3 : 2;
-    definition.panels = count === 3 ? ['list', 'artwork', 'short-information'] : ['list', 'artwork']; panelForm(); paint();
+    definition.template = template.value;
+    definition.panels = ['list', 'artwork'];
+    if (template.value === 'stacked-split') definition.panels.push('full-information');
+    else if (template.value.startsWith('split')) definition.panels.push('short-information');
+    panelForm(); paint();
   };
   columns.oninput = updatePositions; rows.oninput = updatePositions; panelForm(); paint();
   await formModal(id ? 'Edit layout' : 'New layout', [field('Name', name), field('Template', template), selectors, preview, el('div', { class: 'field-grid' }, field('Column split', columns), field('Row split', rows))], async () => {

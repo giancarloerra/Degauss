@@ -31,14 +31,16 @@ pub enum Template {
     SplitRight,
     SplitLeft,
     Stacked,
+    StackedSplit,
 }
 
 impl Template {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Columns,
         Self::SplitRight,
         Self::SplitLeft,
         Self::Stacked,
+        Self::StackedSplit,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -46,13 +48,24 @@ impl Template {
             Self::SplitRight => "Left + split right",
             Self::SplitLeft => "Split left + right",
             Self::Stacked => "Two stacked panels",
+            Self::StackedSplit => "Stacked Split",
         }
     }
     pub fn count(self) -> usize {
-        if matches!(self, Self::SplitRight | Self::SplitLeft) {
+        if matches!(
+            self,
+            Self::SplitRight | Self::SplitLeft | Self::StackedSplit
+        ) {
             3
         } else {
             2
+        }
+    }
+    pub fn default_third_panel(self) -> Content {
+        if self == Self::StackedSplit {
+            Content::FullInformation
+        } else {
+            Content::ShortInformation
         }
     }
 }
@@ -102,7 +115,11 @@ pub struct Definition {
 impl Definition {
     pub fn new(template: Template) -> Self {
         let panels = if template.count() == 3 {
-            vec![Content::List, Content::Artwork, Content::ShortInformation]
+            vec![
+                Content::List,
+                Content::Artwork,
+                template.default_third_panel(),
+            ]
         } else {
             vec![Content::List, Content::Artwork]
         };
@@ -178,6 +195,11 @@ impl Definition {
                 Rect::new(0.0, 0.0, width, top),
                 Rect::new(0.0, top + gap, width, bottom),
             ],
+            Template::StackedSplit => vec![
+                Rect::new(0.0, 0.0, width, top),
+                Rect::new(0.0, top + gap, left, bottom),
+                Rect::new(left + gap, top + gap, right, bottom),
+            ],
         }
     }
 }
@@ -232,6 +254,28 @@ pub fn next_id(views: &BTreeMap<String, Definition>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stacked_split_defaults_to_a_full_width_list_above_artwork_and_description() {
+        let mut view = Definition::new(Template::StackedSplit);
+        view.name = "CRT library".into();
+        view.columns = 25;
+        view.rows = 60;
+        assert_eq!(
+            view.panels,
+            [Content::List, Content::Artwork, Content::FullInformation]
+        );
+        assert_eq!(
+            view.rectangles(324.0, 244.0, 4.0),
+            [
+                Rect::new(0.0, 0.0, 324.0, 144.0),
+                Rect::new(0.0, 148.0, 80.0, 96.0),
+                Rect::new(84.0, 148.0, 240.0, 96.0),
+            ]
+        );
+        let saved = toml::to_string(&view).unwrap();
+        assert!(saved.contains("template = \"stacked-split\""));
+        assert_eq!(toml::from_str::<Definition>(&saved).unwrap(), view);
+    }
     #[test]
     fn moving_panel_contents_always_keeps_one_list() {
         for template in Template::ALL {

@@ -356,7 +356,7 @@ impl App {
             editor
                 .draft
                 .panels
-                .resize(template.count(), ViewContent::ShortInformation);
+                .resize(template.count(), template.default_third_panel());
             if !editor.draft.has(ViewContent::List) {
                 editor.draft.panels[0] = ViewContent::List;
             }

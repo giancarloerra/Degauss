@@ -138,7 +138,7 @@ with their current progress above the content.
 ## API v1
 
 The embedded web client uses this API; native clients can use it too. The matching
-[OpenAPI specification for Degauss 1.3.0](https://github.com/giancarloerra/Degauss/blob/v1.3.0/web/openapi.json) is served at
+[OpenAPI specification](../web/openapi.json) is served at
 `/api/v1/openapi.json` after login. All API requests require a current session
 except login. The frontend's version is returned by the `state` command.
 
@@ -175,7 +175,7 @@ state before changing it again.
 
 ### Command catalogue
 
-`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](https://github.com/giancarloerra/Degauss/blob/v1.3.0/web/openapi.json)
+`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](../web/openapi.json)
 allows it. The legacy boolean `whole` on `ai-generate` remains accepted; both values use the full catalogue.
 For settings edits, use the current `revision` from the editor's read response.
 Commands reject unknown fields.
@@ -272,7 +272,8 @@ Commands reject unknown fields.
   supplies the complete ordered `keys` for a `folder`; visibility uses `key` and
   `visible`. Removing a personal folder removes references beneath it, not games.
 - **Views:** `definition` uses `name`, `template`, `panels`, `columns` and `rows`.
-  Templates are `columns`, `split-right`, `split-left`, `stacked`. Panel types are
+  Templates are `columns`, `split-right`, `split-left`, `stacked`, and
+  `stacked-split` (one full-width panel above two side-by-side panels). Panel types are
   `list`, `artwork`, `short-information`, `full-information`. Splits are 20–80
   percent. The UI offers the valid native choices. A null assignment target is
   global; `home`, `explore`, `history`, `cores`, `cores:<installed category>` or a
