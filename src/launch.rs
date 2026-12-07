@@ -1811,14 +1811,18 @@ mod tests {
                         .unwrap()
                         .unwrap();
                 let slot = slot.to_string();
-                for xml in [selection.mgl, favorite] {
+                let absolute = game.to_str().unwrap();
+                let handoff_path = format!("../../../../..{absolute}");
+                for (xml, expected_path) in
+                    [(selection.mgl, handoff_path.as_str()), (favorite, absolute)]
+                {
                     let doc = roxmltree::Document::parse(&xml).unwrap();
                     assert!(
                         doc.root_element().children().any(|node| {
                             node.has_tag_name("file")
                                 && node.attribute("type") == Some(kind)
                                 && node.attribute("index") == Some(slot.as_str())
-                                && node.attribute("path") == game.to_str()
+                                && node.attribute("path") == Some(expected_path)
                         }),
                         "{id}: {xml}"
                     );
