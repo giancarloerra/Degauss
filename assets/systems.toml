@@ -1074,9 +1074,15 @@ rbf = "_Console/Odyssey2"
 extensions = ["bin", "rom", "bas", "wav", "mgl"]
 
 [[systems.launch]]
-extensions = ["bin", "rom"]
+extensions = ["bin"]
 type = "f"
 index = 1
+delay = 1
+
+[[systems.launch]]
+extensions = ["rom"]
+type = "f"
+index = 2
 delay = 1
 
 [[systems.launch]]

@@ -1430,6 +1430,7 @@ mod linux {
             } else {
                 self.last_locks = current;
                 self.opening_locks = None;
+                self.unplaced_locks = None;
             }
         }
 
@@ -1447,8 +1448,9 @@ mod linux {
         fn refresh_devices(&mut self) {
             let mut discovered = Vec::new();
             for (path, device) in evdev::enumerate() {
+                let opened = SystemTime::now();
                 if useful_device(&device) {
-                    discovered.push((path, device));
+                    discovered.push((path, device, opened));
                 }
             }
 
@@ -1459,7 +1461,7 @@ mod linux {
                 .collect::<Vec<_>>();
             let discovered_paths = discovered
                 .iter()
-                .map(|(path, _)| path.clone())
+                .map(|(path, ..)| path.clone())
                 .collect::<Vec<_>>();
             let (added, removed) =
                 input_path_changes(&existing_paths, &discovered_paths, &mut self.missing_scans);
@@ -1472,7 +1474,8 @@ mod linux {
             self.summaries
                 .retain(|summary| !removed.contains(&summary.path));
 
-            for (path, device) in discovered {
+            let mut last_keyboard = None;
+            for (path, device, opened) in discovered {
                 if !added.contains(&path) {
                     continue;
                 }
@@ -1508,6 +1511,12 @@ mod linux {
                 ));
                 self.summaries.push(summary);
                 self.devices.push((path, device, is_mister_virtual, keys));
+                if !is_mister_virtual {
+                    last_keyboard = Some(opened);
+                }
+            }
+            if last_keyboard.is_some() {
+                self.finish_open(last_keyboard);
             }
         }
 
@@ -1615,12 +1624,9 @@ mod linux {
                 .iter()
                 .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
             {
-                // The previous observation predates this empty keyboard drain.
-                if let Some(placed) = self
-                    .unplaced_locks
-                    .take()
-                    .or(opening.map(|(_, flags)| flags))
-                {
+                // Both samples predate this empty drain; attachment is newer.
+                let unplaced = self.unplaced_locks.take();
+                if let Some(placed) = opening.map(|(_, flags)| flags).or(unplaced) {
                     self.last_locks = Some(placed);
                 }
                 return;
@@ -1828,6 +1834,10 @@ mod linux {
             },
             0
         );
+        let normal_q = SavedBinding::capture_at(0, 16);
+        normal_q.set(0x0b71);
+        let shifted_q = SavedBinding::capture_at(1, 16);
+        shifted_q.set(0x0b51);
         let mut vt = std::fs::OpenOptions::new()
             .write(true)
             // Reopen stdin's VT for writing; the test launcher opened it read-only.
@@ -2547,6 +2557,9 @@ mod linux {
             1,
             "a numeric-only keypad is admitted at startup"
         );
+        assert_eq!(keyboard_text::console_locks().unwrap() & 2, 0);
+        stroke(&mut keypad, 69);
+        assert_eq!(keyboard_text::console_locks().unwrap() & 2, 2);
         reader.last_scan = Instant::now() - INPUT_SCAN_INTERVAL;
         reader.poll();
         assert_eq!(
@@ -2554,6 +2567,30 @@ mod linux {
             1,
             "the same keypad is admitted on hotplug"
         );
+        stroke(&mut keypad, 79);
+        let hotplug_digit: Vec<_> = reader
+            .poll()
+            .into_iter()
+            .filter_map(|(key, _)| {
+                let edge = key.resolve(true)?;
+                match edge.kind {
+                    InputKind::Text(mods) => {
+                        Some(composer.console_edits(edge.key_code, mods).unwrap())
+                    }
+                    _ => None,
+                }
+            })
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(
+            hotplug_digit,
+            [super::keyboard_text::Edit::Insert('1')],
+            "a Num Lock press before the new descriptor opens is already active"
+        );
+        stroke(&mut keypad, 69);
+        reader.poll();
+        assert_eq!(keyboard_text::console_locks().unwrap() & 2, 0);
         let opened = SystemTime::now();
         for code in [69, 79] {
             keypad

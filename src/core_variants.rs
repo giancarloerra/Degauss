@@ -471,16 +471,16 @@ fn core_file_slot_patches(
         } else if same_core_identity(stem, "Odyssey2")
             || crate::core_choices::nightly_matches(stem, "_Console/Odyssey2")
         {
-            // A shared undated favourite uses F2: it is the legacy XROM
-            // slot, and on the unified core Main's plain MGL compatibility
-            // rule selects the first row, FS1 (BINROM), for absent F2.
-            // A handoff that names a specific build uses its exact slot.
+            // Generated XROM entries declare legacy F2 in the catalogue.
+            // With the undated reference, Main uses F2 on the old core and
+            // the only cartridge slot, FS1, on the unified core. Use FS1
+            // directly for an exact newer build; never rewrite explicit F1.
             if !target_reference.eq_ignore_ascii_case("_Console/Odyssey2")
                 && crate::core_choices::nightly_meets_minimum(stem, Some(ODYSSEY2_MEDIA_BUILD))
             {
                 ("f", "2", "1", &["rom"])
             } else {
-                ("f", "1", "2", &["rom"])
+                return Ok(Vec::new());
             }
         } else if acorn_media_family(stem) == Some("AcornAtom") {
             ("s", "1", "0", &["vhd"])

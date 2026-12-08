@@ -1873,6 +1873,7 @@ mod tests {
         let wave = games.join("Tape.wav");
         let favorite = root.join("Saved.mgl");
         let pinned = games.join("Legacy cart.mgl");
+        let manual = games.join("Manual F1 cart.mgl");
         let plan =
             |game: &Path| plan_with_selections(&system, game, &output, &root, false, None, None);
         for game in [&xrom, &bin, &basic, &wave] {
@@ -1882,6 +1883,21 @@ mod tests {
         assert!(!system.accepts(&games.join("BOOT.ROM")));
         assert!(plan(&xrom).unwrap().mgl.contains("type=\"f\" index=\"2\""));
         assert!(plan(&bin).unwrap().mgl.contains("type=\"f\" index=\"1\""));
+        let manual_xml = format!(
+            "<mistergamedescription><rbf>_Console/Odyssey2</rbf><file type=\"f\" index=\"1\" path=\"{}\"/></mistergamedescription>",
+            xrom.display()
+        );
+        std::fs::write(&manual, &manual_xml).unwrap();
+        let manual_launch = plan(&manual).unwrap();
+        assert!(manual_launch.mgl.contains("_Console/Odyssey2_20250717"));
+        assert!(manual_launch.mgl.contains("type=\"f\" index=\"1\""));
+        assert_eq!(std::fs::read_to_string(&manual).unwrap(), manual_xml);
+        assert!(
+            favorite_mgl_with_selections(&system, &manual, &root, false, None, None)
+                .unwrap()
+                .is_none(),
+            "favouriting a hand-written MGL keeps a reference to the original"
+        );
         for tape in [&basic, &wave] {
             assert!(plan(tape).unwrap_err().to_string().contains("20261202"));
         }
@@ -1894,7 +1910,7 @@ mod tests {
         std::fs::write(&pinned, &pinned_xml).unwrap();
 
         std::fs::write(&current, b"current core fixture").unwrap();
-        for game in [&xrom, &bin, &favorite] {
+        for game in [&xrom, &bin, &favorite, &manual] {
             let plan = plan(game).unwrap();
             assert!(plan.mgl.contains("_Console/Odyssey2_20261202"));
             assert!(plan.mgl.contains("type=\"f\" index=\"1\""), "{}", plan.mgl);

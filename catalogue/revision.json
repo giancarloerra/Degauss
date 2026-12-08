@@ -2,7 +2,7 @@
   "revision": 2026120701,
   "format": 1,
   "min_app": "1.3.2",
-  "bytes": 57542,
-  "sha256": "201b1e64019cae3a048d8049ccf00696e3dcdb229e2ec775cd499b93b0cfb7e6",
+  "bytes": 57607,
+  "sha256": "99bbf75e7b8d31adb50c182b27d8fe21b9e5fd14d0db39ebfbd3dab1bb5ca40f",
   "summary": "EXL 100, Osborne 1, Philips P2000T/M, PC-FX and Symbolics XL1200 libraries, plus Odyssey2 and Amiga media support."
 }
