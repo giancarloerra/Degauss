@@ -42,8 +42,9 @@ pub(super) struct HeldModifiers(Vec<(u16, u16)>);
 
 fn modifier_mask(binding: u16) -> Option<u16> {
     match binding {
-        sym @ 0x0700..=0x0707 => Some(1 << (sym & 0xff)),
-        0x0708 => Some(1), // KG_CAPSSHIFT is the normal Shift layer.
+        // The VT's sticky modifier handler also processes the held key.
+        sym @ (0x0700..=0x0707 | 0x0c00..=0x0c07) => Some(1 << (sym & 0xff)),
+        0x0708 | 0x0c08 => Some(1), // KG_CAPSSHIFT is the normal Shift layer.
         _ => None,
     }
 }
@@ -364,6 +365,27 @@ mod tests {
         assert_eq!(steady_modifier(16, keymap), None);
         assert_eq!(steady_modifier(29, keymap), Some(0x0702));
         assert_eq!(steady_modifier(42, keymap), Some(0x0700));
+    }
+
+    #[test]
+    fn sticky_altgr_reaches_its_layer_while_held_and_releases_by_key() {
+        for altgr in [0x0701, 0x0c01] {
+            let mut held = HeldModifiers::default();
+            held.record(100, 1, Some(altgr));
+            let q = |held: &HeldModifiers| {
+                translate(
+                    16,
+                    held.state(),
+                    |table, _| Ok(u16::from(if table == 2 { b'#' } else { b'q' })),
+                    || Ok(0),
+                    &mut None,
+                )
+                .unwrap()
+            };
+            assert_eq!(q(&held), Some(Edit::Insert('#')));
+            held.record(100, 0, None);
+            assert_eq!(q(&held), Some(Edit::Insert('q')));
+        }
     }
 
     #[test]

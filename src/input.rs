@@ -40,6 +40,8 @@ use crate::settings::{HoldButton, HoldShortcut};
 
 pub mod keyboard_text;
 
+pub(crate) const TTY_NOTICE_PARENT: &str = "DEGAUSS_TTY_NOTICE_PARENT";
+
 /// The frontend consumes evdev events rather than stdin. Do not leave a
 /// second copy of typed text for the next program on the same terminal.
 pub fn clear_frontend_terminal_input() -> std::io::Result<()> {
@@ -802,40 +804,81 @@ fn merge_keyboard_tail(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn lock_after_key(flags: u8, event: &PendingInput, numeric_keypad: bool) -> u8 {
+    match event {
+        PendingInput::Lock {
+            bit,
+            value: Some(true),
+            ..
+        } => flags | bit,
+        PendingInput::Lock {
+            bit,
+            value: Some(false),
+            ..
+        } => flags & !bit,
+        PendingInput::Lock {
+            bit, value: None, ..
+        } => flags ^ bit,
+        PendingInput::KeypadNum(_) if numeric_keypad => flags ^ 2,
+        _ => flags,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn locks_on_attachment(events: &[(PendingInput, SystemTime)], before: u8, attached: u8) -> u8 {
+    // A lock changed before the descriptor opened will be missing from the
+    // queue. Take that flag from the attach sample, but replay any queued
+    // lock press from the earlier state so it does not toggle twice.
+    let queued = events.iter().fold(0, |bits, (key, _)| {
+        bits | match key {
+            PendingInput::Lock { bit, .. } => *bit,
+            PendingInput::KeypadNum(_) => 2,
+            _ => 0,
+        }
+    });
+    (before & queued) | (attached & !queued)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn observed_numeric_keypad(
+    events: &[(PendingInput, SystemTime)],
+    before: u8,
+    observed: u8,
+) -> bool {
+    let (without, with) = events
+        .iter()
+        .fold((before, before), |(off, on), (event, _)| {
+            (
+                lock_after_key(off, event, false),
+                lock_after_key(on, event, true),
+            )
+        });
+    (without ^ observed) & 2 != 0 && (with ^ observed) & 2 == 0
+}
+
 /// The VT already processed the whole batch by the time evdev is drained.
 /// Reconstruct each key's lock state from ordered keymap/LED reports.
 /// An observation without a corresponding event cannot change an earlier key.
 #[cfg(any(target_os = "linux", test))]
-fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, after: u8) -> u8 {
-    fn change(flags: u8, event: &PendingInput, numeric_keypad: bool) -> u8 {
-        match event {
-            PendingInput::Lock {
-                bit,
-                value: Some(true),
-                ..
-            } => flags | bit,
-            PendingInput::Lock {
-                bit,
-                value: Some(false),
-                ..
-            } => flags & !bit,
-            PendingInput::Lock {
-                bit, value: None, ..
-            } => flags ^ bit,
-            PendingInput::KeypadNum(_) if numeric_keypad => flags ^ 2,
-            _ => flags,
-        }
-    }
+fn freeze_keyboard_locks(
+    events: &mut [(PendingInput, SystemTime)],
+    before: u8,
+    after: u8,
+    intermediate_num_confirmed: bool,
+) -> u8 {
     // Actual LED reports and unconditional K_BARENUMLOCK work even when
     // two toggles cancel out. On LED-less keyboards, apply an ordinary
     // K_NUM only when needed to explain a real VT flag change. Two such
     // presses with no evidence must never fabricate a keypad digit.
-    let without_num = events.iter().fold(before, |f, (e, _)| change(f, e, false));
+    let without_num = events
+        .iter()
+        .fold(before, |f, (e, _)| lock_after_key(f, e, false));
     let mut possible_numeric = before;
     let mut awaiting_lamp = false;
     let mut confirmed_numeric = false;
     for (key, _) in events.iter() {
-        possible_numeric = change(possible_numeric, key, true);
+        possible_numeric = lock_after_key(possible_numeric, key, true);
         match key {
             PendingInput::KeypadNum(_) => awaiting_lamp = true,
             PendingInput::Lock { bit: 2, .. } => awaiting_lamp = false,
@@ -847,7 +890,8 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
         }
     }
     let numeric_keypad = (without_num ^ after) & 2 != 0
-        || (confirmed_numeric && (possible_numeric ^ after) & 2 == 0);
+        || ((confirmed_numeric || intermediate_num_confirmed)
+            && (possible_numeric ^ after) & 2 == 0);
     // Lost lock events cannot affect old keys. Work backwards from the
     // observed VT state to the latest recovery boundary, undoing only
     // definite toggles. A forced value or an ordinary K_NUM (mode dependent)
@@ -879,7 +923,7 @@ fn freeze_keyboard_locks(events: &mut [(PendingInput, SystemTime)], before: u8, 
         if let Some((_, mask, recovered)) = locks_at_recovery.filter(|(at, ..)| *at == index) {
             flags = (flags & !mask) | (recovered & mask);
         }
-        flags = change(flags, event, numeric_keypad);
+        flags = lock_after_key(flags, event, numeric_keypad);
         if let PendingInput::Keyboard { modifiers, .. } = event {
             modifiers.locks = Some(flags);
         }
@@ -1214,7 +1258,7 @@ mod linux {
                                     None
                                 }
                                 Some(0x0213) => Some((2, None)), // K_BARENUMLOCK
-                                Some(0x0708) => Some((4, Some(false))), // K_CAPSSHIFT
+                                Some(0x0708 | 0x0c08) => Some((4, Some(false))), // K_CAPSSHIFT
                                 _ => None,
                             };
                             if let Some((bit, value)) = change {
@@ -1283,6 +1327,7 @@ mod linux {
         device_lost: bool,
         last_scan: Instant,
         last_locks: Option<u8>,
+        opening_locks: Option<u8>,
         unplaced_locks: Option<u8>,
     }
 
@@ -1338,6 +1383,7 @@ mod linux {
                 device_lost: false,
                 last_scan: Instant::now(),
                 last_locks: before_open,
+                opening_locks: None,
                 unplaced_locks: None,
             };
             reader.finish_open();
@@ -1346,10 +1392,13 @@ mod linux {
 
         fn finish_open(&mut self) {
             let current = keyboard_text::console_locks().ok();
-            // Sample first, then check the queue. If a key was received
-            // during opening, replay it from the pre-open flags only once.
-            if !self.keyboard_events_waiting() {
+            // Keep both observations if input arrived during attachment.
+            // The first drain tells which flags have transitions to replay.
+            if self.keyboard_events_waiting() {
+                self.opening_locks = current;
+            } else {
                 self.last_locks = current;
+                self.opening_locks = None;
             }
         }
 
@@ -1530,21 +1579,25 @@ mod linux {
         }
 
         fn finish_lock_batch(&mut self, edges: &mut Vec<(PendingInput, SystemTime)>) {
+            let opening = self.opening_locks.take();
             if !edges
                 .iter()
                 .any(|(key, _)| !matches!(key, PendingInput::Navigation(_)))
             {
                 // The previous observation predates this empty keyboard drain.
-                if let Some(placed) = self.unplaced_locks.take() {
+                if let Some(placed) = self.unplaced_locks.take().or(opening) {
                     self.last_locks = Some(placed);
                 }
                 return;
             }
             let mut observed = keyboard_text::console_locks().ok();
             let mut num_hint = None;
+            let mut intermediate_num_confirmed = false;
             if let (Some(before), Some(first)) = (self.last_locks, observed) {
                 let changed = before ^ first;
                 if changed & 6 != 0 && self.keyboard_events_waiting() {
+                    intermediate_num_confirmed =
+                        super::observed_numeric_keypad(edges, before, first);
                     // Read the queued events once. A digit waiting behind Num
                     // Lock cannot invalidate the flags observed for that key.
                     let mut tail = Vec::new();
@@ -1565,7 +1618,15 @@ mod linux {
                 }
             }
             if let (Some(before), Some(after)) = (self.last_locks, observed) {
-                let placed = super::freeze_keyboard_locks(edges, before, num_hint.unwrap_or(after));
+                let before = opening.map_or(before, |attached| {
+                    super::locks_on_attachment(edges, before, attached)
+                });
+                let placed = super::freeze_keyboard_locks(
+                    edges,
+                    before,
+                    num_hint.unwrap_or(after),
+                    intermediate_num_confirmed,
+                );
                 self.last_locks = Some(placed);
                 self.unplaced_locks = (placed != after).then_some(after);
             } else {
@@ -1847,6 +1908,58 @@ mod linux {
             }
         }
         assert_eq!(draft, "Q q");
+        for queued_toggle in [false, true] {
+            let off = keyboard_text::console_locks().unwrap() & !4;
+            assert_eq!(
+                // SAFETY: KDSKBLED takes the requested flags on the isolated VT.
+                unsafe { libc::ioctl(libc::STDIN_FILENO, 0x4b65, libc::c_ulong::from(off)) },
+                0
+            );
+            let caps = [InputEvent::new(1, 58, 1), InputEvent::new(1, 58, 0)];
+            if !queued_toggle {
+                keyboard.emit(&caps).unwrap();
+            }
+            reader = InputReader::open().unwrap();
+            // The pre-open observation was taken before Caps was pressed.
+            reader.last_locks = Some(off);
+            if queued_toggle {
+                keyboard.emit(&caps).unwrap();
+            }
+            keyboard
+                .emit(&[InputEvent::new(1, 16, 1), InputEvent::new(1, 16, 0)])
+                .unwrap();
+            assert_ne!(keyboard_text::console_locks().unwrap() & 4, 0);
+            reader.finish_open();
+            let typed = reader
+                .poll()
+                .into_iter()
+                .filter_map(|(key, _)| key.resolve(true))
+                .filter_map(|edge| match edge.kind {
+                    InputKind::Text(mods) => {
+                        Some(composer.console_edits(edge.key_code, mods).unwrap())
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>();
+            assert_eq!(
+                typed,
+                [keyboard_text::Edit::Insert('Q')],
+                "queued Caps: {queued_toggle}"
+            );
+        }
+        assert_eq!(
+            // SAFETY: restore the fixture's initial typing state for the next journey.
+            unsafe {
+                libc::ioctl(
+                    libc::STDIN_FILENO,
+                    0x4b65,
+                    libc::c_ulong::from(original_locks & !6),
+                )
+            },
+            0
+        );
         // Control was already down on opening, Q was then pressed while
         // browsing, and both releases disappeared in a real kernel overrun.
         keyboard.emit(&[InputEvent::new(1, 29, 1)]).unwrap();
@@ -2502,7 +2615,7 @@ mod linux {
 
     fn launcher_notice() -> std::io::Result<Option<i32>> {
         // Descendants and independent launches do not own their parent's notice.
-        if std::env::var("DEGAUSS_TTY_NOTICE_PARENT").ok().as_deref()
+        if std::env::var(super::TTY_NOTICE_PARENT).ok().as_deref()
             != Some(unsafe { libc::getppid() }.to_string().as_str())
         {
             return Ok(None);
@@ -3025,14 +3138,14 @@ mod tests {
         };
 
         let mut events = [key(), marker(), key()];
-        assert_eq!(freeze_keyboard_locks(&mut events, 0, 4), 4);
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 4, false), 4);
         assert_eq!(
             events.into_iter().filter_map(locks).collect::<Vec<_>>(),
             [0, 4]
         );
 
         let mut events = [key(), marker(), key(), toggle, key()];
-        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0), 0);
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0, false), 0);
         assert_eq!(
             events.into_iter().filter_map(locks).collect::<Vec<_>>(),
             [0, 4, 0]
@@ -3047,7 +3160,7 @@ mod tests {
             stamp,
         );
         let mut events = [key(), marker(), key(), num_toggle, key()];
-        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0), 0);
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0, false), 0);
         assert_eq!(
             events.into_iter().filter_map(locks).collect::<Vec<_>>(),
             [0, 2, 0],
@@ -3165,14 +3278,14 @@ mod tests {
             )
         };
         let mut late = [key()];
-        freeze_keyboard_locks(&mut late, 0, 4);
+        freeze_keyboard_locks(&mut late, 0, 4, false);
         assert!(
             matches!(late.into_iter().next().unwrap().0.resolve(true).unwrap().kind,
                          InputKind::Text(mods) if mods.locks==Some(0)),
             "a lock transition absent from this batch cannot precede a drained letter"
         );
         let mut external_lamp = [(PendingInput::NumLamp(true, Some(3)), stamp), key()];
-        freeze_keyboard_locks(&mut external_lamp, 0, 0);
+        freeze_keyboard_locks(&mut external_lamp, 0, 0, false);
         assert!(
             external_lamp
                 .into_iter()
@@ -3185,7 +3298,7 @@ mod tests {
             (PendingInput::NumLamp(true, Some(3)), stamp),
             key(),
         ];
-        freeze_keyboard_locks(&mut contradicted_lamp, 0, 0);
+        freeze_keyboard_locks(&mut contradicted_lamp, 0, 0, false);
         assert!(
             matches!(
                 contradicted_lamp.into_iter().last().unwrap().0.resolve(true).unwrap().kind,
@@ -3201,7 +3314,7 @@ mod tests {
             (PendingInput::NumLamp(false, Some(3)), stamp),
             key(),
         ];
-        freeze_keyboard_locks(&mut verified_num, 0, 0);
+        freeze_keyboard_locks(&mut verified_num, 0, 0, false);
         assert_eq!(
             verified_num
                 .into_iter()
@@ -3221,7 +3334,7 @@ mod tests {
             led(false),
             key(),
         ];
-        freeze_keyboard_locks(&mut events, 2, 2);
+        freeze_keyboard_locks(&mut events, 2, 2, false);
         let locks: Vec<_> = events
             .into_iter()
             .filter_map(|(k, _)| match k.resolve(true)?.kind {
@@ -3236,13 +3349,30 @@ mod tests {
         );
         let num = || (PendingInput::KeypadNum(Some(3)), stamp);
         let mut events = [key(), num(), key(), num(), key()];
-        freeze_keyboard_locks(&mut events, 0, 0);
+        freeze_keyboard_locks(&mut events, 0, 0, false);
         assert!(
             events
                 .into_iter()
                 .filter_map(|(k, _)| k.resolve(true))
                 .all(|e| matches!(e.kind,InputKind::Text(mods) if mods.locks==Some(0))),
             "an application-mode Num Lock key must not fabricate a VT state change"
+        );
+        // On a keyboard with no LEDs the first sample can still prove the
+        // numeric mode, even when a second K_NUM makes the last sample equal
+        // to the initial one. The intervening keypad press remains a digit.
+        let intermediate = observed_numeric_keypad(&[num()], 0, 2);
+        assert!(intermediate);
+        let mut events = [num(), key(), num(), key()];
+        assert_eq!(freeze_keyboard_locks(&mut events, 0, 0, intermediate), 0);
+        assert_eq!(
+            events
+                .into_iter()
+                .filter_map(|(key, _)| match key.resolve(true)?.kind {
+                    InputKind::Text(mods) => mods.locks,
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [2, 0],
         );
         let bare = || {
             (
@@ -3255,7 +3385,7 @@ mod tests {
             )
         };
         let mut events = [key(), bare(), key(), bare(), key()];
-        freeze_keyboard_locks(&mut events, 0, 0);
+        freeze_keyboard_locks(&mut events, 0, 0, false);
         assert_eq!(
             events
                 .into_iter()

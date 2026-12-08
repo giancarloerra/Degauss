@@ -296,7 +296,7 @@ if [ -t 0 ]; then
         rm -- "${notice}" || exit 1
         DEGAUSS_TTY_NOTICE_PARENT="${BASHPID:-$$}" run_frontend "$@" 3>&5 4<&- 5>&-
         status=$?
-        if [ "${status}" -gt 128 ] && IFS= read -r -n 1 -u 4 owned && [ "${owned}" = 1 ]; then
+        if IFS= read -r -n 1 -u 4 owned && [ "${owned}" = 1 ]; then
             stty "${tty_mode}" || echo "Degauss could not restore its terminal mode." >&2
             "${BIN}" --clear-frontend-input "$@" 4<&- 5>&- || echo "Degauss could not clear its terminal input." >&2
         fi

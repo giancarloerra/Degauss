@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 #[test]
-fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_status() {
+fn launcher_recovers_an_unreleased_terminal_without_changing_the_exit_status() {
     let root = (0..)
         .map(|n| std::env::temp_dir().join(format!("degauss-tty-{}-{n}", std::process::id())))
         .find(|p| match fs::create_dir(p) {
@@ -25,8 +25,8 @@ fn launcher_discards_pending_input_after_signal_exit_without_changing_the_exit_s
     let dir = root.join(".config/degauss");
     fs::create_dir_all(&dir).unwrap();
     let child = dir.join("degauss");
-    // The fixture returns the shell's signal-exit status. Cleanup itself
-    // is the real executable operating on a fresh, isolated pseudo-terminal.
+    // The fixture can exit normally or die after claiming the terminal.
+    // Cleanup uses the real executable on a fresh, isolated pseudo-terminal.
     fs::write(
         &child,
         br#"#!/bin/sh
@@ -35,7 +35,7 @@ if [ "$1" = --clear-frontend-input ]; then exec "$REAL_FRONTEND" "$@"; fi
 case "$TTY_CLAIM" in active) printf 1 >&3;; released) printf 0 >&3;; esac
 if [ "$TOUCH_TTY" = yes ]; then
     stty -echo -icanon -isig min 0 time 0 || exit 71
-    kill -KILL "$$"
+    if [ "$CHILD_STATUS" = 137 ]; then kill -KILL "$$"; fi
 fi
 exit "$CHILD_STATUS"
 "#,
@@ -43,8 +43,10 @@ exit "$CHILD_STATUS"
     .unwrap();
     fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
     for (status, args, quiet, claim, discarded, change_mode) in [
-        (0, &[][..], true, "active", false, false),
-        (42, &[][..], true, "active", false, false),
+        (0, &[][..], true, "active", true, false),
+        (0, &[][..], false, "active", true, true),
+        (0, &[][..], false, "released", false, false),
+        (42, &[][..], true, "active", true, false),
         (137, &[][..], true, "active", true, false),
         (137, &[][..], false, "active", true, true),
         (137, &[][..], true, "none", false, false),
