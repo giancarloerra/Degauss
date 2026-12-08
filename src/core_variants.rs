@@ -473,12 +473,23 @@ fn core_file_slot_patches(
         {
             // Generated XROM entries declare legacy F2 in the catalogue.
             // With the undated reference, Main uses F2 on the old core and
-            // the only cartridge slot, FS1, on the unified core. Use FS1
-            // directly for an exact newer build; never rewrite explicit F1.
-            if !target_reference.eq_ignore_ascii_case("_Console/Odyssey2")
-                && crate::core_choices::nightly_meets_minimum(stem, Some(ODYSSEY2_MEDIA_BUILD))
-            {
+            // the only cartridge slot, FS1, on the unified core.
+            let unified =
+                crate::core_choices::nightly_meets_minimum(stem, Some(ODYSSEY2_MEDIA_BUILD));
+            let source = Path::new(source_rbf)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if unified && !target_reference.eq_ignore_ascii_case("_Console/Odyssey2") {
                 ("f", "2", "1", &["rom"])
+            } else if !unified
+                && crate::core_choices::nightly_matches(source, "_Console/Odyssey2")
+                && crate::core_choices::nightly_meets_minimum(source, Some(ODYSSEY2_MEDIA_BUILD))
+            {
+                // The newer core's BINROM selector treats ROM as XROM.
+                // Translate only from a known unified build; an old or
+                // undated explicit F1 still means normal cartridge mode.
+                ("f", "1", "2", &["rom"])
             } else {
                 return Ok(Vec::new());
             }

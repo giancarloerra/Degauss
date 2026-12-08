@@ -1239,6 +1239,7 @@ mod linux {
     struct DeviceKeys {
         route: Rc<KeyboardRoute>,
         held: HeldModifiers,
+        attachment: Option<evdev::AttributeSet<evdev::KeyCode>>,
     }
 
     impl DeviceKeys {
@@ -1316,18 +1317,42 @@ mod linux {
             }
         }
         fn seed_modifiers(&mut self, down: &evdev::AttributeSetRef<evdev::KeyCode>) {
+            self.attachment = None;
             self.held = HeldModifiers::default();
             for key in down.iter() {
                 let code = key.code();
                 self.held.record(code, 1, keyboard_text::held_symbol(code));
             }
         }
-        fn open(device: &Device, virtual_pad: bool) -> std::io::Result<Self> {
+        fn initialise_modifiers(&mut self, events: &[evdev::InputEvent]) {
+            if let Some(mut down) = self.attachment.take() {
+                // The sample may already include some queued presses or
+                // releases. The first edge for a key tells its starting state.
+                let mut seen = evdev::AttributeSet::new();
+                for event in events {
+                    if let EventSummary::Key(_, code, value @ (0 | 1)) = event.destructure() {
+                        if seen.contains(code) {
+                            continue;
+                        }
+                        seen.insert(code);
+                        if value == 1 {
+                            down.remove(code);
+                        } else {
+                            down.insert(code);
+                        }
+                    }
+                }
+                self.seed_modifiers(&down);
+            }
+        }
+        fn open(path: &std::path::Path, virtual_pad: bool) -> std::io::Result<Self> {
             let mut state = Self::default();
             if !virtual_pad {
-                // evdev's event cache starts empty. Seed actual held keys once,
-                // then apply ordered presses/releases from this descriptor.
-                state.seed_modifiers(&device.get_key_state()?);
+                // Linux EVIOCGKEY flushes queued EV_KEY on its own client.
+                // Query a separate client, not the one delivering presses.
+                let down = evdev::raw_stream::RawDevice::open(path)?.get_key_state()?;
+                state.seed_modifiers(&down);
+                state.attachment = Some(down);
             }
             Ok(state)
         }
@@ -1382,7 +1407,7 @@ mod linux {
 
                 let name = device.name().unwrap_or("unnamed").to_string();
                 let is_mister_virtual = name.contains("MiSTer virtual input");
-                let keys = match DeviceKeys::open(&device, is_mister_virtual) {
+                let keys = match DeviceKeys::open(&path, is_mister_virtual) {
                     Ok(keys) => keys,
                     Err(e) => {
                         crate::note(&format!(
@@ -1489,7 +1514,7 @@ mod linux {
 
                 let name = device.name().unwrap_or("unnamed").to_string();
                 let is_mister_virtual = name.contains("MiSTer virtual input");
-                let keys = match DeviceKeys::open(&device, is_mister_virtual) {
+                let keys = match DeviceKeys::open(&path, is_mister_virtual) {
                     Ok(keys) => keys,
                     Err(e) => {
                         crate::note(&format!(
@@ -1590,6 +1615,7 @@ mod linux {
                         }
                     }
                     read.map(|()| {
+                        keys.initialise_modifiers(&self.direct_packet);
                         keys.append_events(self.direct_packet.drain(..), false, node, edges)
                     })
                 };
@@ -1917,6 +1943,46 @@ mod linux {
             seeded, "Q",
             "a key held before the reader opened must already be active"
         );
+        // Keep a real reader descriptor open while keys arrive, then sample
+        // held state on attachment before the first drain.
+        let mut attaching = InputReader::open().unwrap();
+        keyboard
+            .emit(
+                &[(103, 1), (103, 0), (16, 1), (16, 0), (42, 1)]
+                    .map(|(c, v)| InputEvent::new(1, c, v)),
+            )
+            .unwrap();
+        let (path, _, virtual_pad, device_keys) = &mut attaching.devices[0];
+        *device_keys = DeviceKeys::open(path, *virtual_pad).unwrap();
+        let mut nav = Vec::new();
+        let mut early = Vec::new();
+        for (input, _) in attaching.poll() {
+            if let Some(edge) = input.resolve(true) {
+                match edge.kind {
+                    InputKind::Navigation(key) => nav.push(key),
+                    InputKind::Text(mods) => {
+                        early.extend(
+                            composer
+                                .console_edits(edge.key_code, mods)
+                                .unwrap()
+                                .into_iter()
+                                .flatten(),
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            nav,
+            [
+                super::KeyEdge::Down(super::Action::Up),
+                super::KeyEdge::Up(super::Action::Up),
+            ]
+        );
+        assert_eq!(early, [super::keyboard_text::Edit::Insert('q')]);
+        drop(attaching);
+        keyboard.emit(&[InputEvent::new(1, 42, 0)]).unwrap();
+        reader.poll();
         keyboard
             .emit(
                 &[

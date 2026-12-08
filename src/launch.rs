@@ -1874,6 +1874,7 @@ mod tests {
         let favorite = root.join("Saved.mgl");
         let pinned = games.join("Legacy cart.mgl");
         let manual = games.join("Manual F1 cart.mgl");
+        let nightly_favorite = games.join("Nightly XROM.mgl");
         let plan =
             |game: &Path| plan_with_selections(&system, game, &output, &root, false, None, None);
         for game in [&xrom, &bin, &basic, &wave] {
@@ -1940,11 +1941,41 @@ mod tests {
             format!("load_core {}\n", pinned.display())
         );
         assert_eq!(std::fs::read_to_string(pinned).unwrap(), pinned_xml);
+        let nightly = "_Unstable/Odyssey2_unstable_20261205_a1b2.rbf";
+        std::fs::create_dir(root.join("_Unstable")).unwrap();
+        std::fs::write(root.join(nightly), b"unified nightly core fixture").unwrap();
+        let saved_nightly =
+            favorite_mgl_with_selections(&system, &xrom, &root, false, Some(nightly), None)
+                .unwrap()
+                .unwrap();
+        assert!(saved_nightly.contains(nightly.trim_end_matches(".rbf")));
+        assert!(saved_nightly.contains("type=\"f\" index=\"1\""));
+        std::fs::write(&nightly_favorite, &saved_nightly).unwrap();
         std::fs::remove_file(current).unwrap();
         assert!(plan(&favorite)
             .unwrap()
             .mgl
             .contains("type=\"f\" index=\"2\""));
+        let standard = plan_with_selections(
+            &system,
+            &nightly_favorite,
+            &output,
+            &root,
+            false,
+            Some("standard"),
+            None,
+        )
+        .unwrap();
+        assert!(standard.mgl.contains("_Console/Odyssey2_20250717"));
+        assert!(standard.mgl.contains("type=\"f\" index=\"2\""));
+        assert_eq!(
+            std::fs::read_to_string(nightly_favorite).unwrap(),
+            saved_nightly
+        );
+        assert!(plan(&manual)
+            .unwrap()
+            .mgl
+            .contains("type=\"f\" index=\"1\""));
         std::fs::remove_dir_all(root).unwrap();
     }
 
