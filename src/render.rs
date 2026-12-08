@@ -444,7 +444,8 @@ mod tests {
     /// than test anything extra.
     #[test]
     fn the_software_renderer_writes_the_bytes_each_framebuffer_format_expects() {
-        let window = install_platform(RepaintBufferType::ReusedBuffer).expect("platform installs");
+        let clock = crate::app::TextScrollTestClock::install(RepaintBufferType::ReusedBuffer);
+        let window = clock.window();
         crate::font_packs::register().expect("optional text sizes register");
         let ui = crate::DegaussWindow::new().expect("component builds");
         ui.show().expect("shown");
@@ -712,5 +713,6 @@ mod tests {
             "live switching moves the logical top edge"
         );
         crate::app::test_library_launch_flow(window.clone());
+        clock.verify_horizontal_text_speed();
     }
 }

@@ -327,6 +327,18 @@ impl SystemConfig {
         {
             return false;
         }
+        if matches!(ext.as_str(), "rom" | "vhd" | "cas")
+            && path.file_name().is_some_and(|name| {
+                let uses =
+                    |core| crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case(core);
+                (name.eq_ignore_ascii_case("boot.rom")
+                    && (uses("_Computer/EXL100") || uses("_Console/Odyssey2")))
+                    || (name.eq_ignore_ascii_case("boot0.vhd") && uses("_Computer/XL1200"))
+                    || (name.eq_ignore_ascii_case("Blank tape.cas") && uses("_Computer/P2000T"))
+            })
+        {
+            return false;
+        }
         if self.setname.as_deref() == Some("Atari2600") && ext == "bin" {
             let roots = std::iter::once(self.path.as_str())
                 .chain(self.extra_paths.iter().map(String::as_str))

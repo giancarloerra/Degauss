@@ -138,7 +138,7 @@ with their current progress above the content.
 ## API v1
 
 The embedded web client uses this API; native clients can use it too. The matching
-[OpenAPI specification for Degauss 1.3.0](https://github.com/giancarloerra/Degauss/blob/v1.3.0/web/openapi.json) is served at
+[OpenAPI specification](../web/openapi.json) is served at
 `/api/v1/openapi.json` after login. All API requests require a current session
 except login. The frontend's version is returned by the `state` command.
 
@@ -175,7 +175,7 @@ state before changing it again.
 
 ### Command catalogue
 
-`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](https://github.com/giancarloerra/Degauss/blob/v1.3.0/web/openapi.json)
+`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](../web/openapi.json)
 allows it. The legacy boolean `whole` on `ai-generate` remains accepted; both values use the full catalogue.
 For settings edits, use the current `revision` from the editor's read response.
 Commands reject unknown fields.
@@ -262,13 +262,18 @@ Commands reject unknown fields.
   `fields` map keyed by Genre, Year, Players, Language, Developer or Publisher.
   Use criteria returned by the facet response. A known criterion is
   `{"Known":{"label":"…","key":"…"}}`; unknown is `"Unknown"`.
+  For Players, `4` matches games that can be played by a group of four and
+  `4+` matches games that support at least four. Both include metadata such as
+  `1-4`. A bounded range selected as a filter still matches that source label.
+  Explore facet counts use the same rules as the returned games.
 - **Home edit:** tagged `operation` is `add`, `folder`, `rename`, `remove`, `move`,
   `reorder` or `visibility`. Add uses a registered `target`, `name` and optional
   `parent`; folder creates a named folder; move uses `id` and `parent`; reorder
   supplies the complete ordered `keys` for a `folder`; visibility uses `key` and
   `visible`. Removing a personal folder removes references beneath it, not games.
 - **Views:** `definition` uses `name`, `template`, `panels`, `columns` and `rows`.
-  Templates are `columns`, `split-right`, `split-left`, `stacked`. Panel types are
+  Templates are `columns`, `split-right`, `split-left`, `stacked`, and
+  `stacked-split` (one full-width panel above two side-by-side panels). Panel types are
   `list`, `artwork`, `short-information`, `full-information`. Splits are 20–80
   percent. The UI offers the valid native choices. A null assignment target is
   global; `home`, `explore`, `history`, `cores`, `cores:<installed category>` or a

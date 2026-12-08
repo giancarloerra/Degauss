@@ -435,9 +435,12 @@ impl Query {
             match selected {
                 None => true,
                 Some(Criterion::Unknown) => facet.value(entry).is_none(),
-                Some(Criterion::Known { key, .. }) => facet
-                    .value(entry)
-                    .is_some_and(|value| normalise(value) == *key),
+                Some(Criterion::Known { key, .. }) => {
+                    facet.value(entry).is_some_and(|value| match facet {
+                        Facet::Metadata(field) => field.matches_key(value, key),
+                        _ => normalise(value) == *key,
+                    })
+                }
             }
         })
     }
@@ -477,6 +480,9 @@ impl Query {
         let selected = self.criterion(facet);
         if let Some(Criterion::Known { label, key }) = &selected {
             values.entry(key.clone()).or_insert((label.clone(), 0));
+        }
+        if facet == Facet::Metadata(Field::Players) {
+            crate::game_filter::inclusive_player_counts(&mut values);
         }
         let mut choices = vec![Choice {
             criterion: None,
@@ -2025,6 +2031,58 @@ mod tests {
             "Main accepts the existing pack's launch path"
         );
         assert!(notices.is_empty());
+    }
+
+    #[test]
+    fn player_facet_totals_match_results_and_existing_collection_queries() {
+        let mut catalogue = Catalogue::default();
+        for (system, label) in [
+            ("A", "1-4"),
+            ("A", "2–4"),
+            ("A", "1-3"),
+            ("A", "5"),
+            ("A", ""),
+            ("B", "4+"),
+        ] {
+            let mut game = entry(system, label, None, "", "");
+            game.row.details.players = label.to_string();
+            catalogue.entries.push(game);
+        }
+        let facet = Facet::Metadata(Field::Players);
+        let stored = r#"{"system":"A","fields":{"Players":{"Known":{"label":"4+","key":"4+"}}}}"#;
+        let mut query: Query = serde_json::from_str(stored).unwrap();
+        assert_eq!(
+            query.matching(&catalogue),
+            [0, 1, 3],
+            "existing web and saved criteria use the installed ranges"
+        );
+        for (label, expected) in [
+            ("4+", 3),
+            ("4", 2),
+            ("3", 3),
+            ("1-4", 1),
+            ("Unknown", 1),
+            ("Any", 5),
+        ] {
+            let choices = query.choices(&catalogue, facet);
+            let choice = choices.iter().find(|c| c.label() == label).unwrap();
+            assert_eq!(choice.count, expected, "{label}");
+            query.choose(facet, choice.criterion.clone());
+            assert_eq!(query.matching(&catalogue).len(), expected, "{label}");
+            let saved = toml::to_string(&query).unwrap();
+            assert_eq!(toml::from_str::<Query>(&saved).unwrap(), query);
+        }
+        query = serde_json::from_str(stored).unwrap();
+        query.title = "no match".into();
+        assert_eq!(
+            query
+                .choices(&catalogue, facet)
+                .iter()
+                .find(|c| c.label() == "4+")
+                .unwrap()
+                .count,
+            0
+        );
     }
 
     #[test]

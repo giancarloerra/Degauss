@@ -1706,6 +1706,280 @@ mod tests {
     use super::*;
 
     #[test]
+    fn december_catalogue_routes_media_and_preserves_explicit_drives() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-december-media-&-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let handoff = root.join("handoff.mgl");
+        type Route = (&'static str, &'static str, u8);
+        for (id, rbf, date, routes, support, explicit) in [
+            (
+                "EXL100",
+                "_Computer/EXL100",
+                "20261202",
+                &[
+                    ("rom", "f", 1),
+                    ("bin", "f", 1),
+                    ("k7", "f", 3),
+                    ("fd", "s", 0),
+                ][..],
+                &["BOOT.ROM", "boot2.vhd"][..],
+                &[(1, "fd")][..],
+            ),
+            (
+                "Osborne",
+                "_Computer/Osborne",
+                "20261204",
+                &[("img", "s", 0), ("dsk", "s", 0)],
+                &["boot0.rom", "boot1.rom"],
+                &[(1, "dsk")],
+            ),
+            (
+                "P2000T",
+                "_Computer/P2000T",
+                "20261203",
+                &[("cas", "s", 0), ("dsk", "s", 1), ("bin", "f", 2)],
+                &[
+                    "boot.rom",
+                    "boot1.rom",
+                    "boot2.rom",
+                    "Unsupported.rom",
+                    "Blank tape.cas",
+                ],
+                &[(2, "dsk")],
+            ),
+            (
+                "PCFX",
+                "_Console/PCFX",
+                "20261124",
+                &[("cue", "s", 0), ("chd", "s", 0), ("iso", "s", 0)],
+                &["boot.rom"],
+                &[],
+            ),
+            (
+                "XL1200",
+                "_Computer/XL1200",
+                "20261201",
+                &[
+                    ("dd", "s", 0),
+                    ("img", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 2),
+                ],
+                &["BOOT0.VHD"],
+                &[(1, "vhd"), (2, "iso"), (0, "dd")],
+            ),
+            (
+                "Amiga",
+                "_Computer/Minimig",
+                "20261205",
+                &[("adf", "f", 0), ("scp", "f", 0), ("ipf", "f", 0)],
+                &[],
+                &[],
+            ),
+            (
+                "AmigaCD32",
+                "_Computer/Minimig",
+                "20261205",
+                &[("cue", "s", 1), ("chd", "s", 1), ("iso", "s", 1)],
+                &[],
+                &[],
+            ),
+        ]
+            as [(&str, &str, &str, &[Route], &[&str], &[(u8, &str)]); 7]
+        {
+            let games = root.join("games").join(id);
+            let core = root.join(format!("{rbf}_{date}.rbf"));
+            std::fs::create_dir_all(&games).unwrap();
+            std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+            std::fs::write(core, b"core fixture").unwrap();
+            let system = shipped_system(id, vec![games.clone()]);
+            assert_eq!(system.rbf, rbf);
+            for file in support {
+                assert!(!system.accepts(&games.join(file)), "{id}: {file}");
+            }
+            for &(ext, kind, slot) in routes {
+                let game = games.join(format!("Media.{ext}"));
+                std::fs::write(&game, b"media fixture").unwrap();
+                assert!(system.accepts(&game), "{id}: {ext}");
+                let selection =
+                    plan_with_selections(&system, &game, &handoff, &root, false, None, None)
+                        .unwrap();
+                let favorite =
+                    favorite_mgl_with_selections(&system, &game, &root, false, None, None)
+                        .unwrap()
+                        .unwrap();
+                let slot = slot.to_string();
+                let absolute = game.to_str().unwrap();
+                let handoff_path = format!("../../../../..{absolute}");
+                for (xml, expected_path) in
+                    [(selection.mgl, handoff_path.as_str()), (favorite, absolute)]
+                {
+                    let doc = roxmltree::Document::parse(&xml).unwrap();
+                    assert!(
+                        doc.root_element().children().any(|node| {
+                            node.has_tag_name("file")
+                                && node.attribute("type") == Some(kind)
+                                && node.attribute("index") == Some(slot.as_str())
+                                && node.attribute("path") == Some(expected_path)
+                        }),
+                        "{id}: {xml}"
+                    );
+                }
+            }
+            if !explicit.is_empty() {
+                let path = games.join("Explicit drives.mgl");
+                let mut text = format!("<mistergamedescription><rbf>{rbf}</rbf>");
+                for &(index, ext) in explicit {
+                    let media = games.join(format!("Media.{ext}"));
+                    text.push_str(&format!(
+                        r#"<file delay="1" type="s" index="{index}" path="{}"/>"#,
+                        escape_attr(media.to_str().unwrap())
+                    ));
+                }
+                text.push_str("</mistergamedescription>");
+                std::fs::write(&path, &text).unwrap();
+                assert!(system.accepts(&path));
+                let selection =
+                    plan_with_selections(&system, &path, &handoff, &root, false, None, None)
+                        .unwrap();
+                assert!(selection.mgl.is_empty(), "{id}: {}", selection.mgl);
+                assert_eq!(selection.command, format!("load_core {}\n", path.display()));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn december_odyssey2_preserves_legacy_xrom_and_updates_saved_launches() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-december-odyssey2-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let games = root.join("games/ODYSSEY2");
+        let console = root.join("_Console");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::create_dir_all(&console).unwrap();
+        let legacy = console.join("Odyssey2_20250717.rbf");
+        let current = console.join("Odyssey2_20261202.rbf");
+        std::fs::write(&legacy, b"legacy core fixture").unwrap();
+        let system = shipped_system("Odyssey2", vec![games.clone()]);
+        let output = root.join("handoff.mgl");
+        let xrom = games.join("Cartridge.rom");
+        let bin = games.join("Standard.bin");
+        let basic = games.join("Program.bas");
+        let wave = games.join("Tape.wav");
+        let favorite = root.join("Saved.mgl");
+        let pinned = games.join("Legacy cart.mgl");
+        let manual = games.join("Manual F1 cart.mgl");
+        let nightly_favorite = games.join("Nightly XROM.mgl");
+        let plan =
+            |game: &Path| plan_with_selections(&system, game, &output, &root, false, None, None);
+        for game in [&xrom, &bin, &basic, &wave] {
+            std::fs::write(game, b"media fixture").unwrap();
+            assert!(system.accepts(game));
+        }
+        assert!(!system.accepts(&games.join("BOOT.ROM")));
+        assert!(plan(&xrom).unwrap().mgl.contains("type=\"f\" index=\"2\""));
+        assert!(plan(&bin).unwrap().mgl.contains("type=\"f\" index=\"1\""));
+        let manual_xml = format!(
+            "<mistergamedescription><rbf>_Console/Odyssey2</rbf><file type=\"f\" index=\"1\" path=\"{}\"/></mistergamedescription>",
+            xrom.display()
+        );
+        std::fs::write(&manual, &manual_xml).unwrap();
+        let manual_launch = plan(&manual).unwrap();
+        assert!(manual_launch.mgl.contains("_Console/Odyssey2_20250717"));
+        assert!(manual_launch.mgl.contains("type=\"f\" index=\"1\""));
+        assert_eq!(std::fs::read_to_string(&manual).unwrap(), manual_xml);
+        assert!(
+            favorite_mgl_with_selections(&system, &manual, &root, false, None, None)
+                .unwrap()
+                .is_none(),
+            "favouriting a hand-written MGL keeps a reference to the original"
+        );
+        for tape in [&basic, &wave] {
+            assert!(plan(tape).unwrap_err().to_string().contains("20261202"));
+        }
+        let saved = favorite_mgl_with_selections(&system, &xrom, &root, false, None, None)
+            .unwrap()
+            .unwrap();
+        assert!(saved.contains("type=\"f\" index=\"2\""));
+        let pinned_xml = saved.replace("_Console/Odyssey2", "_Console/Odyssey2_20250717");
+        std::fs::write(&favorite, &saved).unwrap();
+        std::fs::write(&pinned, &pinned_xml).unwrap();
+
+        std::fs::write(&current, b"current core fixture").unwrap();
+        for game in [&xrom, &bin, &favorite, &manual] {
+            let plan = plan(game).unwrap();
+            assert!(plan.mgl.contains("_Console/Odyssey2_20261202"));
+            assert!(plan.mgl.contains("type=\"f\" index=\"1\""), "{}", plan.mgl);
+        }
+        // The native menu consumes this MGL without Degauss adapting it.
+        // Both supported builds must save the same undated XROM entry.
+        assert_eq!(
+            favorite_mgl_with_selections(&system, &xrom, &root, false, None, None)
+                .unwrap()
+                .unwrap(),
+            saved
+        );
+        for tape in [&basic, &wave] {
+            assert!(plan(tape).unwrap().mgl.contains("type=\"s\" index=\"0\""));
+            assert!(
+                favorite_mgl_with_selections(&system, tape, &root, false, None, None)
+                    .unwrap()
+                    .unwrap()
+                    .contains("type=\"s\" index=\"0\"")
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&favorite).unwrap(), saved);
+        let explicit = plan(&pinned).unwrap();
+        assert!(explicit.mgl.is_empty());
+        assert_eq!(
+            explicit.command,
+            format!("load_core {}\n", pinned.display())
+        );
+        assert_eq!(std::fs::read_to_string(pinned).unwrap(), pinned_xml);
+        let nightly = "_Unstable/Odyssey2_unstable_20261205_a1b2.rbf";
+        std::fs::create_dir(root.join("_Unstable")).unwrap();
+        std::fs::write(root.join(nightly), b"unified nightly core fixture").unwrap();
+        let saved_nightly =
+            favorite_mgl_with_selections(&system, &xrom, &root, false, Some(nightly), None)
+                .unwrap()
+                .unwrap();
+        assert!(saved_nightly.contains(nightly.trim_end_matches(".rbf")));
+        assert!(saved_nightly.contains("type=\"f\" index=\"1\""));
+        std::fs::write(&nightly_favorite, &saved_nightly).unwrap();
+        std::fs::remove_file(current).unwrap();
+        assert!(plan(&favorite)
+            .unwrap()
+            .mgl
+            .contains("type=\"f\" index=\"2\""));
+        let standard = plan_with_selections(
+            &system,
+            &nightly_favorite,
+            &output,
+            &root,
+            false,
+            Some("standard"),
+            None,
+        )
+        .unwrap();
+        assert!(standard.mgl.contains("_Console/Odyssey2_20250717"));
+        assert!(standard.mgl.contains("type=\"f\" index=\"2\""));
+        assert_eq!(
+            std::fs::read_to_string(nightly_favorite).unwrap(),
+            saved_nightly
+        );
+        assert!(plan(&manual)
+            .unwrap()
+            .mgl
+            .contains("type=\"f\" index=\"1\""));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn sc3000_mounts_real_media_types_without_listing_firmware_or_changing_sg1000() {
         let dir = std::env::temp_dir().join(format!(
             "degauss-sc3000-{}",

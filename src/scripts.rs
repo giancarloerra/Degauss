@@ -406,6 +406,9 @@ impl Launch {
             .arg(&self.executable)
             .args(&self.args)
             .env_remove(RETURN_ENV)
+            // The frontend's private terminal-notice fd closes on exec.
+            // A legacy script return must not inherit its parent's marker.
+            .env_remove(crate::input::TTY_NOTICE_PARENT)
             .env(ORIGIN_ENV, "degauss");
         if let Some(owner) = &self.menu_owner {
             command.env(crate::frontend_session::OWNER_ENV, owner);
@@ -1029,7 +1032,10 @@ mod tests {
             &root.join("Scripts"),
             &root.join("Scripts/interrupt.sh"),
             Path::new("/bin/bash"),
-            vec!["-c".into(), "printf 'FRONTEND_RETURNED\\n'".into()],
+            vec![
+                "-c".into(),
+                "test \"${DEGAUSS_TTY_NOTICE_PARENT-unset}\" = unset && printf 'FRONTEND_RETURNED\\n'".into(),
+            ],
         )
         .unwrap();
         launch.exec().unwrap();
@@ -1112,6 +1118,10 @@ mod tests {
                     "--nocapture",
                 ])
                 .env("DEGAUSS_TEST_SCRIPT_TTY_ROOT", &fixture.0)
+                .env(
+                    crate::input::TTY_NOTICE_PARENT,
+                    std::process::id().to_string(),
+                )
                 .stdin(slave.try_clone().unwrap())
                 .stdout(slave.try_clone().unwrap())
                 .stderr(slave);

@@ -43,9 +43,10 @@ use crate::font::{Font, TextSize};
 use crate::game_filter::{
     Choice as GameFilterChoice, Field as GameFilterField, Filters as GameFilters,
 };
+use crate::input::keyboard_text::{self, Edit as TextEdit};
 use crate::input::{
-    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputEdge, KeyEdge,
-    RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
+    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputKind, KeyEdge,
+    PendingInput, RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
 };
 use crate::list_state::ListState;
 include!("explore_app.rs");
@@ -77,7 +78,9 @@ use crate::systems::{is_favorites, CoreCatalogue, CoreEntry, FoundSystem, System
 mod ui_acceptance_tests;
 use crate::theme::{Theme, ThemeSet};
 use crate::theme_editor::{EditorEffect, EditorMode, ThemeEditor, EDITOR_ROWS, NAME_COLUMNS};
-use crate::{DegaussWindow, DetailLine, Row};
+use crate::{DegaussWindow, DetailLine, Row, TextScrollTiming};
+#[cfg(test)]
+pub(crate) use ui_acceptance_tests::text_scroll_acceptance_tests::TextScrollTestClock;
 
 const HANDHELD_CATEGORY: &str = "Handheld";
 const LAST_PLAYED_CATEGORY: &str = "Last Played";
@@ -154,6 +157,22 @@ pub enum Screen {
 }
 
 impl Screen {
+    fn has_plain_help(self) -> bool {
+        matches!(
+            self,
+            Screen::OptionsRoot
+                | Screen::Options
+                | Screen::Advanced
+                | Screen::Context
+                | Screen::LaunchCore
+                | Screen::Scripts
+                | Screen::Scraper
+                | Screen::GameDataSource
+                | Screen::ArtworkPackType
+                | Screen::ArtworkPackLocation
+        )
+    }
+
     /// What the interface layer draws: 0 browse, 1 a plain list, 2 the
     /// wordmark.
     fn ui_index(self) -> i32 {
@@ -410,6 +429,7 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         | OptionId::FolderBrackets
         | OptionId::ShowGamePosition
         | OptionId::ScrollTitleStrip
+        | OptionId::TextScrollSpeed
         | OptionId::ShowHidden
         | OptionId::ShowEmpty
         | OptionId::HideMissingArcadeRoms
@@ -1221,16 +1241,17 @@ const SAVER_ATTRACT_WANTED: usize = SAVER_POOL_MAX * 2;
 const SAVER_CHOICES: [u64; 5] = [0, 60, 120, 300, 600];
 
 const MARQUEE_WAIT_MS: u64 = 250;
+// Travel duration scales, not speed multipliers: the longer the time, the slower the text.
+const TEXT_SCROLL_PACES: [(f32, &str); 5] = [
+    (2.0, "Very Slow"),
+    (1.5, "Slow"),
+    (1.0, "Normal"),
+    (0.75, "Fast"),
+    (0.5, "Very Fast"),
+];
+const NORMAL_TEXT_SCROLL_SPEED: u8 = 3;
 const INFORMATION_SCROLL_WAIT: Duration = Duration::from_secs(3);
 const INFORMATION_SCROLL_STEP: Duration = Duration::from_millis(125);
-
-/// The longest the lines under the picture are given to walk their width.
-/// They travel at half a title's pace, so they need their own clock: on
-/// the title's they would be cut off half way and snap back.
-const DETAIL_TRAVEL_MS: u64 = 8000;
-/// The longest a title is given to walk its width, and so the period its
-/// clock runs at.
-const MARQUEE_TRAVEL_MS: u64 = 1400;
 
 /// What the contextual menu offers for the folder on screen.
 ///
@@ -4419,6 +4440,9 @@ pub struct App {
     find_list: ListState,
     name_keyboard_page: NamePage,
     name_keyboard_draft: String,
+    physical_composer: keyboard_text::Composer,
+    physical_text_generation: u64,
+    physical_text_screen: Option<Screen>,
     name_keyboard_list: ListState,
     name_keyboard_purpose: NamePurpose,
     /// Which systems have nothing to play in them, once the card has been
@@ -4544,6 +4568,8 @@ pub struct App {
     /// The same for the lines under the picture, which travel at half the
     /// pace and would be cut off half way on the title's clock.
     detail_marquee: Rc<slint::Timer>,
+    /// Vertical help keeps its original timing regardless of the horizontal pace.
+    plain_help_marquee: Rc<slint::Timer>,
     information_scroll_next_at: std::cell::Cell<Instant>,
     information_scroll_manual: bool,
     art_pending: bool,
@@ -4976,6 +5002,9 @@ impl App {
             find_list: ListState::new(FIND_CELLS.chars().count(), FIND_CELLS.chars().count()),
             name_keyboard_page: NamePage::Lower,
             name_keyboard_draft: String::new(),
+            physical_composer: keyboard_text::Composer::default(),
+            physical_text_generation: 0,
+            physical_text_screen: None,
             name_keyboard_list: ListState::new(
                 name_keyboard::keys(NamePage::Lower, false).len(),
                 name_keyboard::keys(NamePage::Lower, false).len(),
@@ -5180,6 +5209,7 @@ impl App {
             selection_revision: 0,
             marquee: Rc::new(slint::Timer::default()),
             detail_marquee: Rc::new(slint::Timer::default()),
+            plain_help_marquee: Rc::new(slint::Timer::default()),
             information_scroll_next_at: std::cell::Cell::new(
                 Instant::now() + INFORMATION_SCROLL_WAIT,
             ),
@@ -5246,6 +5276,7 @@ impl App {
             dirty: true,
         };
         app.all_systems = std::mem::take(&mut app.systems);
+        app.apply_text_scroll_speed();
         app.ui.set_about_version(SharedString::from(format!(
             "version {}",
             env!("CARGO_PKG_VERSION")
@@ -5559,19 +5590,7 @@ impl App {
                 geometry.art_width *= style.art_factor();
             }
         }
-        let help_height = if matches!(
-            self.screen,
-            Screen::OptionsRoot
-                | Screen::Options
-                | Screen::Advanced
-                | Screen::Context
-                | Screen::LaunchCore
-                | Screen::Scripts
-                | Screen::Scraper
-                | Screen::GameDataSource
-                | Screen::ArtworkPackType
-                | Screen::ArtworkPackLocation
-        ) {
+        let help_height = if self.screen.has_plain_help() {
             self.font.quantise(geometry.small_font) * 4.2 + geometry.pad * 1.5
         } else {
             0.0
@@ -5590,7 +5609,11 @@ impl App {
         {
             geometry.visible = ((geometry.visible as f32 * 0.55).floor() as usize).max(1);
         }
+        let help_was_visible = self.ui.get_plain_help_height() > 0.0;
         self.ui.set_plain_help_height(help_height);
+        if help_was_visible != (help_height > 0.0) {
+            self.restart_plain_help_marquee();
+        }
         self.apply_custom_geometry(&mut geometry);
         self.geometry = geometry;
         update_crt_wordmarks(
@@ -6505,6 +6528,7 @@ impl App {
             };
         self.restart_marquee();
         self.restart_detail_marquee();
+        self.restart_plain_help_marquee();
         self.dirty = true;
     }
 
@@ -6669,6 +6693,14 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    fn cancel_pending_saver_on_input(&mut self) {
+        if let Some(job) = self.saver_job.take() {
+            job.cancel();
+            self.saver_attract_candidates = None;
+            self.manual_attract_mode = false;
+        }
     }
 
     fn leave_screensaver(&mut self) {
@@ -7064,66 +7096,82 @@ impl App {
         }
     }
 
-    /// Send the selected title back to its start and begin its wait again.
-    ///
-    /// Restarted on every move, so a title only walks once the list has been
-    /// left alone on it. Scrolling past a hundred rows never starts one.
-    fn restart_marquee(&mut self) {
-        self.ui.set_marquee_end(false);
-        self.marquee.stop();
+    fn text_scroll_speed_index(&self) -> usize {
+        usize::from(
+            self.settings
+                .text_scroll_speed
+                .unwrap_or(NORMAL_TEXT_SCROLL_SPEED),
+        )
+        .clamp(1, TEXT_SCROLL_PACES.len())
+            - 1
+    }
+
+    fn apply_text_scroll_speed(&self) {
+        self.ui
+            .global::<TextScrollTiming>()
+            .set_duration_scale(TEXT_SCROLL_PACES[self.text_scroll_speed_index()].0);
+    }
+
+    /// Reset to the start when the selection changes. The first movement
+    /// waits only for the pause; reversals allow the full travel plus a pause.
+    fn start_marquee(
+        &self,
+        timer: &Rc<slint::Timer>,
+        travel_ms: i64,
+        at_end: fn(&DegaussWindow) -> bool,
+        set_end: fn(&DegaussWindow, bool),
+    ) {
+        set_end(&self.ui, false);
+        timer.stop();
         let ui = self.ui.as_weak();
-        let timer = Rc::clone(&self.marquee);
-        // The wait first, on its own. Starting a repeating timer here and
-        // waiting for its first tick made the title sit still for the whole
-        // period, wait plus travel together, before it moved at all.
-        self.marquee.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(MARQUEE_WAIT_MS),
-            move || {
-                if let Some(ui) = ui.upgrade() {
-                    ui.set_marquee_end(true);
+        let weak_timer = Rc::downgrade(timer);
+        let wait = Duration::from_millis(MARQUEE_WAIT_MS);
+        let cycle = wait + Duration::from_millis(travel_ms as u64);
+        timer.start(slint::TimerMode::SingleShot, wait, move || {
+            let (Some(window), Some(timer)) = (ui.upgrade(), weak_timer.upgrade()) else {
+                return;
+            };
+            set_end(&window, true);
+            let ui = ui.clone();
+            timer.start(slint::TimerMode::Repeated, cycle, move || {
+                if let Some(window) = ui.upgrade() {
+                    set_end(&window, !at_end(&window));
                 }
-                // From here it turns round at each end, waiting the same
-                // moment at each before setting off again.
-                let ui = ui.clone();
-                timer.start(
-                    slint::TimerMode::Repeated,
-                    Duration::from_millis(MARQUEE_WAIT_MS + MARQUEE_TRAVEL_MS),
-                    move || {
-                        if let Some(ui) = ui.upgrade() {
-                            ui.set_marquee_end(!ui.get_marquee_end());
-                        }
-                    },
-                );
-            },
+            });
+        });
+    }
+
+    fn restart_marquee(&self) {
+        self.start_marquee(
+            &self.marquee,
+            self.ui.global::<TextScrollTiming>().get_title_travel(),
+            DegaussWindow::get_marquee_end,
+            DegaussWindow::set_marquee_end,
         );
     }
 
     /// The same again for the lines under the picture, on their own clock.
-    fn restart_detail_marquee(&mut self) {
-        self.ui.set_detail_end(false);
-        self.detail_marquee.stop();
-        let ui = self.ui.as_weak();
-        let timer = Rc::clone(&self.detail_marquee);
-        self.detail_marquee.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(MARQUEE_WAIT_MS),
-            move || {
-                if let Some(ui) = ui.upgrade() {
-                    ui.set_detail_end(true);
-                }
-                let ui = ui.clone();
-                timer.start(
-                    slint::TimerMode::Repeated,
-                    Duration::from_millis(MARQUEE_WAIT_MS + DETAIL_TRAVEL_MS),
-                    move || {
-                        if let Some(ui) = ui.upgrade() {
-                            ui.set_detail_end(!ui.get_detail_end());
-                        }
-                    },
-                );
-            },
+    fn restart_detail_marquee(&self) {
+        self.start_marquee(
+            &self.detail_marquee,
+            self.ui.global::<TextScrollTiming>().get_detail_travel(),
+            DegaussWindow::get_detail_end,
+            DegaussWindow::set_detail_end,
         );
+    }
+
+    fn restart_plain_help_marquee(&self) {
+        if self.screen.has_plain_help() {
+            self.start_marquee(
+                &self.plain_help_marquee,
+                self.ui.global::<TextScrollTiming>().get_help_travel(),
+                DegaussWindow::get_plain_help_end,
+                DegaussWindow::set_plain_help_end,
+            );
+        } else {
+            self.plain_help_marquee.stop();
+            self.ui.set_plain_help_end(false);
+        }
     }
 
     /// Start reading a system's library.
@@ -11492,8 +11540,10 @@ impl App {
     fn pause_index_marquees(&mut self) {
         self.marquee.stop();
         self.detail_marquee.stop();
+        self.plain_help_marquee.stop();
         self.ui.set_marquee_end(false);
         self.ui.set_detail_end(false);
+        self.ui.set_plain_help_end(false);
     }
 
     /// Counters do not change the covered list, artwork or metadata models.
@@ -14128,6 +14178,17 @@ impl App {
                 self.settings.scroll_title_strip =
                     Some(!self.settings.scroll_title_strip.unwrap_or(true));
             }
+            OptionId::TextScrollSpeed => {
+                let at = step(
+                    self.text_scroll_speed_index(),
+                    delta,
+                    TEXT_SCROLL_PACES.len(),
+                );
+                self.settings.text_scroll_speed = Some(at as u8 + 1);
+                self.apply_text_scroll_speed();
+                self.restart_marquee();
+                self.restart_detail_marquee();
+            }
             OptionId::ShowStats => {
                 self.show_stats = !self.show_stats;
                 self.settings.show_stats = Some(self.show_stats);
@@ -14527,6 +14588,10 @@ impl App {
             OptionId::FolderBrackets => on_off(self.folder_brackets),
             OptionId::ShowGamePosition => on_off(self.settings.show_game_position.unwrap_or(true)),
             OptionId::ScrollTitleStrip => on_off(self.settings.scroll_title_strip.unwrap_or(true)),
+            OptionId::TextScrollSpeed => {
+                let at = self.text_scroll_speed_index();
+                format!("{} ({})", at + 1, TEXT_SCROLL_PACES[at].1)
+            }
             OptionId::ShowStats => on_off(self.show_stats),
             OptionId::Present => capitalised(self.present_label),
             OptionId::SwitchIni => self
@@ -15879,6 +15944,7 @@ impl App {
 
     /// Open the grid of letters.
     fn open_find(&mut self, mode: FindMode) {
+        self.new_physical_text_field();
         self.find_mode = mode;
         self.name_keyboard_page = name_keyboard::Page::Lower;
         let cells = if mode == FindMode::Search {
@@ -16012,6 +16078,7 @@ impl App {
     }
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
+        self.new_physical_text_field();
         if purpose == NamePurpose::AiKey {
             self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
         }
@@ -16048,26 +16115,30 @@ impl App {
         let Some(key) = keys.get(self.name_keyboard_list.selected()).copied() else {
             return;
         };
+        match key {
+            NameKey::Character(c) => self.edit_name_text(TextEdit::Insert(c)),
+            NameKey::Space => self.edit_name_text(TextEdit::Insert(' ')),
+            NameKey::Clear => self.name_keyboard_draft.clear(),
+            NameKey::Save | NameKey::Cancel => {}
+        }
+        self.dirty = true;
+    }
+
+    fn edit_name_text(&mut self, edit: TextEdit) {
+        if let TextEdit::Insert(c) = edit {
+            if !name_keyboard::character_is_offered(c)
+                || (self.name_keyboard_purpose == NamePurpose::UnlockKiosk && !c.is_ascii_digit())
+            {
+                return;
+            }
+        }
         let limit = match self.name_keyboard_purpose {
             NamePurpose::AiKey => guides::KEY_LIMIT,
             NamePurpose::AiPromptName => guides::PROMPT_NAME_LIMIT,
             NamePurpose::AiPromptText | NamePurpose::AiQuickQuestion => guides::PROMPT_TEXT_LIMIT,
             _ => 255,
         };
-        match key {
-            NameKey::Character(character) => {
-                if self.name_keyboard_draft.chars().count() < limit {
-                    self.name_keyboard_draft.push(character);
-                }
-            }
-            NameKey::Space => {
-                if self.name_keyboard_draft.chars().count() < limit {
-                    self.name_keyboard_draft.push(' ');
-                }
-            }
-            NameKey::Clear => self.name_keyboard_draft.clear(),
-            NameKey::Save | NameKey::Cancel => {}
-        }
+        edit.apply(&mut self.name_keyboard_draft, limit);
         self.dirty = true;
         if self.name_keyboard_purpose == NamePurpose::UnlockKiosk
             && self.name_keyboard_draft.len() == 6
@@ -16265,12 +16336,71 @@ impl App {
             }
             Action::Accept => self.pick_name_key(),
             Action::Quit => self.finish_name_keyboard(),
-            Action::Context => {
-                self.name_keyboard_draft.pop();
-            }
+            Action::Context => self.edit_name_text(TextEdit::Backspace),
             Action::Menu => self.cycle_name_keyboard(),
             Action::CyclePresent | Action::HoldShortcut(_) => {}
         }
+        self.dirty = true;
+    }
+
+    fn keyboard_text_active(&self) -> bool {
+        (match self.screen {
+            Screen::Find => self.find_mode == FindMode::Search,
+            Screen::NameKeyboard | Screen::ScraperKeyboard => true,
+            Screen::ThemeEditor => self
+                .theme_editor
+                .as_ref()
+                .is_some_and(|e| e.mode == EditorMode::Name),
+            _ => false,
+        }) && self.message.is_none()
+            && self.pending.is_none()
+            && !self.web_writing()
+            && self.build.is_none()
+            && self.index_terminal.is_none()
+    }
+
+    fn new_physical_text_field(&mut self) {
+        self.physical_text_generation = self.physical_text_generation.wrapping_add(1);
+        self.physical_composer.clear();
+    }
+
+    fn physical_text_field(&mut self) -> Option<u64> {
+        let screen = self.keyboard_text_active().then_some(self.screen);
+        if self.physical_text_screen != screen {
+            self.physical_text_screen = screen;
+            self.new_physical_text_field();
+        }
+        screen.map(|_| self.physical_text_generation)
+    }
+
+    fn physical_text_edits(&mut self, edits: impl IntoIterator<Item = TextEdit>) {
+        self.last_input = Instant::now();
+        self.cancel_pending_saver_on_input();
+        for edit in edits {
+            if !self.keyboard_text_active() {
+                break;
+            }
+            match self.screen {
+                Screen::Find => self.edit_search_text(edit),
+                Screen::NameKeyboard => self.edit_name_text(edit),
+                Screen::ScraperKeyboard => self.edit_scraper_text(edit),
+                Screen::ThemeEditor => {
+                    if let Some(editor) = &mut self.theme_editor {
+                        editor.edit_name_text(edit);
+                        self.sync_theme_editor();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn edit_search_text(&mut self, edit: TextEdit) {
+        if matches!(edit, TextEdit::Insert(c) if !name_keyboard::character_is_offered(c)) {
+            return;
+        }
+        edit.apply(&mut self.filter, usize::MAX);
+        self.apply_filter();
         self.dirty = true;
     }
 
@@ -16279,12 +16409,14 @@ impl App {
         if self.find_mode == FindMode::Search {
             match name_keyboard::keys(self.name_keyboard_page, false).get(self.find_list.selected())
             {
-                Some(name_keyboard::Key::Character(character)) => self.filter.push(*character),
-                Some(name_keyboard::Key::Space) => self.filter.push(' '),
-                Some(name_keyboard::Key::Clear) => self.filter.clear(),
-                _ => return,
+                Some(NameKey::Character(c)) => self.edit_search_text(TextEdit::Insert(*c)),
+                Some(NameKey::Space) => self.edit_search_text(TextEdit::Insert(' ')),
+                Some(NameKey::Clear) => {
+                    self.filter.clear();
+                    self.apply_filter();
+                }
+                _ => {}
             }
-            self.apply_filter();
             return;
         }
         let Some(letter) = FIND_CELLS.chars().nth(self.find_list.selected()) else {
@@ -19656,6 +19788,7 @@ impl App {
     }
 
     fn open_scraper_keyboard(&mut self, field: ScraperField) {
+        self.new_physical_text_field();
         self.scraper_keyboard_field = field;
         self.scraper_keyboard_page = ScraperKeyboardPage::Lower;
         self.scraper_keyboard_draft = match field {
@@ -19687,15 +19820,17 @@ impl App {
         let Some((_, character)) = keys.get(self.scraper_keyboard_list.selected()) else {
             return;
         };
+        self.edit_scraper_text(TextEdit::Insert(*character));
+    }
+
+    fn edit_scraper_text(&mut self, edit: TextEdit) {
         let limit = match self.scraper_keyboard_field {
             ScraperField::Username => 80,
             ScraperField::Password => 256,
             ScraperField::SearchTerm => 160,
         };
-        if self.scraper_keyboard_draft.chars().count() < limit {
-            self.scraper_keyboard_draft.push(*character);
-            self.dirty = true;
-        }
+        edit.apply(&mut self.scraper_keyboard_draft, limit);
+        self.dirty = true;
     }
 
     fn finish_scraper_keyboard(&mut self) {
@@ -20720,9 +20855,7 @@ impl App {
             }
             Action::Accept => self.pick_scraper_key(),
             Action::Quit => self.finish_scraper_keyboard(),
-            Action::Context => {
-                self.scraper_keyboard_draft.pop();
-            }
+            Action::Context => self.edit_scraper_text(TextEdit::Backspace),
             Action::Menu => self.cycle_scraper_keyboard(),
             Action::CyclePresent | Action::HoldShortcut(_) => {}
         }
@@ -21150,13 +21283,7 @@ impl App {
             self.leave_screensaver();
             return None;
         }
-        if let Some(job) = self.saver_job.take() {
-            // A button pressed while initial pictures are loading keeps the
-            // current screen. The idle attempt cannot appear afterward.
-            job.cancel();
-            self.saver_attract_candidates = None;
-            self.manual_attract_mode = false;
-        }
+        self.cancel_pending_saver_on_input();
         if self.screen == Screen::Splash {
             // Nobody should have to wait for a logo.
             let _ = action;
@@ -21564,11 +21691,7 @@ impl App {
                 if self.screen == Screen::Browse {
                     self.open_context();
                 } else if self.screen == Screen::Find && self.find_mode == FindMode::Search {
-                    self.filter.pop();
-                    if self.find_mode == FindMode::Search {
-                        self.apply_filter();
-                    }
-                    self.dirty = true;
+                    self.edit_search_text(TextEdit::Backspace);
                 } else {
                     return self.go_back();
                 }
@@ -23996,11 +24119,18 @@ impl App {
         }
     }
 
+    fn reset_after_input_loss(&mut self, ini_chord: &mut IniChord, repeater: &mut Repeater) {
+        self.new_physical_text_field();
+        self.invalidate_controller_report();
+        ini_chord.reset_for_device_loss();
+        repeater.clear_all();
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn run(
         &mut self,
         surface: &mut dyn Surface,
-        mut poll_input: impl FnMut() -> (Vec<(InputEdge, std::time::SystemTime)>, bool),
+        mut poll_input: impl FnMut() -> (Vec<(PendingInput, std::time::SystemTime)>, bool),
         presenter: &mut Presenter,
         mut owner_alive: impl FnMut() -> Result<bool>,
     ) -> Result<Outcome> {
@@ -24116,23 +24246,37 @@ impl App {
                 discover_frame = None;
             }
             let (edges, device_lost) = poll_input();
+            let _ = self.physical_text_field();
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
                 self.controllers.reset_input = false;
             }
             if device_lost {
-                self.invalidate_controller_report();
-                ini_chord.reset_for_device_loss();
-                repeater.clear_all();
+                self.reset_after_input_loss(&mut ini_chord, &mut repeater);
             }
-            for (input_edge, at) in edges {
+            let mut terminal_input_cleared = false;
+            for (key, at) in edges {
+                if let PendingInput::InputResync(node) = key {
+                    if let Some(node) = node {
+                        self.new_physical_text_field();
+                        ini_chord.reset_for_device_loss();
+                        duplicates.clear_source(node);
+                        repeater.clear_source(node);
+                    } else {
+                        self.reset_after_input_loss(&mut ini_chord, &mut repeater);
+                    }
+                    continue;
+                }
                 self.poll_controller_report(now, true);
                 if self.controllers.reset_input {
                     repeater.clear_all();
                     ini_chord.reset_for_device_loss();
                     self.controllers.reset_input = false;
                 }
+                let Some(input_edge) = key.resolve_in(self.physical_text_field()) else {
+                    continue;
+                };
                 if !input_edge.controller
                     && input_edge.source_node.is_some_and(|node| {
                         self.controller_consumes_raw_key(node, input_edge.key_code)
@@ -24140,6 +24284,39 @@ impl App {
                 {
                     continue;
                 }
+                let navigation = match input_edge.kind {
+                    InputKind::Navigation(edge) => {
+                        if matches!(edge, KeyEdge::Down(_)) {
+                            self.physical_composer.clear();
+                        }
+                        edge
+                    }
+                    InputKind::Text(modifiers) => {
+                        if !terminal_input_cleared {
+                            if let Err(error) = crate::input::clear_frontend_terminal_input() {
+                                self.physical_composer.clear();
+                                self.add_to_message(format!(
+                                    "Cannot clear the frontend terminal input: {error}"
+                                ));
+                                continue;
+                            }
+                            terminal_input_cleared = true;
+                        }
+                        match self
+                            .physical_composer
+                            .console_edits(input_edge.key_code, modifiers)
+                        {
+                            Ok(edits) => self.physical_text_edits(edits.into_iter().flatten()),
+                            Err(error) => {
+                                self.physical_composer.clear();
+                                self.add_to_message(format!(
+                                    "Cannot read the console keyboard layout: {error}"
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                };
                 // A Select can arrive between the previous input read and the
                 // first answer frame. Do not apply it to a game the user had
                 // not seen, or let it suppress a fresh press as a duplicate.
@@ -24153,9 +24330,9 @@ impl App {
                     };
                     if stale && showing_discover_results(self) {
                         let mapped = if input_edge.controller {
-                            controller_mapping.map_edge(input_edge.edge)
+                            controller_mapping.map_edge(navigation)
                         } else {
-                            input_edge.edge
+                            navigation
                         };
                         if matches!(
                             mapped,
@@ -24171,8 +24348,12 @@ impl App {
                 // Judged on the kernel's stamp for each event rather than
                 // this frame's `now`: a frame stalled on a system read
                 // drains every press queued behind it in one poll.
-                let Some(edge) = duplicates.admit(input_edge.edge, input_edge.physical_button, at)
-                else {
+                let Some(edge) = duplicates.admit_from(
+                    navigation,
+                    input_edge.physical_button,
+                    at,
+                    input_edge.source_node,
+                ) else {
                     continue;
                 };
                 let edge = if input_edge.controller {
@@ -24205,12 +24386,18 @@ impl App {
                     }
                 }
                 let action = match edge {
-                    KeyEdge::Down(action) => {
-                        repeater.press_with_button(action, input_edge.physical_button, now)
-                    }
-                    KeyEdge::Up(action) => {
-                        repeater.release_with_button(action, input_edge.physical_button, now)
-                    }
+                    KeyEdge::Down(action) => repeater.press_with_button(
+                        action,
+                        input_edge.physical_button,
+                        input_edge.source_node,
+                        now,
+                    ),
+                    KeyEdge::Up(action) => repeater.release_with_button(
+                        action,
+                        input_edge.physical_button,
+                        input_edge.source_node,
+                        now,
+                    ),
                 };
                 if let Some(action) = action {
                     if let Some(outcome) = self.handle(action) {

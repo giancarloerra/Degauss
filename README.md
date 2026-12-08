@@ -284,6 +284,15 @@ starts with lowercase letters; **Y** cycles through lowercase, uppercase and
 symbols, **SP** enters a space and **Clear** clears the complete name. Existing
 folders remain unchanged unless their Rename action is explicitly used.
 
+With a physical keyboard connected, type directly into native search fields
+and other on-screen text keyboards, such as a folder name. Use **Backspace**
+to delete the last character. The field accepts the same characters as its
+on-screen keyboard, using the Linux console’s printable key bindings. Hold
+Shift or AltGr on that keyboard for alternate characters. The numeric
+keypad enters digits when Num Lock is active; Degauss text fields
+do not enter terminal escape sequences. Arrows and Enter
+still select on-screen keys, and the gamepad controls work as before.
+
 A gamepad needs no extra setup and browsing and settings need no keyboard. While Degauss
 owns the screen, MiSTer sends the d-pad as arrows and the mapped menu controls as
 Enter, Escape, Space and Tab. One physical press counts once even when a
@@ -303,6 +312,13 @@ games**, **Played** or **Unplayed**. In Web Access the same choices are under
 as you play, games enter a Played collection and leave an Unplayed one.
 Degauss stores one local mark per game, even when Last Played is off. No
 account or internet connection is needed for these filters.
+
+**Players** filters by the size of your group, in Explore Games and in library
+folders. Choose **4** when there are four of you (including games marked
+`1-4` or `2-4`), or **4+** for games that can take
+four or more. A `1-3` game matches neither. Original metadata labels such as
+`1-4` are also still selectable as exact labels, including in saved collections.
+Web Access uses the same rules.
 
 **Explore Games** on Home browses the visible games in already indexed systems.
 It does not scan ROM folders, prepare an Artwork Pack or contact a game service.
@@ -1348,11 +1364,16 @@ core services. A core-specific `main=...` in `MiSTer.ini` still takes
 precedence. To use Degauss Main instead of an older separate Main for one of
 these cores, set `main=degauss/MiSTer_Degauss` in that core's section, leaving
 unrelated sections unchanged. BIOS, PRAM and bootable media remain the core's
-normal requirements. Sun-2 needs its own 32 KiB ROM, not the 64 KiB Sun-3 ROM.
-Update All preserves an existing `games/Sun-2/boot0.rom`. If that file is 64 KiB,
-replace it with the corrected 32 KiB ROM from the
-[official Sun-2 distribution](https://github.com/MiSTer-devel/Distribution_MiSTer/tree/main/games/Sun-2)
-before launching Sun-2.
+normal requirements. On a fresh installation, supply the following boot ROMs
+if missing. Keep any working ROMs on an existing installation.
+
+| Core | Required firmware and location |
+| --- | --- |
+| [Sun-2](https://github.com/MiSTer-devel/Sun-2_MiSTer/blob/d7d3d3bf9c7ecfd01cdb0e085d76701a32bc9ad0/README.md#L42-L46) | The 32 KiB Sun-2 Rev Q PROM at `games/Sun-2/boot0.rom`. If an older installation has the 64 KiB Sun-3 ROM there, replace it with the Sun-2 PROM. |
+| [Sun-3](https://github.com/MiSTer-devel/Sun-3_MiSTer/blob/890813539afcd9505610d661825586f99dd3690f/README.md#L55-L71) | The patched Sun-3/60 Rev 3.0.1 PROM for the current core at `games/Sun-3/boot0.rom`. |
+| [Macintosh LC](https://github.com/MiSTer-devel/MacLC_MiSTer/blob/0b6db885a8554ba060aeb6a415fd2f8760387682/readme.md#L34-L49) | The 512 KiB Mac LC ROM at `games/MacLC/boot0.rom`. |
+| [Macintosh Quadra 800](https://github.com/MiSTer-devel/MacQuadra800_MiSTer/blob/9f3e0b1ce9349c8f1ab2a028ed4edc2a7527911f/BUILD.md#L114-L123) | The 1 MiB Quadra 800 ROM at `games/MacQuadra800/boot.rom`. |
+| [SGI Indy](https://github.com/MiSTer-devel/SGIIndy_MiSTer/blob/a12b5e8c6de97045e7e2e9a5d55c464e1ca8b3f7/README.md#L53-L66) | The SGI IP24 PROM at `games/SGIIndy/boot.rom`. |
 
 The released Marty core retains its upstream limitation for floppy tracks
 with 32 sectors. This update does not change that core protocol.
@@ -1363,6 +1384,34 @@ checksums. Writable ProDOS and supported 2MG images retain write support.
 Sharp MZ keeps its existing library: MZF uses the build-dependent download entry
 described above; MZT mounts as a tape; DSK/D88/D77 mount as a floppy; QDF/MZQ as a Quick Disk.
 Existing MGLs and older native Sharp MZ tape launches remain supported.
+
+#### December 2026 core and media setup
+
+If newly supported media is missing from a previously indexed library, open
+that system and use **Actions → Library → Rebuild This System List**. Existing
+gamelists work with the new libraries. They do not yet have built-in
+ScreenScraper mappings.
+
+| Library | Media and setup |
+| --- | --- |
+| [Exelvision EXL 100 / Exeltel](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/EXL100/README.md#L15-L46) | In `games/EXL100`, install the combined `boot.rom`. Add `.rom` or `.bin` cartridges, `.k7` tapes, or `.fd` disks. Disks mount in Drive A; use an explicit MGL for Drive B (slot 1). The optional `boot2.vhd` provides Exelmémoire storage. Tapes may need the appropriate ExelBASIC cartridge and tape commands. |
+| [Osborne 1](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/Osborne/README.md#L47-L76) | In `games/Osborne`, install the 4 KiB BIOS as `boot0.rom` and the 2 KiB character generator as `boot1.rom`. Use raw 100 or 200 KiB `.img` or `.dsk` images. An explicit MGL can mount Drive B (slot 1). |
+| [Philips P2000T / P2000M](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/P2000T/README.md#L21-L68) | In `games/P2000T`, install the monitor ROM (`boot0.rom` or `boot.rom`), BASIC-NL (`boot1.rom` or included in a combined `boot.rom`) and the P2000M character ROM (`boot2.rom`, P2000M only). Degauss indexes `.cas` tapes, `.bin` cartridges and `.dsk` disks. Set **Disk drives → On** and choose **Apply and reset** in the core before using disks. An explicit MGL can mount Drive 2 (slot 2). |
+| [NEC PC-FX](https://github.com/MiSTer-devel/PC-FX_MiSTer/blob/062cfacd5b6c45fd801c825d54a1f7fb41b544a2/Readme.md#L5-L9) | Supply the BIOS as `games/PCFX/boot.rom` and place your `.cue`, `.chd` or `.iso` discs there. Use the bundled Degauss Main for the PC-FX CD service. |
+| [Odyssey2 / Videopac+](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/ODYSSEY2/README.md#L17-L25) | In `games/ODYSSEY2`, keep `.bin` cartridges and add `.rom` XROM cartridges. Degauss uses the XROM slot for the selected core build. For `.bas` and `.wav` tapes, use core build 20261202 or later, a Videopac+ model and the C7420 module set up as described by the core. The optional `boot.rom` starts with the core and is not listed as a game. |
+| [Symbolics XL1200](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/0a91f596ffd141cd826c2f6e582ab260077a99c2/docs/XL1200/Readme.md#L39-L55) | In `games/XL1200`, use raw SCSI2SD `.dd`, `.img` and `.vhd` disk images (1,280-byte blocks in 1,536-byte records) or `.iso` CDs. An explicit MGL can mount Disk 1 (slot 1) as well. Put the Genera boot disk at `games/XL1200/boot0.vhd` and run `Hello`, then `Boot`, at the FEP prompt. Use the bundled Degauss Main. |
+
+**Amiga and Amiga CD32:** Use the MiSTer `Minimig_20261205` core and bundled
+Degauss Main. The Amiga library mounts `.adf`, `.scp` and `.ipf` floppies
+in DF0. IPF requires [`libcapsimg.so`](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer/blob/6ad3f7a62cd27596d07ae09596e9e1a746b57053/README.md#L31-L37)
+at `/media/fat/linux/libcapsimg.so`. CD32 keeps its own disc library in
+`games/AmigaCD32` with `.cue`, `.chd` and `.iso` support.
+
+**Killer Instinct and Killer Instinct 2:** Launch the supplied MRA from Arcade
+with the bundled Degauss Main. Supply the matching ROM ZIP in `games/mame`
+and a raw disk image at `games/kinst/kinst.img` or
+`games/kinst2/kinst2.img`. See the [core’s media setup](https://github.com/MiSTer-devel/Arcade-KillerInstinct_MiSTer/blob/36682ec999de8b0524b5f4a0656c16065a5855ce/README.md#L36-L52)
+to convert a CHD to a raw disk image.
 
 ### Installed core launchers, RetroAchievements and Unstable cores
 
@@ -1516,9 +1565,11 @@ the global setting. At Home these view controls are
 directly in its flat Actions menu.
 
 **X Actions → Folder Options → Custom Views** inside a game-library or
-Favourites folder creates named views from four
+Favourites folder creates named views from five
 templates: two columns, a left column with two panels on the right, two
-panels on the left with a right column, or two stacked panels. On Home and
+panels on the left with a right column, two stacked panels, or **Stacked Split**.
+Stacked Split starts with a full-width list above artwork and full game
+information, with adjustable row and column dividers. On Home and
 in Explore, Custom Views is directly in Actions. Exactly one panel is the
 browser list; the others can show artwork, short information or full
 information. Choosing a new list panel moves the existing list rather than
@@ -1689,6 +1740,7 @@ require **A** and confirmation, never a sideways press.
 | Appearance | Folder Brackets | On by default. Turn off only Degauss's outer `[ name ]` marker for folders; square brackets that are part of the underlying name still follow Game Name Display |
 | Appearance | Game Total/Position | On by default. Turn off the selected-position and total counter while browsing games |
 | Appearance | Scrolling Title Strip | On by default. Off keeps the top title strip still and shortens long names to fit, without changing scrolling in game lists or metadata |
+| Appearance | Text Scroll Speed | How fast overflowing text moves sideways on MiSTer, from 1 (Very Slow) to 5 (Very Fast). 3 (Normal) keeps the original pace. This does not change vertical help scrolling or the speed of moving through lists with a held direction |
 | Appearance | Text | The typeface: Smooth, Pixel (a DOS font on whole pixels), and the bolder Smooth 2 and Pixel 2 |
 | Appearance | Artwork | Turn pictures off entirely |
 | Appearance | CRT Image Smoothing | On by default for 240p/288p output: smoother artwork and logos in the browsing views and screensaver. Off uses the original, faster scaling; higher-resolution output is unchanged |
@@ -2450,6 +2502,8 @@ result stays editable so a shorter or alternative title can be tried.
 An exact hash match uses the matched ROM's region for its regional title,
 release date and artwork when ScreenScraper supplies them. The configured or
 account region remains the fallback and continues to control title searches.
+Neither is required: if no region is selected, scraping uses the normal
+order of available regional titles and artwork.
 
 For a direct title search without first running automatic matching, open
 **Scrape This Game** and select **Search Manually**, immediately below

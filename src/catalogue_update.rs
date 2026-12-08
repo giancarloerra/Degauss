@@ -11,7 +11,7 @@ const RELEASES: &str =
     "https://api.github.com/repos/giancarloerra/Degauss/git/matching-refs/tags/catalogue-v1-";
 const PREFIX: &str = "refs/tags/catalogue-v1-";
 const RAW: &str = "https://raw.githubusercontent.com/giancarloerra/Degauss/";
-pub const BUNDLED: u64 = 2026112801;
+pub const BUNDLED: u64 = 2026120701;
 const LIMIT: u64 = 4 * 1024 * 1024;
 // The install worker and completed foreground rebuilds update the same record.
 static RECORD_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -235,7 +235,7 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .unwrap();
         }
         let extension = if system == "NES" { "nes" } else { "sfc" };
-        std::fs::write(root.join(format!("games/{system}/gamelist.xml")), format!("<gameList><game><path>Alpha.{extension}</path><name>Alpha</name><genre>Action</genre><developer>Studio</developer><releasedate>19930101</releasedate><desc>Complete description</desc></game><game><path>Beta.{extension}</path><name>Beta</name><genre>Puzzle</genre></game></gameList>")).unwrap();
+        std::fs::write(root.join(format!("games/{system}/gamelist.xml")), format!("<gameList><game><path>Alpha.{extension}</path><name>Alpha</name><genre>Action</genre><developer>Studio</developer><releasedate>19930101</releasedate><desc>Complete description</desc><players>1-4</players></game><game><path>Beta.{extension}</path><name>Beta</name><genre>Puzzle</genre><players>1-3</players></game></gameList>")).unwrap();
     }
     let mut app = unopened_fixture_app_with_systems(
         &root,
@@ -404,6 +404,7 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .all(|entry| entry.row.details.desc.is_empty()),
         "full descriptions are not duplicated in the projection"
     );
+    inclusive_player_filter_journey(&mut app);
     for layout in Layout::ALL {
         app.layout = layout;
         app.apply_geometry();
@@ -641,6 +642,93 @@ pub(super) fn run(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         .iter()
         .any(|(name, _)| name == crate::explore::NAME));
     app.ui.hide().unwrap();
+}
+
+fn inclusive_player_filter_journey(app: &mut App) {
+    app.explore_fields();
+    for label in ["4+", "Any"] {
+        app.menu_list
+            .select(app.menu.iter().position(|name| name == "Players").unwrap());
+        app.handle(Action::Accept);
+        app.menu_list
+            .select(app.menu.iter().position(|name| name == label).unwrap());
+        app.handle(Action::Accept);
+        if label == "4+" {
+            let entries = &app.explore.catalogue.as_ref().unwrap().entries;
+            assert_eq!(app.browse_count(), 2);
+            assert!(app
+                .explore
+                .matches
+                .iter()
+                .all(|&i| entries[i].row.details.players == "1-4"));
+        }
+    }
+    app.handle(Action::Quit); // Fields -> Actions
+    app.handle(Action::Quit); // Actions -> Browse
+    assert_eq!(app.browse_count(), 4);
+
+    // Use the wire representation and the actual web worker independently
+    // of the native selection. Both systems have one 1-4 and one 1-3 game.
+    let query: crate::explore::Query =
+        serde_json::from_str(r#"{"fields":{"Players":{"Known":{"label":"4+","key":"4+"}}}}"#)
+            .unwrap();
+    for (request, expected) in [
+        (
+            WebCommand::Explore {
+                query: query.clone(),
+                offset: 0,
+                limit: 60,
+            },
+            2,
+        ),
+        (
+            WebCommand::Browse {
+                system: "NES".into(),
+                folder: None,
+                offset: 0,
+                limit: 60,
+                search: String::new(),
+                filters: query,
+            },
+            1,
+        ),
+    ] {
+        let is_explore = matches!(request, WebCommand::Explore { .. });
+        let WebReply::Json(start) = app.web_command(request).unwrap() else {
+            panic!("expected a web job")
+        };
+        let id = start["job"].as_u64().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.web.reading.is_some() {
+            app.poll_web_jobs();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "web library read did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let job = &app.web.jobs[&id];
+        assert_eq!(job["state"], "complete", "{job}");
+        let page = &job["result"];
+        let games: Vec<_> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "game")
+            .collect();
+        assert_eq!(games.len(), expected);
+        assert!(games.iter().all(|item| item["details"]["players"] == "1-4"));
+        let four = page["facets"]["Players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|choice| choice["label"] == "4+")
+            .unwrap();
+        if is_explore {
+            assert_eq!(page["total"], expected);
+            assert_eq!(four["count"], expected);
+        }
+    }
 }
 
 fn collection_updates(app: &mut App, id: &str) {

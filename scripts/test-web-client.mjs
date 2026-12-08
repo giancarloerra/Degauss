@@ -47,6 +47,18 @@ function section(from, to) {
   return source.slice(start, end);
 }
 
+test('Stacked Split keeps the list full width when either divider moves', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(section('function layoutRectangles(', '\nasync function layoutEditor('), ctx);
+  const rectangles = (template, x, y) => JSON.parse(JSON.stringify(ctx.layoutRectangles(template, x, y)));
+  assert.deepEqual(rectangles('stacked-split', 25, 60), [[0, 0, 100, 60], [0, 60, 25, 40], [25, 60, 75, 40]]);
+  assert.deepEqual(rectangles('stacked-split', 45, 30), [[0, 0, 100, 30], [0, 30, 45, 70], [45, 30, 55, 70]]);
+  assert.deepEqual(rectangles('columns', 25, 60), [[0, 0, 25, 100], [25, 0, 75, 100]]);
+  assert.deepEqual(rectangles('stacked', 25, 60), [[0, 0, 100, 60], [0, 60, 100, 40]]);
+  assert.deepEqual(rectangles('split-right', 25, 60), [[0, 0, 25, 100], [25, 0, 75, 60], [25, 60, 75, 40]]);
+  assert.deepEqual(rectangles('split-left', 25, 60), [[0, 0, 25, 60], [0, 60, 25, 40], [25, 0, 75, 100]]);
+});
+
 test('opening game Actions reads core choices once, without showing redundant or fixed-core pickers', async () => {
   for (const [eligible, choose_family, labels] of [[true,false,['Core Version']], [true,true,['Compatible core','Core Version']], [false,false,[]]]) {
     let replaced, calls = 0;

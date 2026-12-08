@@ -19,6 +19,13 @@ import "../assets/fonts/Tamzen6x12b.ttf";
 // files rather than written down.
 import { Charset } from "charset.slint";
 
+export global TextScrollTiming {
+    in property <float> duration-scale: 1;
+    out property <duration> title-travel: 1400ms * root.duration-scale;
+    out property <duration> detail-travel: 8000ms * root.duration-scale;
+    out property <duration> help-travel: 1400ms;
+}
+
 // A title that is elided when it is not the one you are looking at, and
 // walks itself sideways when it is.
 //
@@ -42,7 +49,7 @@ component ScrollingTitle inherits Rectangle {
     /// A description is read while it moves and wants half the pace of a
     /// title, which is only being identified.
     in property <float> ms-per-px: 22;
-    in property <duration> travel-cap: 1400ms;
+    in property <duration> travel-cap: TextScrollTiming.title-travel;
 
     clip: true;
 
@@ -69,7 +76,8 @@ component ScrollingTitle inherits Rectangle {
         // longest line still turns round within the shared timer's period.
         animate x {
             duration: min(root.travel-cap, max(300ms,
-                (max(0px, txt.preferred-width - root.width) / 1px) * root.ms-per-px * 1ms));
+                (max(0px, txt.preferred-width - root.width) / 1px) * root.ms-per-px * 1ms)
+                * TextScrollTiming.duration-scale);
             easing: linear;
         }
     }
@@ -540,6 +548,7 @@ export component DegaussWindow inherits Window {
     /// The same for the lines under the picture, which travel at half the
     /// pace and so turn round on their own, slower clock.
     in property <bool> detail-end;
+    in property <bool> plain-help-end;
     in property <bool> scroll-title-strip: true;
     in property <string> gallery-title;
     in property <bool> gallery-title-visible;
@@ -741,7 +750,7 @@ export component DegaussWindow inherits Window {
                 family-name: root.font-family;
                 active: root.scroll-title-strip;
                 at-end: root.marquee-end;
-                travel-cap: root.scroll-title-strip ? 1400ms : 0ms;
+                travel-cap: root.scroll-title-strip ? TextScrollTiming.title-travel : 0ms;
                 x: root.pad + heading-bar.brand-width
                     + (heading-bar.brand-width > 0px ? root.pad : 0px);
                 width: max(1px, parent.width - self.x - root.pad
@@ -757,7 +766,7 @@ export component DegaussWindow inherits Window {
                 align: right;
                 active: root.scroll-title-strip;
                 at-end: root.marquee-end;
-                travel-cap: root.scroll-title-strip ? 1400ms : 0ms;
+                travel-cap: root.scroll-title-strip ? TextScrollTiming.title-travel : 0ms;
                 x: parent.width - root.pad - heading-bar.right-width;
                 width: heading-bar.right-width;
                 height: parent.height;
@@ -2020,7 +2029,7 @@ export component DegaussWindow inherits Window {
                     label-color: root.c-text-dim;
                     at-end: root.detail-end;
                     ms-per-px: 44;
-                    travel-cap: 8000ms;
+                    travel-cap: TextScrollTiming.detail-travel;
                 }
             }
 
@@ -2128,9 +2137,9 @@ export component DegaussWindow inherits Window {
                     font-size: root.small-glyph;
                     width: parent.width;
                     height: self.preferred-height;
-                    y: root.marquee-end ? -max(0px, self.height - parent.height) : 0px;
+                    y: root.plain-help-end ? -max(0px, self.height - parent.height) : 0px;
                     wrap: word-wrap;
-                    animate y { duration: 1400ms; easing: linear; }
+                    animate y { duration: TextScrollTiming.help-travel; easing: linear; }
                 }
             }
         }

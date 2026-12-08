@@ -325,6 +325,28 @@ pub(super) fn run(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
         json!({"action":"view-assign","target":target,"view":""}),
     );
     assert!(command(&mut app, json!({"action":"views","target":target}))["current"].is_null());
+    let split = json!({
+        "name": "Stacked arcade library",
+        "template": "stacked-split",
+        "panels": ["list", "artwork", "full-information"],
+        "columns": 30,
+        "rows": 55
+    });
+    edit(&mut app, json!({"action":"view-save","definition":split}));
+    let views = command(&mut app, json!({"action":"views","target":target}));
+    let (split_id, saved) = views["items"].as_object().unwrap().iter().next().unwrap();
+    assert_eq!(*saved, split);
+    let split_key = format!("custom:{split_id}");
+    edit(
+        &mut app,
+        json!({"action":"view-assign","target":target,"view":split_key}),
+    );
+    assert_eq!(
+        command(&mut app, json!({"action":"views","target":target}))["current"],
+        split_key
+    );
+    edit(&mut app, json!({"action":"view-delete","id":split_id}));
+    assert!(command(&mut app, json!({"action":"views","target":target}))["current"].is_null());
     for (category, system, place) in [
         (crate::explore::NAME, crate::explore::STATE_ID, "explore"),
         (LAST_PLAYED_CATEGORY, LAST_PLAYED_SYSTEM, LAST_PLAYED_PLACE),
