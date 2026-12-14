@@ -3361,3 +3361,134 @@ extensions = ["iso"]
 type = "s"
 index = 2
 delay = 1
+
+[[systems]]
+name = "HP 9000 Model 385"
+id = "HP9K385"
+folders = ["HP9K385"]
+rbf = "_Computer/HP9K385"
+extensions = ["img", "hdv", "raw", "iso", "cue", "chd", "mgl"]
+
+[[systems.launch]]
+extensions = ["img", "hdv", "raw"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["iso", "cue", "chd"]
+type = "s"
+index = 2
+delay = 1
+
+[[systems]]
+name = "HP 9000 Model 715/64"
+id = "HP9K715"
+folders = ["HP9K715"]
+rbf = "_Computer/HP9K715"
+extensions = ["hda", "img", "iso", "cue", "chd", "mgl"]
+
+[[systems.launch]]
+extensions = ["hda", "img"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["iso", "cue", "chd"]
+type = "s"
+index = 3
+delay = 1
+
+[[systems]]
+name = "Bandai Pippin"
+id = "Pippin"
+folders = ["Pippin"]
+rbf = "_Console/BandaiPippin"
+extensions = ["iso", "toast", "cue", "chd", "bin", "mgl"]
+
+[[systems.compatible_cores]]
+id = "pippin-computer"
+label = "Bandai Pippin (Computer)"
+rbf = "_Computer/BandaiPippin"
+
+[[systems.launch]]
+extensions = ["iso", "toast", "cue", "chd", "bin"]
+type = "s"
+index = 4
+delay = 1
+
+[[systems]]
+name = "DEC AlphaStation 200 4/100"
+id = "DECAlphaStation200"
+folders = ["DecAlphaStation200"]
+rbf = "_Computer/DECAlphaStation200"
+extensions = ["img", "hda", "vhd", "iso", "cue", "chd", "vfd", "mgl"]
+
+[[systems.launch]]
+extensions = ["img", "hda", "vhd"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["iso", "cue", "chd"]
+type = "s"
+index = 2
+delay = 1
+
+[[systems.launch]]
+extensions = ["vfd"]
+type = "s"
+index = 3
+delay = 1
+
+[[systems]]
+name = "IBM RS/6000 7248 / Power Series 850"
+id = "IBMRS6K7248"
+folders = ["IBMRS6K7248"]
+rbf = "_Computer/IBMRS6K7248_90MHz"
+extensions = ["img", "hda", "vhd", "iso", "cue", "chd", "bin", "ima", "vfd", "mgl"]
+
+[[systems.launch]]
+extensions = ["img", "hda", "vhd"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["iso", "cue", "chd", "bin"]
+type = "s"
+index = 2
+delay = 1
+
+[[systems.launch]]
+extensions = ["ima", "vfd"]
+type = "s"
+index = 4
+delay = 1
+
+[[systems]]
+name = "Power Macintosh 7300"
+id = "MacPPC7300"
+folders = ["MacPPC7300"]
+rbf = "_Computer/MacPPC7300_OC"
+extensions = ["hda", "vhd", "iso", "toast", "cue", "chd", "bin", "dsk", "img", "ima", "mgl"]
+
+[[systems.launch]]
+extensions = ["hda", "vhd"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["iso", "toast", "cue", "chd", "bin"]
+type = "s"
+index = 4
+delay = 1
+
+[[systems.launch]]
+extensions = ["dsk", "img", "ima"]
+type = "s"
+index = 6
+delay = 1
