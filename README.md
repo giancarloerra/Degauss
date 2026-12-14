@@ -153,6 +153,7 @@ your own MiSTer.
   - [Keeping the card in order (additional bonus!)](#keeping-the-card-in-order-additional-bonus)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
   - [Why does a core appear in MiSTer's menu but not in Degauss?](#why-does-a-core-appear-in-misters-menu-but-not-in-degauss)
+  - [Can I update the list of supported systems between releases?](#can-i-update-the-list-of-supported-systems-between-releases)
   - [How can I rebuild just one system instead of the whole library?](#how-can-i-rebuild-just-one-system-instead-of-the-whole-library)
   - [Can I put a system in a different Home folder?](#can-i-put-a-system-in-a-different-home-folder)
   - [What is the difference between a collection and a personal folder?](#what-is-the-difference-between-a-collection-and-a-personal-folder)
@@ -515,6 +516,10 @@ MiSTer installation.
 
 ### Browsing core updates
 
+Looking for a missing system in your game library? [Update the system
+catalogue](#can-i-update-the-list-of-supported-systems-between-releases).
+**Core Updates** lists FPGA cores, not the definitions Degauss uses to find games.
+
 **Options → Library → Show Core Updates** adds an optional shelf to the home
 screen. It is Off by default. Degauss reads the same databases and filters that
 are configured for MiSTer's Downloader in `downloader.ini`, `downloader/*.ini`
@@ -716,6 +721,9 @@ shortcut was configured, also delete
 assignment. Nothing else on the card is touched.
 
 ### Upgrading from an earlier release
+
+You can [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
+between releases to add support for new systems without reinstalling Degauss.
 
 Earlier releases lived in `/media/fat/Scripts/.degauss/`. When updating
 over one, `degauss.sh` moves everything into the new folder on its next
@@ -1125,6 +1133,11 @@ sets up: the two keep separate caches even when they share the folder.
 Nothing else needs resetting.
 
 ### Additional computer and disc libraries
+
+On Degauss 1.3.2, [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
+to add HP 9000 Model 385 and 715/64, Bandai Pippin, DEC AlphaStation 200,
+IBM RS/6000 7248 and Power Macintosh 7300. See the [system tracker](https://github.com/giancarloerra/Degauss/issues/204)
+for game folders, supported media and required firmware.
 
 **Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
 `.sms`), tapes (`.wav`, `.bit`) and disks (`.sf7`) in `games/SC3000/`.
@@ -1772,6 +1785,7 @@ require **A** and confirmation, never a sideways press.
 | Library | Unhide Everything | Press A and confirm to put back everything you hid yourself, in every folder and every system. Left and right do nothing |
 | Library | Rebuild All System Lists | Press A to read the whole card again. Run it after adding games, cores or artwork; **Actions → Library → Rebuild This System List** rebuilds just the containing system. Left and right do nothing |
 | Library | Scrape All Systems | Press A to choose ScreenScraper or Libretro for all supported systems. Artwork Pack systems are skipped; the master Favourites system is not a scrape target |
+| Library | Check for System Catalogue Updates | [Download new or updated system definitions](#can-i-update-the-list-of-supported-systems-between-releases) between releases. Reopen Degauss after installing. |
 | Display | Edge Margin, Sides | Keep this much of each side clear of the bezel |
 | Display | Edge Margin, Top and Bottom | The same, vertically |
 | Display | Screen Position, Sideways | Nudge the picture, for a screen that sits off centre |
@@ -3056,9 +3070,15 @@ anything a core needs that is missing. It reports; I decide; it executes.
 
 ### Why does a core appear in MiSTer's menu but not in Degauss?
 
-Degauss's game library uses per-system definitions to recognise game folders,
-file formats and launch settings. It is not a direct copy of MiSTer's core
-menu, so an installed core may not yet have a dedicated game-library section.
+First, open **Options → Library → Check for System Catalogue Updates**.
+If an update is available, [install it and rebuild the affected system](#can-i-update-the-list-of-supported-systems-between-releases).
+This can help if a system is missing, its games don't appear or they launch
+incorrectly. MiSTer's menu lists cores. Degauss also needs a definition for
+each system to recognise its game folders, file formats and launch settings.
+
+If the catalogue is up to date, check the [system's folder, media formats
+and firmware requirements](https://github.com/giancarloerra/Degauss/issues/204).
+If you just added games to a supported system, [rebuild that system's list](#how-can-i-rebuild-just-one-system-instead-of-the-whole-library).
 
 To access the installed core directly:
 
@@ -3072,13 +3092,26 @@ leaving Degauss, but does not add an indexed game list or artwork section.
 Those require a system definition. Rebuilding the library or enabling
 **Show Systems with No Games** cannot add a missing definition.
 
-To check for definitions added since your release, open **Options → Library →
-Check for System Catalogue Updates**. This is manual: choose **Install** to use
-a compatible update next time Degauss opens. Offline checks and user-edited
-tables leave the working catalogue alone. It does not update FPGA cores.
-See [system catalogue updates](docs/catalogue-revisions.md).
+### Can I update the list of supported systems between releases?
+
+Yes. On your MiSTer, you can download the latest system catalogue compatible
+with your version of Degauss.
+
+1. Open **Options → Library → Check for System Catalogue Updates**.
+2. If an update is available, choose **Install**, then close and reopen Degauss.
+3. Go back to **Check for System Catalogue Updates**. Choose **Rebuild** for
+   your system if it's listed, even if the screen says **Catalogue is up to date**.
+   You don't need to rebuild the whole library.
+
+The check is manual. It updates system definitions, not FPGA cores, games,
+MiSTer Main or Degauss itself. If Degauss asks for a newer version, update
+Degauss first. A failed or offline check leaves the working catalogue in place.
+Degauss won't overwrite a custom `systems.toml`. [How catalogue updates work](docs/catalogue-revisions.md).
 
 ### How can I rebuild just one system instead of the whole library?
+
+If the system itself is missing, [check for a catalogue update](#can-i-update-the-list-of-supported-systems-between-releases)
+first. A rebuild looks for games using the definitions you already have.
 
 1. Enter the affected system, for example **Console → NES**.
 2. Press **X** and open **Actions → Library → Rebuild This System List**.
