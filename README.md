@@ -1529,6 +1529,9 @@ RetroAchievements requires a compatible RA installation, including its Main prof
 Degauss releases include a separate RA Main that retains Frontend and the saved
 shortcut without being overwritten by the upstream RA updater. Select it in the
 RA Main profile as described in the [RA Main installation instructions](support/ra-main/README.md#installation-and-updates).
+If you already use `MiSTer_RA_Degauss`, update Degauss itself to get the new RA Main.
+Degauss 1.3.4 includes [RA Main 1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0),
+which lets CD reads continue during longer achievement checks.
 It uses the same saved Frontend shortcut as normal Degauss Main. Unstable cores
 running under Degauss Main already have the Frontend menu and shortcut.
 

@@ -8,8 +8,8 @@ if [[ $# -ne 1 || -e "$1" ]]; then
 fi
 mkdir -p "$1"
 build_root="$(cd "$1" && pwd)"
-source_pin=2fcf1f7cf7988c74ff76fc4536a5d1c2d13f9cd3
-archive_sha=c235a0a33b62556fc289a7bdb328a3b7821789218368ab2b74c7b444062587ec
+source_pin=ecb68b761d0da9bd628a4b98b99ef3d6470c96c6
+archive_sha=842924dc1c0f5662e5cb9f68327223ee26b6ea359e7b475865601c694a734c06
 curl --fail --location --silent --show-error \
     "https://codeload.github.com/odelot/Main_MiSTer/tar.gz/${source_pin}" \
     -o "$build_root/upstream.tar.gz"
@@ -66,6 +66,7 @@ test -s bin/lib/rcheevos/src/rc_client.c.o
 docker run --rm --network none -v "$PWD:/src:ro" "$image" \
     arm-linux-gnueabihf-nm -C /src/bin/MiSTer.elf > "$build_root/symbols.txt"
 for symbol in ' T rc_client_create$' ' T achievements_init\(\)$' \
+    ' T __wrap_rc_evaluate_trigger$' ' T __wrap_rc_evaluate_lboard$' \
     ' T degauss_should_take_menu\(' ' T degauss_shortcut_handle_keyboard_event\('; do
     grep -Eq "$symbol" "$build_root/symbols.txt"
 done
