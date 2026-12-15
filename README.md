@@ -746,6 +746,9 @@ folder, and says ok when there is nothing to say.
 
 ### Showing Degauss on an analog CRT
 
+If Degauss 1.3.2 fills only the top half of your CRT, update to 1.3.3 or
+later. The fix is in the bundled `degauss/menu.rbf`. Keep your video settings.
+
 Degauss is drawn through MiSTer's Linux framebuffer. Seeing the native OSD on
 an analog CRT does not by itself mean that the framebuffer is routed there. If
 Degauss appears over HDMI while the CRT shows MiSTer's `vga_scaler` message,
@@ -1134,9 +1137,9 @@ Nothing else needs resetting.
 
 ### Additional computer and disc libraries
 
-On Degauss 1.3.2, [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
-to add HP 9000 Model 385 and 715/64, Bandai Pippin, DEC AlphaStation 200,
-IBM RS/6000 7248 and Power Macintosh 7300. See the [system tracker](https://github.com/giancarloerra/Degauss/issues/204)
+Degauss 1.3.3 includes HP 9000 Model 385 and 715/64, Bandai Pippin, DEC AlphaStation 200,
+IBM RS/6000 7248 and Power Macintosh 7300. On 1.3.2, [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
+to add these libraries. See the [system tracker](https://github.com/giancarloerra/Degauss/issues/204)
 for game folders, supported media and required firmware.
 
 **Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
