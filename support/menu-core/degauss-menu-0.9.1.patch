@@ -79,8 +79,33 @@ index 4878eabb15cbbb8aeaec3d55aae17ece11fe050f..4fcc0e3a91e9c7fef0da7bbef5625512
  	.hc(hc),
  	.vc(vc),
  	.height(PAL ? (forced_scandoubler ? 10'd576 : 10'd288) : (forced_scandoubler ? 10'd480 : 10'd240)),
+diff --git a/sys/ascal.vhd b/sys/ascal.vhd
+index 13a517160889130406a855801f04679bae42304a..92e42876f908524adc8618707bf9b7ad2845156b 100644
+--- a/sys/ascal.vhd
++++ b/sys/ascal.vhd
+@@ -129,7 +129,8 @@ ENTITY ascal IS
+ 		IHRES        : natural RANGE 1 TO 2048 :=2048;
+ 		N_DW         : natural RANGE 64 TO 128 := 128;
+ 		N_AW         : natural RANGE 8 TO 32 := 32;
+-		N_BURST      : natural := 256 -- 256 bytes per burst
++		N_BURST      : natural := 256; -- 256 bytes per burst
++		HSYNC_ON_CE  : boolean := false
+ 		);
+ 	PORT (
+ 		------------------------------------
+@@ -2041,7 +2042,9 @@ BEGIN
+ 			-- dcpt : Destination image position
+ 
+ 			-- Force preload 2 lines at top of screen
+-			IF o_hsv(0)='1' AND o_hsv(1)='0' THEN
++			-- The native reader holds the sync history for five clocks.
++			-- Accept each edge once, when that history advances.
++			IF (NOT HSYNC_ON_CE OR o_ce='1') AND o_hsv(0)='1' AND o_hsv(1)='0' THEN
+ 				IF o_vcpt_pre3=o_vmin THEN
+ 					o_fload<=2;
+ 					o_bibu<='0';
 diff --git a/sys/sys_top.v b/sys/sys_top.v
-index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f31575c2e1 100644
+index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..ff57b28fbf21083cf7a8d6d558431244e24d2068 100644
 --- a/sys/sys_top.v
 +++ b/sys/sys_top.v
 @@ -326,6 +326,14 @@ wire[12:0] ARX, ARY;
@@ -266,7 +291,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  
  wire  [23:0] hdmi_data;
  wire         hdmi_vs, hdmi_hs, hdmi_de, hdmi_vbl, hdmi_brd;
-@@ -830,8 +949,80 @@ wire         bob_deint;
+@@ -830,8 +949,81 @@ wire         bob_deint;
  	);
  `endif
  
@@ -287,6 +312,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
 +	.PALETTE("false"),
 +	.PALETTE2("false"),
 +	.ADAPTIVE("false"),
++	.HSYNC_ON_CE("true"),
 +	.N_DW(64),
 +	.N_AW(29)
 +) native_fb_scaler (
@@ -347,7 +373,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  reg  [5:0] LFB_FMT    = 0;
  reg [11:0] LFB_WIDTH  = 0;
  reg [11:0] LFB_HEIGHT = 0;
-@@ -1152,6 +1343,32 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
+@@ -1152,6 +1344,32 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
  
  	wire [23:0] hdmi_data_mask;
  	wire        hdmi_de_mask, hdmi_vs_mask, hdmi_hs_mask;
@@ -380,7 +406,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  
  	reg [15:0] shadowmask_data;
  	reg        shadowmask_wr = 0;
-@@ -1164,12 +1381,12 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
+@@ -1164,12 +1382,12 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
  		.cmd_wr(shadowmask_wr),
  		.cmd_in(shadowmask_data),
  
@@ -399,7 +425,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  
  		.dout(hdmi_data_mask),
  		.hs_out(hdmi_hs_mask),
-@@ -1301,6 +1518,13 @@ reg hdmi_out_vs;
+@@ -1301,6 +1519,13 @@ reg hdmi_out_vs;
  reg hdmi_out_de;
  reg [23:0] hdmi_out_d;
  
@@ -413,7 +439,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  always @(posedge hdmi_tx_clk) begin
  	reg [23:0] hdmi_dv_data;
  	reg        hdmi_dv_hs, hdmi_dv_vs, hdmi_dv_de;
-@@ -1318,6 +1542,18 @@ always @(posedge hdmi_tx_clk) begin
+@@ -1318,6 +1543,18 @@ always @(posedge hdmi_tx_clk) begin
  	vs <= (~vga_fb & direct_video) ? hdmi_dv_vs   : hdmi_vs_osd;
  	de <= (~vga_fb & direct_video) ? hdmi_dv_de   : hdmi_de_osd;
  	d  <= (~vga_fb & direct_video) ? hdmi_dv_data : hdmi_data_osd;
@@ -432,7 +458,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  `else
  	hs <= hdmi_dv_hs;
  	vs <= hdmi_dv_vs;
-@@ -1343,7 +1579,7 @@ assign HDMI_TX_D  = hdmi_out_d;
+@@ -1343,7 +1580,7 @@ assign HDMI_TX_D  = hdmi_out_d;
  	`ifndef MISTER_DEBUG_NOHDMI
  		cyclonev_clkselect vga_clk_sw
  		( 
@@ -441,7 +467,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  			.inclk({clk_vid, hdmi_clk_out, 2'b00}),
  			.outclk(vga_tx_clk)
  		);
-@@ -1385,11 +1621,12 @@ scanlines #(0) VGA_scanlines
+@@ -1385,11 +1622,12 @@ scanlines #(0) VGA_scanlines
  	.clk(clk_vid),
  
  	.scanlines(scanlines),
@@ -459,7 +485,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  
  	.dout(vga_data_sl),
  	.hs_out(vga_hs_sl),
-@@ -1489,6 +1726,39 @@ reg  [39:0] PhaseInc;
+@@ -1489,6 +1727,39 @@ reg  [39:0] PhaseInc;
  		assign {vgas_o, vgas_hs, vgas_vs, vgas_cs, vgas_de} = 0;
  	`endif
  
@@ -499,7 +525,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  	wire [23:0] vga_o, vga_o_t;
  	wire vga_hs, vga_vs, vga_cs, vga_de, vga_hs_t, vga_vs_t, vga_cs_t, vga_de_t;
  	vga_out vga_out
-@@ -1513,20 +1783,20 @@ reg  [39:0] PhaseInc;
+@@ -1513,20 +1784,20 @@ reg  [39:0] PhaseInc;
  		assign {vga_o, vga_hs, vga_vs, vga_cs, vga_de } =  {vga_o_t, vga_hs_t, vga_vs_t, vga_cs_t, vga_de_t } ;
  	`endif
  
@@ -531,7 +557,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  `endif
  
  reg video_sync = 0;
-@@ -1766,6 +2036,8 @@ emu emu
+@@ -1766,6 +2037,8 @@ emu emu
  (
  	.CLK_50M(FPGA_CLK2_50),
  	.RESET(reset),
@@ -540,7 +566,7 @@ index ef8b11c03d63fee438e952cc6e8d54ee4551abcb..731bb7b102b160d80b3d1743cad5e7f3
  	.HPS_BUS({f1, HDMI_TX_VS, 
  				 clk_100m, clk_ihdmi,
  				 ce_hpix, hde_emu, hhs_fix, hvs_fix, 
-@@ -1836,15 +2108,15 @@ emu emu
+@@ -1836,15 +2109,15 @@ emu emu
  	.ADC_BUS({ADC_SCK,ADC_SDO,ADC_SDI,ADC_CONVST}),
  
  	.DDRAM_CLK(ram_clk),
@@ -763,6 +789,136 @@ index 0000000000000000000000000000000000000000..b926c8d83db2a3595993dae28bdeea87
 +    unit.write_text(mux)
 +    subprocess.run(["iverilog", "-g2012", "-Wall", "-s", "mux_tb", "-o", str(binary), str(unit)], check=True)
 +    subprocess.run(["vvp", str(binary)], check=True)
+diff --git a/tests/run-native-scanout-tests.py b/tests/run-native-scanout-tests.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfc1420c3a290e5e7027d91bc15ecbae5854c021
+--- /dev/null
++++ b/tests/run-native-scanout-tests.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python3
++"""Exercise the native scaler's actual row fetches with GHDL 5 and Verilator 5."""
++
++from pathlib import Path
++import subprocess
++import tempfile
++
++root = Path(__file__).resolve().parents[1]
++top = (root / "sys/sys_top.v").read_text()
++# Keep the real clock divider, memory arbiter, timing mux and port connections.
++bus = top[top.index("wire [28:0] menu_ram_address;"):top.index("wire  [23:0] hdmi_data;")]
++reader = top[top.index("wire [23:0] native_fb_rgb;"):top.index("reg        LFB_EN")]
++signals, instance = reader.split("ascal #(")
++params, ports = instance.split(") native_fb_scaler (")
++generics = []
++for param in params.strip().split(","):
++    name, value = param.strip()[1:-1].split("(")
++    if value.startswith("32'h"):
++        value = 'x"' + value[4:] + '"'
++    else:
++        value = value.strip('"')
++    generics.append(f"-g{name}={value}")
++
++# Give the synthesized VHDL block the same defaults as the mixed-language build.
++bench = r"""
++module scanout;
++    bit clk_vid, reset = 1, active, menu_pal;
++    always #5 clk_vid = ~clk_vid;
++    wire ram_clk = clk_vid, clk_sys = clk_vid, reset_req = reset;
++    wire LFB_EN = active, LFB_NATIVE = active, vga_scaler = 0;
++    wire [31:0] FB_BASE = 32'h22001000;
++    wire [11:0] FB_WIDTH = 352, FB_HEIGHT = menu_pal ? 288 : 240;
++    wire [13:0] FB_STRIDE = 1408;
++    wire [5:0] FB_FMT = 6'b010110;
++    wire [7:0] coef_addr = 0;
++    wire [9:0] coef_data = 0;
++    wire [28:0] ram_address;
++    wire [7:0] ram_burstcount, ram_byteenable;
++    wire ram_read, ram_write;
++    wire [63:0] ram_writedata;
++    bit [63:0] ram_readdata;
++    bit ram_readdatavalid, ram_waitrequest;
++""" + bus + r"""
++    assign menu_ram_read=0, menu_ram_write=0, menu_ram_address=0;
++    assign menu_ram_burstcount=0, menu_ram_writedata=0, menu_ram_byteenable=0;
++""" + signals + r"""
++    ascal native_fb_scaler (
++        .o_border(24'd0), .pal1_clk(1'b0), .pal1_dw(48'd0), .pal1_a(7'd0),
++        .pal1_wr(1'b0), .pal_n(1'b0), .pal2_clk(1'b0), .pal2_dw(24'd0),
++        .pal2_a(8'd0), .pal2_wr(1'b0), .himin(12'd0), .himax(12'd0),
++        .vimin(12'd0), .vimax(12'd0), .bob_deint(1'b0), .vrr(1'b0),
++        .vrrmax(12'd0), .swblack(1'b0), .format(2'b01), .o_vbl(), .o_brd(),
++        .pal1_dr(), .pal2_dr(), .o_lltune(), .i_hdmax(), .i_vdmax(),
++""" + ports + r"""
++
++    // Label each 32-bit pixel by its source row. Reads past the last row
++    // have distinct labels too, so a missing line cannot pass as black.
++    int words, delay_cycles, offset;
++    always @(negedge ram_clk) begin
++        ram_readdatavalid = 0;
++        if (ram_read && !ram_waitrequest) begin
++            if (words != 0 || ram_burstcount != 32) $fatal(1,"Bad burst");
++            words = int'(ram_burstcount);
++            offset = ram_address * 8 - FB_BASE;
++            delay_cycles = 8;
++        end else if (delay_cycles > 0) delay_cycles--;
++        else if (words > 0) begin
++            ram_readdata = {2{32'h500001 + offset / int'(FB_STRIDE)}};
++            ram_readdatavalid = 1;
++            offset += 8;
++            words--;
++        end
++    end
++
++    int x, y, frame;
++    bit vs, de, seen_hsync;
++    always @(posedge clk_vid) if (native_fb_ce) begin
++        // Ignore the reset transition; synchronise to a real vertical blank.
++        if (active && native_fb_hs) seen_hsync = 1;
++        if (vs && !native_fb_vs && seen_hsync) begin
++            if (frame > 0 && y != int'(FB_HEIGHT)) $fatal(1,"Missing lines: %0d", y);
++            if (frame == 2) begin
++                $display("Two frames: %0d source rows in order", y);
++                $finish;
++            end
++            y = 0;
++            frame++;
++        end
++        if (frame > 0 && native_fb_de) begin
++            if (x == 529 && native_fb_rgb !== (24'h500001 + y[23:0]))
++                $fatal(1,"Line %0d has label %h", y, native_fb_rgb);
++            x++;
++        end else if (frame > 0 && de) begin
++            if (x != 1058) $fatal(1,"Active width: %0d", x);
++            x = 0;
++            y++;
++        end
++        de = native_fb_de;
++        vs = native_fb_vs;
++    end
++
++    initial begin
++        menu_pal = $test$plusargs("pal");
++        repeat (8) @(negedge clk_vid);
++        reset = 0;
++        repeat (8) @(negedge clk_vid);
++        active = 1;
++        repeat (8000000) @(posedge clk_vid);
++        $fatal(1,"Frame timeout");
++    end
++endmodule
++"""
++
++with tempfile.TemporaryDirectory(prefix="menu-row-test-") as tmp:
++    work = Path(tmp)
++    (work / "scanout.sv").write_text(bench)
++    with (work / "ascal.v").open("w") as output:
++        subprocess.run(["ghdl", "--synth", "--std=08", "-frelaxed-rules", "--out=verilog",
++                        *generics, str(root / "sys/ascal.vhd"), "-e", "ascal"],
++                       stdout=output, check=True, cwd=work)
++    subprocess.run(["verilator", "--binary", "--timing", "--top-module", "scanout",
++                    "-Wno-fatal", "ascal.v", "scanout.sv"], check=True, cwd=work)
++    for mode in ([], ["+pal"]):
++        subprocess.run([work / "obj_dir/Vscanout", *mode], check=True, cwd=work)
 diff --git a/tests/run-native-timing-tests.py b/tests/run-native-timing-tests.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..6d12ba208e3ff64e8cce1eee5fc08eace52f3209

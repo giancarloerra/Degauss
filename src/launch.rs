@@ -1771,6 +1771,102 @@ mod tests {
                 &[(1, "vhd"), (2, "iso"), (0, "dd")],
             ),
             (
+                "HP9K385",
+                "_Computer/HP9K385",
+                "20261017",
+                &[
+                    ("img", "s", 0),
+                    ("hdv", "s", 0),
+                    ("raw", "s", 0),
+                    ("iso", "s", 2),
+                    ("cue", "s", 2),
+                    ("chd", "s", 2),
+                ],
+                &["boot0.rom", "boot1.rom", "boot2.rom"],
+                &[(1, "img")],
+            ),
+            (
+                "HP9K715",
+                "_Computer/HP9K715",
+                "20261122",
+                &[
+                    ("hda", "s", 0),
+                    ("img", "s", 0),
+                    ("iso", "s", 3),
+                    ("cue", "s", 3),
+                    ("chd", "s", 3),
+                ],
+                &["boot.rom", "hp715.eep"],
+                &[(2, "hda")],
+            ),
+            (
+                "Pippin",
+                "_Console/BandaiPippin",
+                "20261024",
+                &[
+                    ("iso", "s", 4),
+                    ("toast", "s", 4),
+                    ("cue", "s", 4),
+                    ("chd", "s", 4),
+                    ("bin", "s", 4),
+                ],
+                &["boot.rom", "Pippin flash.sav"],
+                &[(0, "hda"), (2, "sav")],
+            ),
+            (
+                "DECAlphaStation200",
+                "_Computer/DECAlphaStation200",
+                "20261113",
+                &[
+                    ("img", "s", 0),
+                    ("hda", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 2),
+                    ("cue", "s", 2),
+                    ("chd", "s", 2),
+                    ("vfd", "s", 3),
+                ],
+                &["boot0.rom", "boot1.rom", "AS200.nvr"],
+                &[(1, "hda"), (3, "img"), (4, "nvr")],
+            ),
+            (
+                "IBMRS6K7248",
+                "_Computer/IBMRS6K7248_90MHz",
+                "20261109",
+                &[
+                    ("img", "s", 0),
+                    ("hda", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 2),
+                    ("cue", "s", 2),
+                    ("chd", "s", 2),
+                    ("bin", "s", 2),
+                    ("ima", "s", 4),
+                    ("vfd", "s", 4),
+                ],
+                &["boot.rom", "IBMRS6K7248_default.nvr"],
+                &[(1, "hda"), (3, "nvr"), (4, "img")],
+            ),
+            (
+                "MacPPC7300",
+                "_Computer/MacPPC7300_OC",
+                "20261113",
+                &[
+                    ("hda", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 4),
+                    ("toast", "s", 4),
+                    ("cue", "s", 4),
+                    ("chd", "s", 4),
+                    ("bin", "s", 4),
+                    ("dsk", "s", 6),
+                    ("img", "s", 6),
+                    ("ima", "s", 6),
+                ],
+                &["boot0.rom", "PRAM.nvr"],
+                &[(1, "hda"), (2, "nvr")],
+            ),
+            (
                 "Amiga",
                 "_Computer/Minimig",
                 "20261205",
@@ -1787,7 +1883,7 @@ mod tests {
                 &[],
             ),
         ]
-            as [(&str, &str, &str, &[Route], &[&str], &[(u8, &str)]); 7]
+            as [(&str, &str, &str, &[Route], &[&str], &[(u8, &str)]); 13]
         {
             let games = root.join("games").join(id);
             let core = root.join(format!("{rbf}_{date}.rbf"));
@@ -1848,6 +1944,40 @@ mod tests {
                 assert_eq!(selection.command, format!("load_core {}\n", path.display()));
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pippin_uses_the_original_computer_core_until_the_console_core_is_installed() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-pippin-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let games = root.join("games/Pippin");
+        std::fs::create_dir_all(&games).unwrap();
+        let disc = games.join("Disc.chd");
+        std::fs::write(&disc, b"disc fixture").unwrap();
+        let system = shipped_system("Pippin", vec![games]);
+        for folder in ["_Computer", "_Console"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            let rbf = format!("{folder}/BandaiPippin");
+            std::fs::write(root.join(format!("{rbf}_20261024.rbf")), b"core fixture").unwrap();
+            let selection = plan_with_selections(
+                &system,
+                &disc,
+                &root.join("handoff.mgl"),
+                &root,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                selection.mgl.contains(&format!("<rbf>{rbf}</rbf>")),
+                "{}",
+                selection.mgl
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }

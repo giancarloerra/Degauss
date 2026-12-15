@@ -13,6 +13,8 @@ Quartus version: 17.0.2 Build 602 Lite Edition
 The Menu retains the upstream 100 MHz clock. The private native framebuffer
 advances once every five cycles, preserving its 20 MHz D161 timing units
 for existing Main executables and custom modelines.
+Only the private reader counts horizontal sync on pixel-enable cycles,
+so each output line advances the framebuffer once.
 The stock and private readers are mutually exclusive on the DDR port.
 
 The corresponding patched source archive is attached to the Degauss release
