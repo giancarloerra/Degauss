@@ -1247,11 +1247,6 @@ fn favorite_profile_slots(
                 } else {
                     input
                 };
-                let old = if detect_source {
-                    rule_for(source, input)?
-                } else {
-                    declared
-                };
                 let new = rule_for(target, input)?;
                 let kind = get("type").ok_or_else(|| {
                     DegaussError::malformed("favourite MGL", path, "missing file type".to_string())
@@ -1259,8 +1254,15 @@ fn favorite_profile_slots(
                 let index = get("index").ok_or_else(|| {
                     DegaussError::malformed("favourite MGL", path, "missing file index".to_string())
                 })?;
-                let old_index = old.index.to_string();
-                if kind.value.as_ref() != old.kind || index.value.as_ref() != old_index {
+                // Older favourites used the first declared slot. Apple disks
+                // can also have a primary slot inferred from the image.
+                let matches_slot = |rule: &LaunchRule| {
+                    kind.value.as_ref() == rule.kind
+                        && index.value.as_ref() == rule.index.to_string()
+                };
+                if !(matches_slot(declared)
+                    || (detect_source && matches_slot(rule_for(source, input)?)))
+                {
                     // An explicit secondary drive/cartridge is not the primary
                     // slot declared by this profile, so it cannot be guessed.
                     if source.rbf != target.rbf || source.setname != target.setname {
@@ -2780,7 +2782,20 @@ mod tests {
                 favorite_profile_slots(&converted, &favourite, &target, &source, &target);
             let absolute = favorite_mgl(&target, &disk).unwrap().unwrap();
             let restored = favorite_profile_slots(&absolute, &favourite, &target, &source, &target);
+            // A 1.3.4 favourite still names the declared first slot, even
+            // when a current frontend would choose a different drive.
+            let mut alternate = source.clone();
+            alternate.rbf = "_Computer/Custom".into();
+            let legacy = favorite_profile_slots(&xml, &favourite, &target, &alternate, &target);
+            if id == "AppleIIGS" {
+                let secondary = xml.replace("index=\"0\"", "index=\"5\"");
+                assert!(favorite_profile_slots(
+                    &secondary, &favourite, &target, &alternate, &target
+                )
+                .is_err());
+            }
             std::fs::remove_file(disk).unwrap();
+            assert_eq!(legacy.unwrap(), xml);
             assert_eq!(relative.unwrap(), xml);
             assert_eq!(
                 restored.unwrap(),
