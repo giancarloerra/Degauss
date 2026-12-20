@@ -2454,6 +2454,7 @@ extensions = ["md", "bin"]
                 "MegaDuck",
                 "NeoGeoPocket",
                 "NeoGeoPocketColor",
+                "NGage",
                 "PocketChallengeV2",
                 "PokemonMini",
                 "PocketStation",

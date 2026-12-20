@@ -47,6 +47,8 @@ jobs:
           python3 tests/degauss_native_scripts_test.py
           python3 tests/run-degauss-core-menu-tests.py
           python3 tests/run-degauss-mgl-page-tests.py
+          python3 tests/run-degauss-shadow-mask-tests.py
+          python3 tests/run-degauss-iigs-tests.py
           python3 tests/run-degauss-crt-only-tests.py
           python3 tests/run-degauss-analog-timing-tests.py
       - name: Replay the pinned RA integration without producing release assets
@@ -65,6 +67,9 @@ jobs:
           patch --fuzz=0 -p1 < ../support/ra-main/controller.patch
           patch --fuzz=0 -p1 < ../support/ra-main/mgl-pages.patch
           patch --fuzz=0 -p1 < ../support/ra-main/crt-only.patch
+          patch --fuzz=0 -p1 < ../support/ra-main/media.patch
+          python3 tests/run-degauss-media-tests.py
+          python3 tests/run-degauss-shadow-mask-tests.py
           python3 tests/run-degauss-controls-tests.py
           bash tests/run-degauss-shortcut-tests.sh
           python3 tests/run-ra-controller-tests.py

@@ -797,6 +797,9 @@ fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule>
             scsi
         });
     }
+    if let Some(rule) = apple_disk_rule(system, game)? {
+        return Ok(rule);
+    }
     system
         .rule_for(game)
         .or_else(|| crate::neogeo::romset_rule(system))
@@ -860,12 +863,137 @@ fn msx1_extra_family(
     Ok(Some(family))
 }
 
-fn mac_iici_floppy_image(path: &Path) -> Result<bool> {
+/// Only interpret ambiguous media for the stock Apple cores and only when
+/// the catalogue actually declares both drives. Single-slot overrides stay fixed.
+fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&'a LaunchRule>> {
+    let core = crate::systems::undated_core_stem(&system.rbf);
+    let lisa = core.eq_ignore_ascii_case("_Computer/Apple-Lisa");
+    if !lisa && !core.eq_ignore_ascii_case("_Computer/Apple-IIgs") {
+        return Ok(None);
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return Ok(None);
+    };
+    let shared: &[&str] = if lisa {
+        &["img", "image"]
+    } else {
+        &["po", "2mg", "dsk", "woz"]
+    };
+    if !shared.iter().any(|name| ext.eq_ignore_ascii_case(name)) {
+        return Ok(None);
+    }
+    let mut candidates = system
+        .launch
+        .iter()
+        .filter(|r| r.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)));
+    let Some(first) = candidates.next() else {
+        return Ok(None);
+    };
+    if first.rbf.is_some() || !first.kind.eq_ignore_ascii_case("s") || candidates.next().is_none() {
+        return Ok(None);
+    }
+    let (size, head) = disk_header::<128>(path)?;
+    let slot = if lisa {
+        // Raw, untagged and tagged Disk Copy 4.2 sizes, including padded Twiggy.
+        match size {
+            409600 | 409684 | 419284 | 819200 | 819284 | 838484 | 871424 | 871508 | 891932
+            | 892928 => 1,
+            _ if size > 0 && size % 532 == 0 && size / 532 <= 16_777_214 => 0,
+            _ => {
+                return Err(DegaussError::unsupported(
+                    "Lisa image",
+                    "expected a Sony or Twiggy floppy or a 532-byte-block ProFile disk",
+                ))
+            }
+        }
+    } else {
+        iigs_slot(&head, size, ext)?
+    };
+    system
+        .launch
+        .iter()
+        .find(|rule| {
+            rule.index == slot
+                && rule.rbf.is_none()
+                && rule.kind.eq_ignore_ascii_case("s")
+                && rule.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            DegaussError::unsupported("Apple disk", format!("no S{slot} rule for .{ext}"))
+        })
+}
+
+// Match Main’s 128-byte IIgs format probe, including 2IMG lengths given as blocks.
+fn iigs_slot(head: &[u8; 128], size: u64, ext: &str) -> Result<u8> {
+    let le = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as u64;
+    let bad = || {
+        DegaussError::unsupported(
+            "Apple IIGS image",
+            "unrecognised disk layout for this drive",
+        )
+    };
+    if head.starts_with(b"WOZ1") || head.starts_with(b"WOZ2") {
+        let mut at = 12;
+        while at + 8 <= head.len() && (at + 8) as u64 <= size {
+            let len = le(at + 4);
+            if len > size - (at + 8) as u64 {
+                return Err(bad());
+            }
+            if &head[at..at + 4] == b"INFO" && len >= 2 {
+                return match head.get(at + 9) {
+                    Some(1) => Ok(3),
+                    Some(2) => Ok(2),
+                    _ => Err(bad()),
+                };
+            }
+            if len > head.len() as u64 {
+                break;
+            }
+            at += 8 + len as usize;
+        }
+        return Err(bad());
+    }
+    if ext.eq_ignore_ascii_case("woz") {
+        return Err(bad());
+    }
+    let data = if head.starts_with(b"2IMG") {
+        let bytes = if le(28) == 0 { le(20) * 512 } else { le(28) };
+        if head[8..10] != [64, 0] || le(24) < 64 || le(24) + bytes > size {
+            return Err(bad());
+        }
+        match (le(12), bytes) {
+            (2, 232960) | (0 | 1, 143360) => return Ok(3),
+            (1, length) => length,
+            _ => return Err(bad()),
+        }
+    } else {
+        let dc_len = u32::from_be_bytes(head[64..68].try_into().unwrap()) as u64;
+        let tags = u32::from_be_bytes(head[68..72].try_into().unwrap()) as u64;
+        if head[0] <= 63
+            && head[82..84] == [1, 0]
+            && dc_len != 0
+            && dc_len.is_multiple_of(512)
+            && tags.is_multiple_of(12)
+            && dc_len + tags + 84 == size
+        {
+            dc_len
+        } else {
+            size
+        }
+    };
+    match data {
+        819200 => Ok(2),
+        143360 | 232960 => Ok(3),
+        length if length > 0 && length % 512 == 0 && !ext.eq_ignore_ascii_case("dsk") => Ok(0),
+        _ => Err(bad()),
+    }
+}
+
+/// Read only the drive-identification bytes. Keep the same ZIP handling as Mac IIci.
+fn disk_header<const N: usize>(path: &Path) -> Result<(u64, [u8; N])> {
     use std::io::Read;
-    // se30_flp_loader supports four raw sizes and an 84-byte DiskCopy 4.2
-    // header. Plain hard-disk images may share the .img extension.
-    const RAW: [u64; 4] = [409600, 819200, 737280, 1474560];
-    let mut h = [0u8; 84];
+    let mut h = [0u8; N];
     let size = if let Some((archive, _)) = crate::zip::split_member_path(path) {
         let entry = crate::zip::validate_member_for_launch(path)?;
         // A partitioned hard disk can have exactly the size of a raw floppy.
@@ -881,31 +1009,37 @@ fn mac_iici_floppy_image(path: &Path) -> Result<bool> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| DegaussError::io("opening zipped Mac IIci header", path, e))?;
+            .map_err(|e| DegaussError::io("opening zipped disk header", path, e))?;
         let read = child
             .stdout
             .take()
             .expect("piped stdout")
-            .read_exact(&mut h);
+            .read_exact(&mut h[..entry.size.min(N as u64) as usize]);
         let _ = child.kill();
         child
             .wait()
-            .map_err(|e| DegaussError::io("closing zipped Mac IIci header", path, e))?;
-        read.map_err(|e| DegaussError::io("reading zipped Mac IIci header", path, e))?;
+            .map_err(|e| DegaussError::io("closing zipped disk header", path, e))?;
+        read.map_err(|e| DegaussError::io("reading zipped disk header", path, e))?;
         entry.size
     } else {
         let mut f = std::fs::File::open(path)
-            .map_err(|e| DegaussError::io("opening Mac IIci image", path, e))?;
+            .map_err(|e| DegaussError::io("opening disk image", path, e))?;
         let size = f
             .metadata()
-            .map_err(|e| DegaussError::io("reading Mac IIci image size", path, e))?
+            .map_err(|e| DegaussError::io("reading disk image size", path, e))?
             .len();
-        if size >= 84 {
-            f.read_exact(&mut h)
-                .map_err(|e| DegaussError::io("reading Mac IIci image header", path, e))?;
-        }
+        f.read_exact(&mut h[..size.min(N as u64) as usize])
+            .map_err(|e| DegaussError::io("reading disk image header", path, e))?;
         size
     };
+    Ok((size, h))
+}
+
+fn mac_iici_floppy_image(path: &Path) -> Result<bool> {
+    // se30_flp_loader supports four raw sizes and an 84-byte DiskCopy 4.2
+    // header. Plain hard-disk images may share the .img extension.
+    const RAW: [u64; 4] = [409600, 819200, 737280, 1474560];
+    let (size, h) = disk_header::<84>(path)?;
     if size < 84 {
         return Err(DegaussError::unsupported(
             "Mac IIci image",
@@ -1715,6 +1849,39 @@ mod tests {
         type Route = (&'static str, &'static str, u8);
         for (id, rbf, date, routes, support, explicit) in [
             (
+                "NGage",
+                "_Console/NGage",
+                "20261216",
+                &[
+                    ("mmc", "s", 4),
+                    ("img", "s", 4),
+                    ("bin", "s", 4),
+                    ("vhd", "s", 4),
+                ][..],
+                &[
+                    "boot0.rom",
+                    "boot1.rom",
+                    "BOOT0.VHD",
+                    "boot1.vhd",
+                    "C.VHD",
+                    "pmm.vhd",
+                ][..],
+                &[(0, "vhd"), (1, "vhd"), (4, "mmc")][..],
+            ),
+            (
+                "PCAT-286",
+                "_Computer/PCAT-286",
+                "20261117",
+                &[
+                    ("img", "s", 0),
+                    ("ima", "s", 0),
+                    ("vfd", "s", 0),
+                    ("vhd", "s", 2),
+                ],
+                &["boot0.rom", "boot3.rom"],
+                &[(1, "img"), (3, "vhd")],
+            ),
+            (
                 "EXL100",
                 "_Computer/EXL100",
                 "20261202",
@@ -1883,7 +2050,7 @@ mod tests {
                 &[],
             ),
         ]
-            as [(&str, &str, &str, &[Route], &[&str], &[(u8, &str)]); 13]
+            as [(&str, &str, &str, &[Route], &[&str], &[(u8, &str)]); 15]
         {
             let games = root.join("games").join(id);
             let core = root.join(format!("{rbf}_{date}.rbf"));
@@ -2533,6 +2700,83 @@ mod tests {
         assert_eq!(shown.summary(&library.start()).games, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn apple_disk_layout_drives_launch_and_favourite_without_overriding_custom_slots() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "degauss-apple-disks-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let iigs = shipped_system("AppleIIGS", vec![root.clone()]);
+        let lisa = shipped_system("AppleLisa", vec![root.clone()]);
+        let check = |system: &SystemConfig, name: &str, size: u64, data: &[u8], drive: u8| {
+            let path = root.join(name);
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.write_all(data).unwrap();
+            file.set_len(size).unwrap();
+            assert!(system.accepts(&path), "{name}");
+            let launch = plan(system, &path, &root.join("send.mgl")).unwrap();
+            for xml in [launch.mgl, favorite_mgl(system, &path).unwrap().unwrap()] {
+                assert!(
+                    xml.contains(&format!("type=\"s\" index=\"{drive}\"")),
+                    "{name}: {xml}"
+                );
+            }
+        };
+        for ext in ["img", "image"] {
+            let name = format!("Lisa.{ext}");
+            check(&lisa, &name, 9728 * 532, &[], 0);
+            for size in [
+                409600, 409684, 419284, 819200, 819284, 838484, 871424, 871508, 891932, 892928,
+            ] {
+                check(&lisa, &name, size, &[], 1);
+            }
+        }
+        for ext in ["dc", "dc4", "dc42", "dsk"] {
+            check(&lisa, &format!("Lisa.{ext}"), 419284, &[], 1);
+        }
+        check(&lisa, "Disk.vhd", 9728 * 532, &[], 0);
+        for ext in ["po", "dsk"] {
+            let name = format!("IIgs.{ext}");
+            check(&iigs, &name, 819200, &[], 2);
+            check(&iigs, &name, 143360, &[], 3);
+        }
+        for ext in ["po", "hdv", "iso", "img"] {
+            check(&iigs, &format!("Volume.{ext}"), 5242880, &[], 0);
+        }
+        let mut h = [0u8; 128];
+        h[..4].copy_from_slice(b"2IMG");
+        h[8] = 64;
+        h[24] = 64;
+        for (kind, len, slot) in [
+            (0, 143360u32, 3),
+            (2, 232960, 3),
+            (1, 819200, 2),
+            (1, 5 * 1024 * 1024, 0),
+        ] {
+            h[12] = kind;
+            h[28..32].copy_from_slice(&len.to_le_bytes());
+            check(&iigs, "IIgs.2mg", 64 + u64::from(len), &h, slot);
+        }
+        h[20..24].copy_from_slice(&1600u32.to_le_bytes());
+        h[28..32].fill(0);
+        check(&iigs, "IIgs.2mg", 819264, &h, 2);
+        assert!(iigs_slot(&h, 150, "2mg").is_err());
+        for (disk_type, index) in [(1, 3), (2, 2)] {
+            let mut w = [0u8; 128];
+            w[..4].copy_from_slice(b"WOZ2");
+            w[12..16].copy_from_slice(b"INFO");
+            w[16] = 60;
+            w[21] = disk_type;
+            check(&iigs, "IIgs.WOZ", 819200, &w, index);
+        }
+        let mut old = iigs.clone();
+        old.launch.retain(|r| r.index == 0);
+        check(&old, "custom.po", 819200, &[], 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn mac_iici_img_role_uses_native_floppy_geometry_and_scsi_signature() {
         use std::io::Write;

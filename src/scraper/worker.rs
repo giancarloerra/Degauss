@@ -509,6 +509,7 @@ fn run_search(
         return;
     }
     let result = (|| {
+        let term = super::api::SearchTerm::manual(&request.term)?;
         if request.term.trim().is_empty() {
             return Err(Error::new(
                 ErrorKind::Configuration,
@@ -629,7 +630,7 @@ fn run_search(
             },
             || {
                 let reservation = limits.reserve_possible_failure()?;
-                let result = client.search(request.system_id, request.term.trim());
+                let result = client.search(request.system_id, term);
                 if let Ok(response) = &result {
                     reservation.finish(response.server_miss);
                 }
@@ -4850,6 +4851,12 @@ mod tests {
             _limit: u64,
         ) -> Result<HttpResponse> {
             let body = match endpoint {
+                "jeuInfos.php" => {
+                    assert!(params.iter().any(|(k, v)| k == "gameid" && v == "114416"));
+                    assert!(params.iter().any(|(k, v)| k == "systemeid" && v == "66"));
+                    assert!(!params.iter().any(|(k, _)| k == "recherche"));
+                    "<Data><jeu id='114416'><systeme id='66'>Commodore 64</systeme><noms><nom region='wor'>M.U.L.E.</nom></noms></jeu></Data>"
+                }
                 "ssuserInfos.php" => "<Data><ssuser><niveau>1</niveau><maxthreads>2</maxthreads><maxdownloadspeed>256</maxdownloadspeed><requeststoday>0</requeststoday><requestskotoday>0</requestskotoday><maxrequestspermin>60</maxrequestspermin><maxrequestsperday>20</maxrequestsperday><maxrequestskoperday>20</maxrequestskoperday></ssuser></Data>",
                 "jeuRecherche.php" => match params
                     .iter()
@@ -4918,6 +4925,38 @@ mod tests {
         assert_eq!(account.unwrap().max_download_speed, Some(256));
         assert_eq!(requests_started, 2, "account preflight plus search");
         assert_eq!(failed_searches, 0);
+    }
+
+    #[test]
+    fn manual_id_uses_game_info_and_the_same_account_limits_as_title_search() {
+        let request = SearchRequest {
+            cache_dir: std::env::temp_dir().join("degauss-scraper-id-search-cache"),
+            system_id: 66,
+            term: "id:114416".into(),
+            settings: settings(ImagePolicy::Off),
+            developer: Some(DeveloperCredentials {
+                developer_id: "developer".into(),
+                developer_password: "private".into(),
+            }),
+        };
+        let job = start_search_with_transport(
+            request,
+            Arc::new(SearchMock),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let SearchEvent::Finished {
+            matches,
+            requests_started,
+            failed_searches,
+            ..
+        } = finish_search(job)
+        else {
+            panic!("manual ID search did not finish");
+        };
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "M.U.L.E.");
+        assert_eq!((requests_started, failed_searches), (2, 0));
     }
 
     #[test]

@@ -307,6 +307,17 @@ impl SystemConfig {
             return false;
         };
         let ext = ext.to_ascii_lowercase();
+        // N-Gage firmware profiles keep C: and PMM next to playable MMC images.
+        if ext == "vhd"
+            && path.file_name().is_some_and(|name| {
+                ["boot0.vhd", "boot1.vhd", "c.vhd", "pmm.vhd"]
+                    .iter()
+                    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            })
+            && crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Console/NGage")
+        {
+            return false;
+        }
         if self.is_sc3000()
             && path.file_name().is_some_and(|name| {
                 ["boot0.rom", "boot1.rom", "blank_tape_15min.bit"]

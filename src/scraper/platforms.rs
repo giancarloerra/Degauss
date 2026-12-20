@@ -24,6 +24,7 @@ fn built_in(system: &str) -> Option<u32> {
         "Amstrad" => 65,
         "AppleII" => 86,
         "AppleIIGS" => 217,
+        "NGage" => 30,
         // ScreenScraper calls the shared Tandy MC-10 / Matra Alice family
         // "Alice" and lists Degauss's .c10 format for it.
         "AliceMC10" => 311,
@@ -269,6 +270,7 @@ mod tests {
             "P2000T",
             "PC6001",
             "PC8001",
+            "PCAT-286",
             "PCFX",
             "PCXT",
             "PCjr",

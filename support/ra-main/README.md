@@ -77,6 +77,9 @@ selectors follow normal Main's handling. A visible but disabled match is
 skipped. Existing SNES and NES launchers that target the first loader with
 a different slot number continue to work without edits or a library rebuild.
 
+The `media.patch` brings PC/AT 286 disk handling, the additional Apple IIGS
+drives and the shadow mask whitespace check into line with Standard Main.
+
 The `crt-only.patch` implements the same `degauss_crt_only` option as Standard
 Main, while leaving RetroAchievements Main's normal HDMI reconnect and
 core handling in place outside Degauss.
