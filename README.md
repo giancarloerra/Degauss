@@ -1146,7 +1146,7 @@ The catalogue alone does not provide the new disk handling.
 | Nokia N-Gage / QD | MMC card images (`.mmc`, `.img`, `.bin`, `.vhd`) in `games/NGage`. The C: and PMM drives and startup ROMs are not games. [Firmware profiles](https://github.com/MiSTer-devel/NGage_MiSTer/blob/21cc1fa45840eb3191cedd5b925174ea81f286f8/docs/FIRMWARE-PROFILES.md) |
 | PC/AT 286 | Floppies (`.img`, `.ima`, `.vfd`) and IDE disks (`.vhd`) in `games/PCAT-286`. Use an MGL for drive B, a second IDE disk or custom BIOS files. |
 | Apple Lisa | ProFile disks and Sony or lower Twiggy floppies in `games/Apple-Lisa` or `games/LISA`. Before mounting an experimental 800K Sony disk, select A8 and the 800K drive in the core and apply the settings. For Twiggy, apply I/O ROM 40 first. [Lisa disk formats](https://github.com/MiSTer-devel/Apple-Lisa_MiSTer/blob/ffbb18a22056543a54e60b53961113c7862a9944/README.md#L44-L94) |
-| Apple IIGS | Add SmartPort `.iso` and `.img` files in `games/Apple-IIgs`. Degauss checks the disk layout for `.po`, `.2mg`, `.dsk` and `.woz`. Use an MGL for extra floppy or SmartPort drives on the updated core. |
+| Apple IIGS | Add SmartPort `.iso` and `.img` files in `games/Apple-IIgs`. Degauss checks the disk layout for `.po`, `.2mg`, `.dsk` and `.woz`. Use an MGL for extra floppy or SmartPort drives on the updated core. Use a different writable disk image for each drive. |
 
 Degauss 1.3.3 includes HP 9000 Model 385 and 715/64, Bandai Pippin, DEC AlphaStation 200,
 IBM RS/6000 7248 and Power Macintosh 7300. On 1.3.2, [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
