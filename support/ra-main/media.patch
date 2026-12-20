@@ -101,18 +101,19 @@ index 6d05834..8ed729f 100644
  				}
  				break;
 diff --git a/support/a2/iigs_disk.cpp b/support/a2/iigs_disk.cpp
-index 7b0bac6..5639919 100644
+index 7b0bac6..1cf11f5 100644
 --- a/support/a2/iigs_disk.cpp
 +++ b/support/a2/iigs_disk.cpp
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  #include <stdlib.h>
  #include <string.h>
  #include <strings.h>
 +#include <sys/stat.h>
++#include <unistd.h>
  
  #include "../../file_io.h"
  #include "../../user_io.h"
-@@ -20,18 +21,20 @@ static int        g_mode[16]    = {};
+@@ -20,18 +22,20 @@ static int        g_mode[16]    = {};
  static int64_t    g_hdr_off[16]  = {};
  static uint8_t   *g_woz[16]      = {};
  static size_t     g_woz_sz[16]   = {};
@@ -138,7 +139,7 @@ index 7b0bac6..5639919 100644
  	return -1;
  }
  
-@@ -57,6 +60,7 @@ void iigs_unmount(int index)
+@@ -57,6 +61,7 @@ void iigs_unmount(int index)
  	g_hdr_off[index] = 0;
  	g_mode[index] = 0;
  	g_wb_ok[index] = 0;
@@ -146,7 +147,7 @@ index 7b0bac6..5639919 100644
  	g_wb_kind[index] = 0;
  	g_wb_off[index] = 0;
  	g_wb_order[index] = 0;
-@@ -138,6 +142,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
+@@ -138,6 +143,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
  	return woz;
  }
  
@@ -174,7 +175,7 @@ index 7b0bac6..5639919 100644
  int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  {
  	if (!iigs_is_core()) return IIGS_PASSTHRU;
-@@ -156,10 +181,15 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -156,13 +182,26 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	const char *dot = strrchr(name, '.');
  	const char *ext = dot ? dot + 1 : NULL;
  	int wt     = woz_disk_type(head, f->size);
@@ -192,7 +193,18 @@ index 7b0bac6..5639919 100644
  
  	if (kind == 0) {
  		// ----- hard-disk slot: permissive (any ProDOS-order block image) -----
-@@ -171,12 +201,20 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
++		if (!is_2mg && !is_dc42 && !is_nib && wt <= 0 && f->size == A2_NIB_IMAGE_SIZE) {
++			size_t size = 0;
++			uint8_t *raw = read_all(f, &size);
++			if (!raw) { reject("Could not read the disk image."); return IIGS_REJECT; }
++			bool nib = a2_iigs_has_nib_sector(raw, size);
++			free(raw);
++			if (nib) { reject("NIB floppy detected. Use a 5.25\" drive."); return IIGS_REJECT; }
++		}
+ 		if (wt > 0)   { reject("Hard-disk slot needs a ProDOS block image, not a WOZ floppy."); return IIGS_REJECT; }
+ 		if (is_nib)   { reject("Hard-disk slot needs a ProDOS block image, not a .nib floppy."); return IIGS_REJECT; }
+ 		if (is_2mg && m.format != 1) { reject("This 2MG is DOS/NIB order; not a ProDOS hard-disk image."); return IIGS_REJECT; }
+@@ -171,12 +210,20 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  		int64_t off = 0;
  		if (is_2mg)       off = m.data_offset;
  		else if (is_dc42) off = 84;
@@ -216,7 +228,7 @@ index 7b0bac6..5639919 100644
  		printf("IIgs: HDD slot %d, header offset %lld, payload %lld bytes\n",
  		       index, (long long)off, (long long)f->size);
  		return IIGS_HANDLED;
-@@ -212,6 +250,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -212,6 +259,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  			return IIGS_HANDLED;
  		}
  
@@ -225,7 +237,7 @@ index 7b0bac6..5639919 100644
  		return IIGS_PASSTHRU;   // native WOZ on a real file: serve directly
  	}
  
-@@ -244,7 +284,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -244,7 +293,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	} else {
  		wb_ok = 1; if (kind == 2) wb_order = 0;                   // raw .po(800K) / .do / .dsk
  	}
@@ -238,7 +250,7 @@ index 7b0bac6..5639919 100644
  
  	size_t woz_sz = 0;
  	uint8_t *woz = build_woz(kind, ext, raw, raw_len, &woz_sz);
-@@ -265,6 +309,14 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -265,6 +318,14 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	return IIGS_HANDLED;
  }
  
@@ -253,7 +265,7 @@ index 7b0bac6..5639919 100644
  void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
  {
  	uint8_t chunk[512];
-@@ -273,9 +325,11 @@ void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -273,9 +334,11 @@ void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
  		if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(chunk, g_woz[disk] + off, 512);
  		else memset(chunk, 0, 512);
  	} else {
@@ -268,7 +280,7 @@ index 7b0bac6..5639919 100644
  	}
  	EnableIO();
  	spi_w(UIO_SECTOR_RD | ack);
-@@ -291,10 +345,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -291,10 +354,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  	spi_block_read(chunk, user_io_get_width(), 512);
  	DisableIO();
  
@@ -291,7 +303,7 @@ index 7b0bac6..5639919 100644
  		return;
  	}
  
-@@ -302,23 +365,41 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -302,23 +374,49 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  	// supported) decode the affected track and persist it to the source image.
  	uint64_t off = lba * 512;
  	if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(g_woz[disk] + off, chunk, 512);
@@ -312,13 +324,21 @@ index 7b0bac6..5639919 100644
 +		return false;
 +	};
 +	auto save = [&](int64_t offset, uint8_t *data, int length) {
-+		bool saved = FileSeek(f, g_wb_off[disk] + offset, SEEK_SET) &&
-+		             FileWriteAdv(f, data, length) == length && !ferror(f->filp);
-+		if (!saved && f->filp) clearerr(f->filp);
-+		if (!saved && !g_save_failed[disk]) {
++		offset += g_wb_off[disk];
++		// IIgs writes a decoded track. A short write must not leave a
++		// partially updated track on eject. Preserve the overwritten prefix.
++		static uint8_t before[A2_NIB_TRACK_SIZE];
++		const int fd = f->filp ? fileno(f->filp) : -1;
++		ssize_t written = -1;
++		if (fd >= 0 && length > 0 && length <= (int)sizeof(before) &&
++		    pread64(fd, before, length, offset) == length)
++			written = pwrite64(fd, data, length, offset);
++		if (written > 0 && written < length && pwrite64(fd, before, written, offset) != written) {
++			InfoMessage("Could not restore the floppy track. Check the disk image.", 5000, "Disk write failed");
++		} else if (written != length && !g_save_failed[disk]) {
 +			InfoMessage("Could not write the floppy image. Check storage.", 5000, "Disk write failed");
 +		}
-+		g_save_failed[disk] = !saved;
++		g_save_failed[disk] = written != length;
 +	};
 +
  	if (g_wb_kind[disk] == 1) {
@@ -339,7 +359,7 @@ index 7b0bac6..5639919 100644
  			static const int D2P[16] = { 0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15 };
  			uint8_t out[A2_TRACK_SIZE];
  			const uint8_t *src = dsk + (size_t)t * A2_TRACK_SIZE;
-@@ -326,8 +407,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -326,8 +424,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  				for (int s = 0; s < 16; s++) memcpy(out + D2P[s] * 256, src + s * 256, 256);
  			else
  				memcpy(out, src, A2_TRACK_SIZE);
@@ -350,7 +370,7 @@ index 7b0bac6..5639919 100644
  	}
  }
 diff --git a/support/a2/iigs_fmt.cpp b/support/a2/iigs_fmt.cpp
-index 2ed4328..6610cb2 100644
+index 2ed4328..0523983 100644
 --- a/support/a2/iigs_fmt.cpp
 +++ b/support/a2/iigs_fmt.cpp
 @@ -233,9 +233,10 @@ static const uint8_t gcr6_table[0x40] = {
@@ -441,7 +461,27 @@ index 2ed4328..6610cb2 100644
  				memcpy(dt + soft_interleave[s] * A2_SECTOR_SIZE, sec, A2_SECTOR_SIZE);
  				got++;
  			}
-@@ -539,7 +551,7 @@ int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8
+@@ -391,6 +403,19 @@ static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt)
+ 	return got;
+ }
+ 
++// An unheadered 455-block disk may be a NIB renamed with a raw-image suffix.
++int a2_iigs_has_nib_sector(const uint8_t *nib, size_t size)
++{
++	if (size != A2_NIB_IMAGE_SIZE) return 0;
++	uint8_t data[A2_SECTOR_SIZE];
++	for (int i = 0; i < A2_TRACKS_525; ++i) {
++		int tr, sector;
++		if (parse_nib_sector(nib + i * A2_NIB_TRACK_SIZE, A2_NIB_TRACK_SIZE,
++		                     data, &tr, &sector, i) && sector < A2_SECTORS_PER_TRACK) return 1;
++	}
++	return 0;
++}
++
+ int a2_nib_to_dsk(uint8_t *dsk, const uint8_t *nib)
+ {
+ 	int ok = 1;
+@@ -539,7 +564,7 @@ int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8
  	if (block_cnt == 0) return 0;
  	size_t off = (size_t)start_block * A2_BLOCK_SIZE;
  	if (off + A2_NIB_TRACK_SIZE > woz_size) return 0;
@@ -450,7 +490,7 @@ index 2ed4328..6610cb2 100644
  }
  
  // Map a WOZ file LBA (512-block index) to its track index, or -1 (header/unmapped).
-@@ -668,7 +680,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
+@@ -668,7 +693,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
  	bw_62(w, chk[0]);
  }
  
@@ -460,7 +500,7 @@ index 2ed4328..6610cb2 100644
  static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
  {
  	uint8_t s0[175], s1[175], s2[175];
-@@ -705,6 +718,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
+@@ -705,6 +731,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
  		if (chk[1] >= 0x100) { chk[0]++; chk[1] &= 0xff; }
  		data[di++] = v2;
  	}
@@ -471,7 +511,7 @@ index 2ed4328..6610cb2 100644
  	memcpy(out512, data + TAG35, 512);
  	return 1;
  }
-@@ -857,21 +874,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
+@@ -857,21 +887,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
  	int base = base_block_of_track(nt);
  	int want = sectors_per_region_35[region_of_track(nt)];
  	int got = 0;
@@ -498,6 +538,18 @@ index 2ed4328..6610cb2 100644
  		} else {
  			i++;
  		}
+diff --git a/support/a2/iigs_fmt.h b/support/a2/iigs_fmt.h
+index 53ab2a1..cdf2552 100644
+--- a/support/a2/iigs_fmt.h
++++ b/support/a2/iigs_fmt.h
+@@ -97,6 +97,7 @@ void a2_prodos_to_dos(uint8_t *dst, const uint8_t *src);
+ // dsk is 143360 bytes in DOS order; nib is 232960 bytes. Ported from the live
+ // dsk2nib_lib.cpp path so encode/decode are exact inverses.
+ void a2_dsk_to_nib(uint8_t *nib, const uint8_t *dsk);
++int  a2_iigs_has_nib_sector(const uint8_t *nib, size_t size);
+ int  a2_nib_to_dsk(uint8_t *dsk, const uint8_t *nib);   // 1 if all tracks parsed
+ 
+ // ---- 5.25" "easy WOZ" (DOS-order DSK <-> WOZ2) ----
 diff --git a/support/x86/x86.cpp b/support/x86/x86.cpp
 index 85621ce..5a25b92 100644
 --- a/support/x86/x86.cpp
@@ -542,10 +594,10 @@ index 4116bc9..5e05f39 100644
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..f9b7fa6
+index 0000000..e810a46
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,408 @@
 +#!/usr/bin/env python3
 +"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
 +
@@ -619,6 +671,8 @@ index 0000000..f9b7fa6
 +#include <cerrno>
 +#include <vector>
 +#include <sys/stat.h>
++#include <sys/resource.h>
++#include <csignal>
 +#include "support/a2/iigs_disk.cpp"
 +static fileTYPE slots[16];
 +static const uint8_t *transfer;
@@ -782,6 +836,14 @@ index 0000000..f9b7fa6
 +    // Raw HDV / PO may be exactly 455 blocks. A 2MG with trailing
 +    // metadata can have the same total size as a 5.25-inch NIB.
 +    std::vector<uint8_t> sized(A2_NIB_IMAGE_SIZE), blocks(454*512);
++    std::vector<uint8_t> plain(A2_525_IMAGE_SIZE), mislabeled(A2_NIB_IMAGE_SIZE);
++    a2_dsk_to_nib(mislabeled.data(),plain.data());
++    FILE *mis=fopen("floppy.po","wb"); assert(mis);
++    assert(fwrite(mislabeled.data(),1,mislabeled.size(),mis)==mislabeled.size()); fclose(mis);
++    for (int slot:{0,1,7,8}) {
++        assert(mount_disk(slot,"floppy.po",rw)==IIGS_REJECT);
++        eject(slot);
++    }
 +    for (const char *path:{"disk.hdv","disk.po","disk.2mg"}) {
 +        if(!strcmp(path,"disk.2mg"))
 +            assert(twomg_build(sized.data(),sized.size(),blocks.data(),blocks.size(),1)==64+blocks.size());
@@ -898,6 +960,26 @@ index 0000000..f9b7fa6
 +        warnings=0;
 +        write_track(b,big,0,71,name);
 +        assert(!warnings && byte_at(name,0)==71);
++        // Stop the write after 181 bytes. Even without a retry, a fresh
++        // reader must see the entire original track, not a mixed image.
++        std::vector<uint8_t> before(big?12*512:A2_TRACK_SIZE), after(before.size());
++        f=fopen(name,"rb"); assert(f);
++        assert(fread(before.data(),1,before.size(),f)==before.size()); fclose(f);
++        struct rlimit original;
++        assert(!getrlimit(RLIMIT_FSIZE,&original));
++        auto handler=signal(SIGXFSZ,SIG_IGN);
++        assert(handler!=SIG_ERR);
++        struct rlimit limited={181,original.rlim_max};
++        assert(!setrlimit(RLIMIT_FSIZE,&limited));
++        write_track(b,big,0,51);
++        assert(!setrlimit(RLIMIT_FSIZE,&original));
++        signal(SIGXFSZ,handler);
++        f=fopen(name,"rb"); assert(f);
++        assert(fread(after.data(),1,after.size(),f)==after.size()); fclose(f);
++        assert(warnings==1 && before==after);
++        warnings=0;
++        write_track(b,big,0,71,name);
++        assert(!warnings);
 +        write_track(b,big,0,99,nullptr,false);
 +        assert(warnings==1 && byte_at(name,0)==71);
 +        eject(b);

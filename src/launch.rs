@@ -1242,11 +1242,12 @@ fn favorite_profile_slots(
                     continue;
                 };
                 let detect_source = apple_disk_extension(source, input).is_some();
+                let detect_target = apple_disk_extension(target, input).is_some();
                 let resolved;
                 let input = if !input.is_absolute()
                     && (detect_source
                         || mac_iici_img_roles(target, input).is_some()
-                        || apple_disk_extension(target, input).is_some())
+                        || detect_target)
                 {
                     resolved = crate::favorites::resolve_mgl_file(
                         &file,
@@ -1268,7 +1269,7 @@ fn favorite_profile_slots(
                 // Older favourites used the first declared slot. Apple disks
                 // can also have a primary slot inferred from the image.
                 let matches_slot = |rule: &LaunchRule| {
-                    let same_kind = if detect_source {
+                    let same_kind = if detect_source || detect_target {
                         kind.value.as_ref().eq_ignore_ascii_case(&rule.kind)
                     } else {
                         kind.value.as_ref() == rule.kind
@@ -2792,6 +2793,13 @@ mod tests {
             );
             let converted =
                 favorite_profile_slots(&xml, &favourite, &source, &target, &target).unwrap();
+            let mut upper_source = source.clone();
+            for rule in &mut upper_source.launch {
+                rule.kind.make_ascii_uppercase();
+            }
+            let converted_upper =
+                favorite_profile_slots(&xml, &favourite, &upper_source, &target, &target).unwrap();
+            assert_eq!(converted_upper, converted);
             assert_eq!(
                 converted,
                 xml.replace("index=\"0\"", &format!("index=\"{slot}\""))
