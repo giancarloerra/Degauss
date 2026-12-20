@@ -863,37 +863,47 @@ fn msx1_extra_family(
     Ok(Some(family))
 }
 
-/// Only interpret ambiguous media for the stock Apple cores and only when
-/// the catalogue actually declares both drives. Single-slot overrides stay fixed.
-fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&'a LaunchRule>> {
+/// Read disk headers only for the shipped drive combinations, in declared
+/// order. Custom slots, alternate cores and single-drive rules take priority.
+fn apple_disk_extension<'a>(system: &SystemConfig, path: &'a Path) -> Option<&'a str> {
     let core = crate::systems::undated_core_stem(&system.rbf);
-    let lisa = core.eq_ignore_ascii_case("_Computer/Apple-Lisa");
-    if !lisa && !core.eq_ignore_ascii_case("_Computer/Apple-IIgs") {
-        return Ok(None);
-    }
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return Ok(None);
-    };
-    let shared: &[&str] = if lisa {
-        &["img", "image"]
+    let ext = path.extension()?.to_str()?;
+    let slots: &[u8] = if core.eq_ignore_ascii_case("_Computer/Apple-Lisa")
+        && (ext.eq_ignore_ascii_case("img") || ext.eq_ignore_ascii_case("image"))
+    {
+        &[0, 1]
+    } else if core.eq_ignore_ascii_case("_Computer/Apple-IIgs") {
+        if ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg") {
+            &[0, 2, 3]
+        } else if ext.eq_ignore_ascii_case("dsk") || ext.eq_ignore_ascii_case("woz") {
+            &[2, 3]
+        } else {
+            return None;
+        }
     } else {
-        &["po", "2mg", "dsk", "woz"]
+        return None;
     };
-    if !shared.iter().any(|name| ext.eq_ignore_ascii_case(name)) {
-        return Ok(None);
-    }
     let mut candidates = system
         .launch
         .iter()
         .filter(|r| r.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)));
-    let Some(first) = candidates.next() else {
+    for &slot in slots {
+        let rule = candidates.next()?;
+        if rule.index != slot || !rule.kind.eq_ignore_ascii_case("s") || rule.rbf.is_some() {
+            return None;
+        }
+    }
+    candidates.next().is_none().then_some(ext)
+}
+
+fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&'a LaunchRule>> {
+    let Some(ext) = apple_disk_extension(system, path) else {
         return Ok(None);
     };
-    if first.rbf.is_some() || !first.kind.eq_ignore_ascii_case("s") || candidates.next().is_none() {
-        return Ok(None);
-    }
     let (size, head) = disk_header::<128>(path)?;
-    let slot = if lisa {
+    let slot = if crate::systems::undated_core_stem(&system.rbf)
+        .eq_ignore_ascii_case("_Computer/Apple-Lisa")
+    {
         // Raw, untagged and tagged Disk Copy 4.2 sizes, including padded Twiggy.
         match size {
             409600 | 409684 | 419284 | 819200 | 819284 | 838484 | 871424 | 871508 | 891932
@@ -1219,7 +1229,10 @@ fn favorite_profile_slots(
                 };
                 let input = Path::new(&file);
                 let resolved;
-                let input = if !input.is_absolute() && mac_iici_img_roles(target, input).is_some() {
+                let input = if !input.is_absolute()
+                    && (mac_iici_img_roles(target, input).is_some()
+                        || apple_disk_extension(target, input).is_some())
+                {
                     resolved = crate::favorites::resolve_mgl_file(
                         &file,
                         path,
@@ -2700,6 +2713,63 @@ mod tests {
         assert_eq!(shown.summary(&library.start()).games, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn apple_disk_detection_preserves_custom_declarations() {
+        for (id, file) in [("AppleIIGS", "override.po"), ("AppleLisa", "override.img")] {
+            let path = Path::new(file);
+            let system = shipped_system(id, Vec::new());
+            let mut priority = system.clone();
+            let mut custom = system.launch[0].clone();
+            custom.index = 4;
+            priority.launch.insert(0, custom);
+            // Files can be offline: custom rules do not require a header read.
+            assert_eq!(rule_for(&priority, path).unwrap().index, 4);
+            let mut other_core = system.clone();
+            other_core.launch[1].rbf = Some("_Computer/Custom".into());
+            assert_eq!(rule_for(&other_core, path).unwrap().index, 0);
+            let mut other_type = system.clone();
+            other_type.launch[1].kind = "f".into();
+            assert_eq!(rule_for(&other_type, path).unwrap().index, 0);
+            let mut reordered = system;
+            reordered.launch.swap(0, 1);
+            assert_eq!(
+                rule_for(&reordered, path).unwrap().index,
+                reordered.launch[0].index
+            );
+        }
+    }
+
+    #[test]
+    fn relative_apple_favourite_resolves_the_owners_disk_before_selecting_a_slot() {
+        let dir = std::env::temp_dir().join(format!(
+            "degauss-relative-apple-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        for (id, file, slot) in [("AppleIIGS", "Drive.po", 2), ("AppleLisa", "Drive.img", 1)] {
+            let target = shipped_system(id, vec![dir.clone()]);
+            let mut source = target.clone();
+            source.launch.retain(|rule| rule.index == 0);
+            let disk = dir.join(file);
+            std::fs::File::create(&disk)
+                .unwrap()
+                .set_len(819200)
+                .unwrap();
+            let favourite = dir.join("Favourites/Launch.mgl");
+            let xml = format!(
+                r#"<mistergamedescription><file type="s" index="0" path="{file}"/></mistergamedescription>"#
+            );
+            let converted =
+                favorite_profile_slots(&xml, &favourite, &source, &target, &target).unwrap();
+            assert_eq!(
+                converted,
+                xml.replace("index=\"0\"", &format!("index=\"{slot}\""))
+            );
+            std::fs::remove_file(disk).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn apple_disk_layout_drives_launch_and_favourite_without_overriding_custom_slots() {
         use std::io::Write;
