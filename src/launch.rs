@@ -1216,6 +1216,12 @@ fn favorite_profile_slots(
     }
     let mut reader = quick_xml::Reader::from_str(text);
     let mut patches = Vec::new();
+    let apple_profile = [source, target].iter().any(|system| {
+        let core = crate::systems::undated_core_stem(&system.rbf);
+        core.eq_ignore_ascii_case("_Computer/Apple-IIgs")
+            || core.eq_ignore_ascii_case("_Computer/Apple-Lisa")
+    });
+    let mut drives = Vec::new();
     loop {
         match reader
             .read_event()
@@ -1237,6 +1243,14 @@ fn favorite_profile_slots(
                 };
                 let Some(file) = get("path") else { continue };
                 let file = crate::favorites::main_path_value(file, path, "favourite MGL")?;
+                // Record explicit companions too, even when they have no catalogue rule.
+                if apple_profile {
+                    let old = get("type")
+                        .filter(|a| a.value.eq_ignore_ascii_case("s"))
+                        .and_then(|_| get("index"))
+                        .and_then(|a| a.value.parse::<u8>().ok());
+                    drives.push((old, old, false));
+                }
                 let input = Path::new(&file);
                 let Some(declared) = source.rule_for(input) else {
                     continue;
@@ -1286,6 +1300,10 @@ fn favorite_profile_slots(
                     }
                     continue;
                 }
+                if let Some((_, mapped, inferred)) = drives.last_mut() {
+                    *mapped = new.kind.eq_ignore_ascii_case("s").then_some(new.index);
+                    *inferred = detect_source || detect_target;
+                }
                 for (attribute, replacement) in
                     [(kind, new.kind.clone()), (index, new.index.to_string())]
                 {
@@ -1297,6 +1315,21 @@ fn favorite_profile_slots(
             }
             quick_xml::events::Event::Eof => break,
             _ => {}
+        }
+    }
+    // Only an Apple disk inference may introduce this new rejection. Keep
+    // repeated assignments to the same original slot and other cores intact.
+    for &(old, new, apple) in &drives {
+        if apple
+            && new.is_some()
+            && drives
+                .iter()
+                .any(|&(other, slot, _)| slot == new && other != old)
+        {
+            return Err(DegaussError::unsupported(
+                "selected launch core",
+                "two disks would use the same drive; launch this favourite with its original core",
+            ));
         }
     }
     let mut result = text.to_string();
@@ -2815,6 +2848,32 @@ mod tests {
             let mut alternate = source.clone();
             alternate.rbf = "_Computer/Custom".into();
             let legacy = favorite_profile_slots(&xml, &favourite, &target, &alternate, &target);
+            // A single-drive alternate cannot keep a floppy and a hard disk
+            // mounted together. Refuse either ordering, not just the second.
+            let block = if id == "AppleIIGS" {
+                "Disk.hdv"
+            } else {
+                "Disk.vhd"
+            };
+            let primary = format!(r#"<file type="s" index="0" path="{block}"/>"#);
+            let repeated = xml.replace("<file ", &format!("{primary}<file "));
+            assert_eq!(
+                favorite_profile_slots(&repeated, &favourite, &target, &alternate, &target)
+                    .unwrap(),
+                repeated
+            );
+            for two in [
+                converted.replace("<file ", &format!("{primary}<file ")),
+                converted.replace("</mister", &format!("{primary}</mister")),
+            ] {
+                assert!(
+                    favorite_profile_slots(&two, &favourite, &target, &alternate, &target).is_err()
+                );
+                assert_eq!(
+                    favorite_profile_slots(&two, &favourite, &target, &target, &target).unwrap(),
+                    two
+                );
+            }
             // Saved MGLs use lowercase even when the profile declares S.
             let mut upper = target.clone();
             for rule in &mut upper.launch {
