@@ -1032,7 +1032,7 @@ fn disk_header<const N: usize>(path: &Path) -> Result<(u64, [u8; N])> {
             .stdout
             .take()
             .expect("piped stdout")
-            .read_exact(&mut h[..entry.size.min(N as u64) as usize]);
+            .read_exact(&mut h);
         let _ = child.kill();
         child
             .wait()
@@ -1046,8 +1046,10 @@ fn disk_header<const N: usize>(path: &Path) -> Result<(u64, [u8; N])> {
             .metadata()
             .map_err(|e| DegaussError::io("reading disk image size", path, e))?
             .len();
-        f.read_exact(&mut h[..size.min(N as u64) as usize])
-            .map_err(|e| DegaussError::io("reading disk image header", path, e))?;
+        if size >= N as u64 {
+            f.read_exact(&mut h)
+                .map_err(|e| DegaussError::io("reading disk image header", path, e))?;
+        }
         size
     };
     Ok((size, h))
@@ -1263,8 +1265,12 @@ fn favorite_profile_slots(
                 // Older favourites used the first declared slot. Apple disks
                 // can also have a primary slot inferred from the image.
                 let matches_slot = |rule: &LaunchRule| {
-                    kind.value.as_ref() == rule.kind
-                        && index.value.as_ref() == rule.index.to_string()
+                    let same_kind = if detect_source {
+                        kind.value.as_ref().eq_ignore_ascii_case(&rule.kind)
+                    } else {
+                        kind.value.as_ref() == rule.kind
+                    };
+                    same_kind && index.value.as_ref() == rule.index.to_string()
                 };
                 if !(matches_slot(declared)
                     || (detect_source && matches_slot(rule_for(source, input)?)))
@@ -2798,6 +2804,17 @@ mod tests {
             let mut alternate = source.clone();
             alternate.rbf = "_Computer/Custom".into();
             let legacy = favorite_profile_slots(&xml, &favourite, &target, &alternate, &target);
+            // Saved MGLs use lowercase even when the profile declares S.
+            let mut upper = target.clone();
+            for rule in &mut upper.launch {
+                rule.kind.make_ascii_uppercase();
+            }
+            for saved in [&converted, &xml] {
+                assert_eq!(
+                    favorite_profile_slots(saved, &favourite, &upper, &alternate, &target).unwrap(),
+                    xml
+                );
+            }
             if id == "AppleIIGS" {
                 let secondary = xml.replace("index=\"0\"", "index=\"5\"");
                 assert!(favorite_profile_slots(
@@ -3027,7 +3044,7 @@ mod tests {
         // determines the actual drive.
         let archive = dir.join("Media.zip");
         let built=std::process::Command::new("python3").args(["-c",
-            "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED); z.writestr('Disk [A].img',b'ER'+bytes(819198)); z.writestr('Disk A.img',bytes(819200)); z.close()"])
+            "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED); z.writestr('Disk [A].img',b'ER'+bytes(819198)); z.writestr('Disk A.img',bytes(819200)); z.writestr('Short.img',b'ER'); z.close()"])
             .arg(&archive).status().unwrap();
         assert!(built.success());
         assert_eq!(
@@ -3038,6 +3055,10 @@ mod tests {
             rule_for(&sys, &archive.join("Disk A.img")).unwrap().index,
             0
         );
+        assert!(matches!(
+            rule_for(&sys, &archive.join("Short.img")),
+            Err(DegaussError::Io { source, .. }) if source.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
         set(12 * 1024 * 1024, b"ER");
         assert_eq!(rule_for(&sys, &file).unwrap().index, 2);
         set(2, b"ER");
