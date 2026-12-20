@@ -193,7 +193,7 @@ index = 0
 delay = 1
 
 [[systems.launch]]
-extensions = ["woz", "po", "2mg", "dsk"]
+extensions = ["woz", "po", "2mg"]
 type = "s"
 index = 2
 delay = 1
@@ -202,6 +202,13 @@ delay = 1
 extensions = ["dsk", "do", "nib", "po", "2mg", "woz"]
 type = "s"
 index = 3
+delay = 1
+
+# Keep the original S3 first for older frontends that do not probe a DSK.
+[[systems.launch]]
+extensions = ["dsk"]
+type = "s"
+index = 2
 delay = 1
 
 [[systems]]

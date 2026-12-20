@@ -1582,6 +1582,9 @@ fn parse_response(
         )
     })?;
     let mut reader = Reader::from_str(text);
+    // An ID lookup uses the attribute, not the system's text. Accept both
+    // <systeme id="66"/> and <systeme id="66">Commodore 64</systeme>.
+    reader.config_mut().expand_empty_elements = requested_ids.is_some();
     let mut stack: Vec<String> = Vec::new();
     let mut parsed = Parsed::default();
     let mut account = Account::default();
@@ -3092,6 +3095,28 @@ mod tests {
         let automatic = client.by_name(3, "Adventure").unwrap();
         assert_eq!(automatic.lookup, Lookup::NotFound);
         assert_eq!(automatic.alternatives.len(), 2);
+    }
+
+    #[test]
+    fn manual_id_reads_empty_system_elements_only_on_the_game() {
+        let lookup = |content: &str| {
+            let body = format!("<Data><jeu id='114416'>{content}<noms><nom region='wor'>M.U.L.E.</nom></noms></jeu></Data>");
+            client(HttpResponse {
+                status: 200,
+                content_type: Some("application/xml".into()),
+                body: body.into_bytes(),
+            })
+            .search(66, SearchTerm::Id(114416))
+        };
+        assert_eq!(lookup("<systeme id='66'/>").unwrap().alternatives.len(), 1);
+        assert_eq!(
+            lookup("<systeme id='3'/>").unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            lookup("<rom><systeme id='66'/></rom>").unwrap_err().kind,
+            ErrorKind::MalformedResponse
+        );
     }
 
     #[test]

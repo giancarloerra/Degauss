@@ -875,7 +875,9 @@ fn apple_disk_extension<'a>(system: &SystemConfig, path: &'a Path) -> Option<&'a
     } else if core.eq_ignore_ascii_case("_Computer/Apple-IIgs") {
         if ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg") {
             &[0, 2, 3]
-        } else if ext.eq_ignore_ascii_case("dsk") || ext.eq_ignore_ascii_case("woz") {
+        } else if ext.eq_ignore_ascii_case("dsk") {
+            &[3, 2]
+        } else if ext.eq_ignore_ascii_case("woz") {
             &[2, 3]
         } else {
             return None;
@@ -1224,13 +1226,15 @@ fn favorite_profile_slots(
                 };
                 let Some(file) = get("path") else { continue };
                 let file = crate::favorites::main_path_value(file, path, "favourite MGL")?;
-                let Some(old) = source.rule_for(Path::new(&file)) else {
+                let input = Path::new(&file);
+                let Some(declared) = source.rule_for(input) else {
                     continue;
                 };
-                let input = Path::new(&file);
+                let detect_source = apple_disk_extension(source, input).is_some();
                 let resolved;
                 let input = if !input.is_absolute()
-                    && (mac_iici_img_roles(target, input).is_some()
+                    && (detect_source
+                        || mac_iici_img_roles(target, input).is_some()
                         || apple_disk_extension(target, input).is_some())
                 {
                     resolved = crate::favorites::resolve_mgl_file(
@@ -1242,6 +1246,11 @@ fn favorite_profile_slots(
                     resolved.as_path()
                 } else {
                     input
+                };
+                let old = if detect_source {
+                    rule_for(source, input)?
+                } else {
+                    declared
                 };
                 let new = rule_for(target, input)?;
                 let kind = get("type").ok_or_else(|| {
@@ -2765,9 +2774,42 @@ mod tests {
                 converted,
                 xml.replace("index=\"0\"", &format!("index=\"{slot}\""))
             );
+            // A favourite saved with an inferred slot must convert back to
+            // the original single-drive profile, in both path forms.
+            let relative =
+                favorite_profile_slots(&converted, &favourite, &target, &source, &target);
+            let absolute = favorite_mgl(&target, &disk).unwrap().unwrap();
+            let restored = favorite_profile_slots(&absolute, &favourite, &target, &source, &target);
             std::fs::remove_file(disk).unwrap();
+            assert_eq!(relative.unwrap(), xml);
+            assert_eq!(
+                restored.unwrap(),
+                absolute.replace(&format!("index=\"{slot}\""), "index=\"0\"")
+            );
         }
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn iigs_first_matching_rules_keep_legacy_drive_choices() {
+        let system = shipped_system("AppleIIGS", Vec::new());
+        // The 1.3.4 frontend reads the first rule for each extension.
+        for (ext, slot) in [
+            ("hdv", 0),
+            ("po", 0),
+            ("2mg", 0),
+            ("woz", 2),
+            ("dsk", 3),
+            ("do", 3),
+            ("nib", 3),
+        ] {
+            let name = format!("Drive.{ext}");
+            assert_eq!(
+                system.rule_for(Path::new(&name)).unwrap().index,
+                slot,
+                "{ext}"
+            );
+        }
     }
 
     #[test]
