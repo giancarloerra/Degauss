@@ -328,10 +328,107 @@ index 7b0bac6..1191929 100644
  	}
  }
 diff --git a/support/a2/iigs_fmt.cpp b/support/a2/iigs_fmt.cpp
-index 2ed4328..366b005 100644
+index 2ed4328..6610cb2 100644
 --- a/support/a2/iigs_fmt.cpp
 +++ b/support/a2/iigs_fmt.cpp
-@@ -668,7 +668,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
+@@ -233,9 +233,10 @@ static const uint8_t gcr6_table[0x40] = {
+ 
+ static inline uint8_t translate(uint8_t b) { return gcr6_table[b & 0x3f]; }
+ 
+-static uint8_t untranslate(uint8_t x)
++static uint8_t untranslate(uint8_t x, bool &valid)
+ {
+ 	const uint8_t *p = (const uint8_t *)memchr(gcr6_table, x, 0x40);
++	if (!p) valid = false;
+ 	return p ? (uint8_t)(p - gcr6_table) : 0;
+ }
+ 
+@@ -316,9 +317,11 @@ void a2_dsk_to_nib(uint8_t *nib, const uint8_t *dsk)
+ 
+ // Parse one NIB sector out of a byte stream. Returns 1 and fills sector/track
+ // on success. State machine ported from dsk2nib_lib.cpp parse_nib_sector.
+-static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *track, int *sector)
++static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *track, int *sector, int expected_track)
+ {
+ 	int pos = 0, state = 0;
++	int volume = 0;
++	bool valid = true;
+ 	uint8_t primary[PRIMARY_BUF_LEN], secondary[SECONDARY_BUF_LEN], checksum;
+ 
+ 	while (pos < len) {
+@@ -327,30 +330,36 @@ static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *tra
+ 		case 0: if (b == 0xd5) state = 1; break;
+ 		case 1: state = (b == 0xaa) ? 2 : 0; break;
+ 		case 2: state = (b == 0x96) ? 3 : 0; break;
+-		case 3: if (pos >= len) return 0; odd_even_decode(b, d[pos++]); state = 4; break; // volume
++		case 3: if (pos >= len) return 0; volume = odd_even_decode(b, d[pos++]); state = 4; break;
+ 		case 4: if (pos >= len) return 0; *track  = odd_even_decode(b, d[pos++]); state = 5; break;
+ 		case 5: if (pos >= len) return 0; *sector = odd_even_decode(b, d[pos++]); state = 6; break;
+-		case 6: if (pos >= len) return 0; pos++;  state = 7; break;  // checksum (ignored)
++		case 6:
++			if (pos >= len) return 0;
++			if (expected_track >= 0 && (*track != expected_track ||
++			    odd_even_decode(b, d[pos]) != (volume ^ *track ^ *sector))) return 0;
++			pos++; state = 7; break;
+ 		case 7: if (b == 0xde) state = 8; break;
+ 		case 8: state = (b == 0xaa) ? 9 : 7; break;
+ 		case 9: if (b == 0xd5) state = 10; break;
+ 		case 10: state = (b == 0xaa) ? 11 : 9; break;
+ 		case 11: state = (b == 0xad) ? 12 : 9; break;
+ 		case 12: {
+-			checksum = untranslate(b);
++			checksum = untranslate(b, valid);
+ 			secondary[0] = checksum;
+ 			for (int i = 1; i < SECONDARY_BUF_LEN; i++) {
+ 				if (pos >= len) return 0;
+-				checksum ^= untranslate(d[pos++]);
++				checksum ^= untranslate(d[pos++], valid);
+ 				secondary[i] = checksum;
+ 			}
+ 			for (int i = 0; i < PRIMARY_BUF_LEN; i++) {
+ 				if (pos >= len) return 0;
+-				checksum ^= untranslate(d[pos++]);
++				checksum ^= untranslate(d[pos++], valid);
+ 				primary[i] = checksum;
+ 			}
+ 			if (pos >= len) return 0;
+-			checksum ^= untranslate(d[pos++]);   // data checksum (ignored)
++			// Require intact address and data fields only for IIgs write-back.
++			if (expected_track >= 0 && (!valid || d[pos] != translate(checksum))) return 0;
++			pos++;
+ 
+ 			for (int i = 0; i < PRIMARY_BUF_LEN; i++) {
+ 				int index = i % SECONDARY_BUF_LEN;
+@@ -372,14 +381,17 @@ static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *tra
+ 
+ // Parse one 6656-byte NIB track into a 4096-byte DOS-order track. Returns the
+ // number of sectors recovered.
+-static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt)
++static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt, int expected_track = -1)
+ {
+ 	int got = 0, pos = 0;
++	uint16_t seen = 0;
+ 	while (pos < A2_NIB_TRACK_SIZE - 400) {
+ 		uint8_t sec[A2_SECTOR_SIZE];
+ 		int tr, s;
+-		if (parse_nib_sector(nt + pos, A2_NIB_TRACK_SIZE - pos, sec, &tr, &s)) {
++		if (parse_nib_sector(nt + pos, A2_NIB_TRACK_SIZE - pos, sec, &tr, &s, expected_track)) {
+ 			if (s >= 0 && s < A2_SECTORS_PER_TRACK) {
++				if (expected_track >= 0 && (seen & (1U << s))) return 0;
++				seen |= (1U << s);
+ 				memcpy(dt + soft_interleave[s] * A2_SECTOR_SIZE, sec, A2_SECTOR_SIZE);
+ 				got++;
+ 			}
+@@ -539,7 +551,7 @@ int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8
+ 	if (block_cnt == 0) return 0;
+ 	size_t off = (size_t)start_block * A2_BLOCK_SIZE;
+ 	if (off + A2_NIB_TRACK_SIZE > woz_size) return 0;
+-	return nib_track_to_dsk_track(woz + off, dsk + (size_t)track * A2_TRACK_SIZE);
++	return nib_track_to_dsk_track(woz + off, dsk + (size_t)track * A2_TRACK_SIZE, track);
+ }
+ 
+ // Map a WOZ file LBA (512-block index) to its track index, or -1 (header/unmapped).
+@@ -668,7 +680,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
  	bw_62(w, chk[0]);
  }
  
@@ -341,7 +438,7 @@ index 2ed4328..366b005 100644
  static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
  {
  	uint8_t s0[175], s1[175], s2[175];
-@@ -705,6 +706,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
+@@ -705,6 +718,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
  		if (chk[1] >= 0x100) { chk[0]++; chk[1] &= 0xff; }
  		data[di++] = v2;
  	}
@@ -352,7 +449,7 @@ index 2ed4328..366b005 100644
  	memcpy(out512, data + TAG35, 512);
  	return 1;
  }
-@@ -857,21 +862,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
+@@ -857,21 +874,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
  	int base = base_block_of_track(nt);
  	int want = sectors_per_region_35[region_of_track(nt)];
  	int got = 0;
@@ -423,10 +520,10 @@ index 4116bc9..5e05f39 100644
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..1b15a52
+index 0000000..f5fec1b
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,325 @@
 +#!/usr/bin/env python3
 +"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
 +
@@ -562,6 +659,36 @@ index 0000000..1b15a52
 +static int byte_at(const char *name,int at) {
 +    FILE *f=fopen(name,"rb"); assert(f);fseek(f,at,SEEK_SET);int ch=getc(f);fclose(f);return ch;
 +}
++static void test_iigs_525_checksums() {
++    std::vector<uint8_t> input(A2_525_IMAGE_SIZE), nib(A2_NIB_IMAGE_SIZE), encoded(2*1024*1024);
++    input[0]=44;
++    for (bool address:{false,true}) {
++        const char *name="guard.dsk";
++        FILE *f=fopen(name,"wb"); assert(f);
++        assert(!ftruncate(fileno(f),input.size())); fclose(f);
++        int rw;
++        assert(mount_disk(6,name,rw)==IIGS_HANDLED && rw);
++        a2_dsk_to_nib(nib.data(),input.data());
++        size_t i=0;
++        while(i+3<nib.size() && memcmp(&nib[i],address?"\xd5\xaa\x96":"\xd5\xaa\xad",3)) ++i;
++        assert(i+346<512);
++        if(address) nib[i+10]^=1;
++        else nib[i+3+342]=nib[i+3+342]==0x96?0x97:0x96;
++        size_t n=a2_dsk_to_woz525(encoded.data(),encoded.size(),input.data());
++        assert(n>=1536+nib.size());
++        memcpy(encoded.data()+1536,nib.data(),nib.size());
++        assert(n);
++        warnings=0;
++        for(size_t off=0;off+512<=n;off+=512) {
++            if(a2_woz_track_for_lba(encoded.data(),n,off/512)!=0) continue;
++            transfer=encoded.data()+off;
++            iigs_write(6,&slots[6],off/512,0);
++        }
++        fprintf(stderr,"IIgs bad %s checksum: first byte %d warnings %d\n",address?"address":"data",byte_at(name,0),warnings);
++        assert(warnings==1 && byte_at(name,0)==0);
++        eject(6);
++    }
++}
 +static void test_image_integrity() {
 +    int rw;
 +    std::vector<uint8_t> data(A2_35_IMAGE_SIZE), img(2*1024*1024);
@@ -675,6 +802,7 @@ index 0000000..1b15a52
 +}
 +int main() {
 +    test_image_integrity();
++    test_iigs_525_checksums();
 +    test_ports();
 +    for(bool big:{true,false}) {
 +        int a=big?2:3,b=a+3,rw=1;
