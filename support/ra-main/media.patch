@@ -370,7 +370,7 @@ index 7b0bac6..1cf11f5 100644
  	}
  }
 diff --git a/support/a2/iigs_fmt.cpp b/support/a2/iigs_fmt.cpp
-index 2ed4328..0523983 100644
+index 2ed4328..2ba6a63 100644
 --- a/support/a2/iigs_fmt.cpp
 +++ b/support/a2/iigs_fmt.cpp
 @@ -233,9 +233,10 @@ static const uint8_t gcr6_table[0x40] = {
@@ -461,7 +461,7 @@ index 2ed4328..0523983 100644
  				memcpy(dt + soft_interleave[s] * A2_SECTOR_SIZE, sec, A2_SECTOR_SIZE);
  				got++;
  			}
-@@ -391,6 +403,19 @@ static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt)
+@@ -391,6 +403,23 @@ static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt)
  	return got;
  }
  
@@ -472,8 +472,12 @@ index 2ed4328..0523983 100644
 +	uint8_t data[A2_SECTOR_SIZE];
 +	for (int i = 0; i < A2_TRACKS_525; ++i) {
 +		int tr, sector;
-+		if (parse_nib_sector(nib + i * A2_NIB_TRACK_SIZE, A2_NIB_TRACK_SIZE,
-+		                     data, &tr, &sector, i) && sector < A2_SECTORS_PER_TRACK) return 1;
++		const uint8_t *track = nib + i * A2_NIB_TRACK_SIZE;
++		for (int pos = 0; pos + 3 <= A2_NIB_TRACK_SIZE; ++pos) {
++			if (memcmp(track + pos, addr_prolog, 3)) continue;
++			if (parse_nib_sector(track + pos, A2_NIB_TRACK_SIZE - pos,
++			                     data, &tr, &sector, i) && sector < A2_SECTORS_PER_TRACK) return 1;
++		}
 +	}
 +	return 0;
 +}
@@ -481,7 +485,7 @@ index 2ed4328..0523983 100644
  int a2_nib_to_dsk(uint8_t *dsk, const uint8_t *nib)
  {
  	int ok = 1;
-@@ -539,7 +564,7 @@ int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8
+@@ -539,7 +568,7 @@ int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8
  	if (block_cnt == 0) return 0;
  	size_t off = (size_t)start_block * A2_BLOCK_SIZE;
  	if (off + A2_NIB_TRACK_SIZE > woz_size) return 0;
@@ -490,7 +494,7 @@ index 2ed4328..0523983 100644
  }
  
  // Map a WOZ file LBA (512-block index) to its track index, or -1 (header/unmapped).
-@@ -668,7 +693,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
+@@ -668,7 +697,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
  	bw_62(w, chk[0]);
  }
  
@@ -500,7 +504,7 @@ index 2ed4328..0523983 100644
  static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
  {
  	uint8_t s0[175], s1[175], s2[175];
-@@ -705,6 +731,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
+@@ -705,6 +735,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
  		if (chk[1] >= 0x100) { chk[0]++; chk[1] &= 0xff; }
  		data[di++] = v2;
  	}
@@ -511,7 +515,7 @@ index 2ed4328..0523983 100644
  	memcpy(out512, data + TAG35, 512);
  	return 1;
  }
-@@ -857,21 +887,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
+@@ -857,21 +891,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
  	int base = base_block_of_track(nt);
  	int want = sectors_per_region_35[region_of_track(nt)];
  	int got = 0;
@@ -594,10 +598,10 @@ index 4116bc9..5e05f39 100644
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..e810a46
+index 0000000..4bb9859
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,411 @@
 +#!/usr/bin/env python3
 +"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
 +
@@ -844,6 +848,9 @@ index 0000000..e810a46
 +        assert(mount_disk(slot,"floppy.po",rw)==IIGS_REJECT);
 +        eject(slot);
 +    }
++    // A bad first address on every track must not hide the other 15 sectors.
++    for(size_t t=0;t<A2_TRACKS_525;++t) mislabeled[t*A2_NIB_TRACK_SIZE+58]^=1;
++    assert(a2_iigs_has_nib_sector(mislabeled.data(),mislabeled.size()));
 +    for (const char *path:{"disk.hdv","disk.po","disk.2mg"}) {
 +        if(!strcmp(path,"disk.2mg"))
 +            assert(twomg_build(sized.data(),sized.size(),blocks.data(),blocks.size(),1)==64+blocks.size());
