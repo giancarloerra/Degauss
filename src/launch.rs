@@ -1002,7 +1002,10 @@ fn iigs_slot(head: &[u8; 128], size: u64, ext: &str) -> Result<u8> {
     };
     match data {
         819200 => Ok(2),
-        143360 | 232960 => Ok(3),
+        143360 => Ok(3),
+        // 455 ProDOS blocks have the same length as a NIB floppy. NIB
+        // files use their own rule; 2MG format 2 was handled above.
+        232960 if ext.eq_ignore_ascii_case("dsk") => Ok(3),
         length if length > 0 && length % 512 == 0 && !ext.eq_ignore_ascii_case("dsk") => Ok(0),
         _ => Err(bad()),
     }
@@ -2941,8 +2944,11 @@ mod tests {
             check(&iigs, &name, 819200, &[], 2);
             check(&iigs, &name, 143360, &[], 3);
         }
+        check(&iigs, "Disk.nib", 232960, &[], 3);
+        check(&iigs, "Disk.dsk", 232960, &[], 3);
         for ext in ["po", "hdv", "iso", "img"] {
             check(&iigs, &format!("Volume.{ext}"), 5242880, &[], 0);
+            check(&iigs, &format!("Small.{ext}"), 455 * 512, &[], 0);
         }
         let mut h = [0u8; 128];
         h[..4].copy_from_slice(b"2IMG");
@@ -2951,6 +2957,7 @@ mod tests {
         for (kind, len, slot) in [
             (0, 143360u32, 3),
             (2, 232960, 3),
+            (1, 232960, 0),
             (1, 819200, 2),
             (1, 5 * 1024 * 1024, 0),
         ] {

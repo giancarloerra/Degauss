@@ -101,7 +101,7 @@ index 6d05834..8ed729f 100644
  				}
  				break;
 diff --git a/support/a2/iigs_disk.cpp b/support/a2/iigs_disk.cpp
-index 7b0bac6..1191929 100644
+index 7b0bac6..5639919 100644
 --- a/support/a2/iigs_disk.cpp
 +++ b/support/a2/iigs_disk.cpp
 @@ -4,6 +4,7 @@
@@ -112,13 +112,14 @@ index 7b0bac6..1191929 100644
  
  #include "../../file_io.h"
  #include "../../user_io.h"
-@@ -20,18 +21,19 @@ static int        g_mode[16]    = {};
+@@ -20,18 +21,20 @@ static int        g_mode[16]    = {};
  static int64_t    g_hdr_off[16]  = {};
  static uint8_t   *g_woz[16]      = {};
  static size_t     g_woz_sz[16]   = {};
 -// Converted-floppy write-back descriptor (mode 1):
 +// Write permission for IIgs drives, including generic SmartPort images.
  static int        g_wb_ok[16]    = {};  // write-back supported (and file writable)
++static bool       g_save_failed[16] = {};
 +// Converted-floppy write-back descriptor (mode 1):
  static int        g_wb_kind[16]  = {};  // 1 = 3.5", 2 = 5.25"
  static int64_t    g_wb_off[16]   = {};  // header offset within the source file
@@ -137,7 +138,15 @@ index 7b0bac6..1191929 100644
  	return -1;
  }
  
-@@ -138,6 +140,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
+@@ -57,6 +60,7 @@ void iigs_unmount(int index)
+ 	g_hdr_off[index] = 0;
+ 	g_mode[index] = 0;
+ 	g_wb_ok[index] = 0;
++	g_save_failed[index] = false;
+ 	g_wb_kind[index] = 0;
+ 	g_wb_off[index] = 0;
+ 	g_wb_order[index] = 0;
+@@ -138,6 +142,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
  	return woz;
  }
  
@@ -165,8 +174,13 @@ index 7b0bac6..1191929 100644
  int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  {
  	if (!iigs_is_core()) return IIGS_PASSTHRU;
-@@ -159,7 +182,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
- 	int is_nib = (f->size == A2_NIB_IMAGE_SIZE);
+@@ -156,10 +181,15 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ 	const char *dot = strrchr(name, '.');
+ 	const char *ext = dot ? dot + 1 : NULL;
+ 	int wt     = woz_disk_type(head, f->size);
+-	int is_nib = (f->size == A2_NIB_IMAGE_SIZE);
++	// The 455-block NIB length is also a valid SmartPort volume size.
++	const bool is_nib = eqi(ext, "nib");
  	TwoMG m;
  	int is_2mg = twomg_parse(head, f->size, &m);
 -	int is_dc42 = dc42_probe(head, f->size);
@@ -178,13 +192,20 @@ index 7b0bac6..1191929 100644
  
  	if (kind == 0) {
  		// ----- hard-disk slot: permissive (any ProDOS-order block image) -----
-@@ -171,12 +198,14 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -171,12 +201,20 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  		int64_t off = 0;
  		if (is_2mg)       off = m.data_offset;
  		else if (is_dc42) off = 84;
+-		if (off == 0) return IIGS_PASSTHRU;   // raw .po/.hdv: generic path serves it
 +		if (writable && !iigs_writer_available(index, f)) return IIGS_REJECT;
 +		g_wb_ok[index] = writable;
- 		if (off == 0) return IIGS_PASSTHRU;   // raw .po/.hdv: generic path serves it
++		if (off == 0) {
++			// Keep the existing raw disk service on the original drives.
++			// New SmartPort units use the IIgs service for write-failure reporting.
++			if (index != 7 && index != 8) return IIGS_PASSTHRU;
++			*out_writable = writable;
++			return IIGS_HANDLED;
++		}
  
  		g_mode[index]    = 0;
  		g_hdr_off[index] = off;
@@ -195,7 +216,7 @@ index 7b0bac6..1191929 100644
  		printf("IIgs: HDD slot %d, header offset %lld, payload %lld bytes\n",
  		       index, (long long)off, (long long)f->size);
  		return IIGS_HANDLED;
-@@ -212,6 +241,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -212,6 +250,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  			return IIGS_HANDLED;
  		}
  
@@ -204,7 +225,7 @@ index 7b0bac6..1191929 100644
  		return IIGS_PASSTHRU;   // native WOZ on a real file: serve directly
  	}
  
-@@ -244,7 +275,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -244,7 +284,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	} else {
  		wb_ok = 1; if (kind == 2) wb_order = 0;                   // raw .po(800K) / .do / .dsk
  	}
@@ -217,7 +238,7 @@ index 7b0bac6..1191929 100644
  
  	size_t woz_sz = 0;
  	uint8_t *woz = build_woz(kind, ext, raw, raw_len, &woz_sz);
-@@ -265,6 +300,14 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -265,6 +309,14 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	return IIGS_HANDLED;
  }
  
@@ -232,7 +253,7 @@ index 7b0bac6..1191929 100644
  void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
  {
  	uint8_t chunk[512];
-@@ -273,9 +316,11 @@ void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -273,9 +325,11 @@ void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
  		if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(chunk, g_woz[disk] + off, 512);
  		else memset(chunk, 0, 512);
  	} else {
@@ -247,7 +268,7 @@ index 7b0bac6..1191929 100644
  	}
  	EnableIO();
  	spi_w(UIO_SECTOR_RD | ack);
-@@ -291,10 +336,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -291,10 +345,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  	spi_block_read(chunk, user_io_get_width(), 512);
  	DisableIO();
  
@@ -270,7 +291,7 @@ index 7b0bac6..1191929 100644
  		return;
  	}
  
-@@ -302,23 +356,40 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -302,23 +365,41 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  	// supported) decode the affected track and persist it to the source image.
  	uint64_t off = lba * 512;
  	if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(g_woz[disk] + off, chunk, 512);
@@ -294,9 +315,10 @@ index 7b0bac6..1191929 100644
 +		bool saved = FileSeek(f, g_wb_off[disk] + offset, SEEK_SET) &&
 +		             FileWriteAdv(f, data, length) == length && !ferror(f->filp);
 +		if (!saved && f->filp) clearerr(f->filp);
-+		if (!saved && last_block()) {
++		if (!saved && !g_save_failed[disk]) {
 +			InfoMessage("Could not write the floppy image. Check storage.", 5000, "Disk write failed");
 +		}
++		g_save_failed[disk] = !saved;
 +	};
 +
  	if (g_wb_kind[disk] == 1) {
@@ -317,7 +339,7 @@ index 7b0bac6..1191929 100644
  			static const int D2P[16] = { 0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15 };
  			uint8_t out[A2_TRACK_SIZE];
  			const uint8_t *src = dsk + (size_t)t * A2_TRACK_SIZE;
-@@ -326,8 +397,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -326,8 +407,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  				for (int s = 0; s < 16; s++) memcpy(out + D2P[s] * 256, src + s * 256, 256);
  			else
  				memcpy(out, src, A2_TRACK_SIZE);
@@ -520,10 +542,10 @@ index 4116bc9..5e05f39 100644
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..f5fec1b
+index 0000000..8053d16
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,359 @@
 +#!/usr/bin/env python3
 +"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
 +
@@ -739,6 +761,27 @@ index 0000000..f5fec1b
 +static void test_ports() {
 +    const char *name="protected.2mg";
 +    int rw;
++    // Raw HDV / PO may be exactly 455 blocks. A 2MG with trailing
++    // metadata can have the same total size as a 5.25-inch NIB.
++    std::vector<uint8_t> sized(A2_NIB_IMAGE_SIZE), blocks(454*512);
++    for (const char *path:{"disk.hdv","disk.po","disk.2mg"}) {
++        if(!strcmp(path,"disk.2mg"))
++            assert(twomg_build(sized.data(),sized.size(),blocks.data(),blocks.size(),1)==64+blocks.size());
++        FILE *f=fopen(path,"wb"); assert(f);
++        assert(fwrite(sized.data(),1,sized.size(),f)==sized.size()); fclose(f);
++        for(int slot:{7,8}) {
++            assert(mount_disk(slot,path,rw)==IIGS_HANDLED && rw);
++            assert(slots[slot].size==(int64_t)(!strcmp(path,"disk.2mg")?blocks.size():sized.size()));
++            uint8_t raw[512]={71}; transfer=raw;
++            iigs_write(slot,&slots[slot],0,0);
++            assert(byte_at(path,!strcmp(path,"disk.2mg")?64:0)==71);
++            assert(freopen("/dev/full","wb",slots[slot].filp));
++            warnings=0;
++            iigs_write(slot,&slots[slot],0,0);
++            assert(warnings==1);
++            eject(slot);
++        }
++    }
 +    std::vector<uint8_t> data(A2_35_IMAGE_SIZE), img(data.size()+64+512,0x72);
 +    assert(twomg_build(img.data(),img.size(),data.data(),data.size(),1)==64+data.size());
 +    uint8_t block[512]; memset(block,44,sizeof(block));
@@ -777,10 +820,16 @@ index 0000000..f5fec1b
 +        }
 +        eject(5);
 +    }
-+    // Raw SmartPort media uses the generic service but still owns its file.
++    // Original drives keep their generic service. Newly signalled drives
++    // also enforce one writer and use IIgs write-failure reporting.
 +    FILE *raw=fopen("raw.po","wb"); assert(raw);
 +    assert(!ftruncate(fileno(raw),A2_35_IMAGE_SIZE)); fclose(raw);
-+    assert(mount_disk(7,"raw.po",rw)==IIGS_PASSTHRU && rw);
++    assert(mount_disk(1,"raw.po",rw)==IIGS_PASSTHRU && rw);
++    assert(mount_disk(7,"raw.po",rw)==IIGS_REJECT);
++    eject(1);eject(7);
++    assert(mount_disk(7,"raw.po",rw)==IIGS_HANDLED && rw);
++    iigs_read(7,get_image(7),0,0);
++    assert(reply.size()==512 && reply[0]==0);
 +    assert(mount_disk(2,"raw.po",rw)==IIGS_REJECT);
 +    eject(7);eject(2);
 +    assert(mount_disk(2,"raw.po",rw)==IIGS_HANDLED && rw);
@@ -837,6 +886,13 @@ index 0000000..f5fec1b
 +        warnings=0;
 +        // A full filesystem cannot silently make a change appear saved only in RAM.
 +        assert(freopen("/dev/full","wb",slots[b].filp));
++        // A save can fail before the last block arrives. Check the very
++        // first complete decode, then finish the track without popup spam.
++        uint8_t first[512];
++        memcpy(first,g_woz[b]+1536,512);
++        transfer=first;
++        iigs_write(b,&slots[b],3,0);
++        assert(warnings==1);
 +        write_track(b,big,0,17);
 +        assert(warnings==1 && byte_at(name,0)==71);
 +        eject(b);
