@@ -542,10 +542,10 @@ index 4116bc9..5e05f39 100644
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..8053d16
+index 0000000..f9b7fa6
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,378 @@
 +#!/usr/bin/env python3
 +"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
 +
@@ -609,6 +609,8 @@ index 0000000..8053d16
 +
 +# Exercise the actual converter and file writer, supplying only the FPGA transfer and UI.
 +writer = (root / "file_io.cpp").read_text()
++reject = io.index("if (r == IIGS_REJECT)")
++rejection = io[reject:io.index("else if (r == IIGS_HANDLED)", reject)]
 +start = writer.index("int FileWriteAdv(")
 +write_test = r"""
 +#include <cassert>
@@ -636,11 +638,27 @@ index 0000000..8053d16
 +void spi_block_write(const uint8_t *p,int,int n) {reply.assign(p,p+n);}
 +int FileCanWrite(const char *p) {return !access(p,W_OK);}
 +int FileReadAdv(fileTYPE *f,void *b,int n,int) {return fread(b,1,n,f->filp);}
-+int FileSeek(fileTYPE *f,__off64_t n,int m) {return !fseeko(f->filp,n,m);}
++int FileSeek(fileTYPE *f,__off64_t n,int m) {
++    if(fseeko(f->filp,n,m)) return 0;
++    f->offset=ftello(f->filp);
++    return 1;
++}
 +__off64_t FileGetSize(fileTYPE *f) {
 +    struct stat st; assert(!fstat(fileno(f->filp),&st)); return st.st_size;
 +}
 +/*WRITE_IMPL*/
++static struct { int state,done; } profile;
++static auto *mgl_get() {return &profile;}
++static int sd_image[16];
++static void FileClose(int *slot) { *slot=0; }
++static void check_rejection(int r,int index) {
++    int ret=1;
++    sd_image[index]=1;
++    *mgl_get()={2,0};
++    /*REJECT_IMPL*/
++    assert(!ret && !sd_image[index]);
++    assert(profile.done==(index>=5 && index<=8));
++}
 +static int mount_disk(int slot,const char *name,int &rw) {
 +    auto &f=slots[slot];
 +    f.filp=fopen(name,"r+b");
@@ -802,7 +820,7 @@ index 0000000..8053d16
 +            iigs_read(slot,disk,data.size()/512,0);
 +            assert(reply==std::vector<uint8_t>(512));
 +            if(!ro) {
-+                assert(mount_disk(5,name,rw)==IIGS_REJECT);
++                check_rejection(mount_disk(5,name,rw),5);
 +                eject(5);
 +            }
 +            eject(slot);
@@ -825,12 +843,12 @@ index 0000000..8053d16
 +    FILE *raw=fopen("raw.po","wb"); assert(raw);
 +    assert(!ftruncate(fileno(raw),A2_35_IMAGE_SIZE)); fclose(raw);
 +    assert(mount_disk(1,"raw.po",rw)==IIGS_PASSTHRU && rw);
-+    assert(mount_disk(7,"raw.po",rw)==IIGS_REJECT);
++    check_rejection(mount_disk(7,"raw.po",rw),7);
 +    eject(1);eject(7);
 +    assert(mount_disk(7,"raw.po",rw)==IIGS_HANDLED && rw);
 +    iigs_read(7,get_image(7),0,0);
 +    assert(reply.size()==512 && reply[0]==0);
-+    assert(mount_disk(2,"raw.po",rw)==IIGS_REJECT);
++    check_rejection(mount_disk(2,"raw.po",rw),2);
 +    eject(7);eject(2);
 +    assert(mount_disk(2,"raw.po",rw)==IIGS_HANDLED && rw);
 +    assert(mount_disk(7,"raw.po",rw)==IIGS_REJECT);
@@ -862,7 +880,8 @@ index 0000000..8053d16
 +        assert(mount_disk(a,name,rw)==IIGS_HANDLED && rw);
 +        warnings=0;
 +        // Two independent snapshots of the same disk would clobber each other's saves.
-+        assert(mount_disk(b,alias,rw)==IIGS_REJECT && warnings);
++        check_rejection(mount_disk(b,alias,rw),b);
++        assert(warnings);
 +        eject(b);
 +        const char *other=big?"other.po":"other.dsk";
 +        f=fopen(other,"wb"); assert(f);
@@ -898,7 +917,7 @@ index 0000000..8053d16
 +        eject(b);
 +    }
 +}
-+""".replace("/*WRITE_IMPL*/", writer[start:writer.index("\n}", start)+2])
++""".replace("/*WRITE_IMPL*/", writer[start:writer.index("\n}", start)+2]).replace("/*REJECT_IMPL*/", rejection)
 +with tempfile.TemporaryDirectory() as folder:
 +    binary = Path(folder) / "writeback"
 +    subprocess.run(["c++", "-std=gnu++17", "-Wall", "-Wextra", "-Werror", "-I", str(root),
@@ -958,7 +977,7 @@ index 0000000..da41e4e
 +                    "-", "-o", binary], input=source, text=True, check=True)
 +    subprocess.run([binary], check=True)
 diff --git a/user_io.cpp b/user_io.cpp
-index dbff7ad..da0bbf1 100644
+index dbff7ad..55dfe48 100644
 --- a/user_io.cpp
 +++ b/user_io.cpp
 @@ -303,6 +303,14 @@ char is_archie()
@@ -1011,7 +1030,18 @@ index dbff7ad..da0bbf1 100644
  				{
  					x86_config_load();
  					x86_init();
-@@ -2275,7 +2284,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+@@ -2197,6 +2206,10 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+ 					int r = iigs_mount(index, name, &sd_image[index], &iigs_w);
+ 					if (r == IIGS_REJECT)
+ 					{
++						// Stop an active MGL after a refused extra IIgs drive.
++						// Otherwise a later step can run without that disk.
++						if (index >= 5 && index <= 8 && mgl_get()->state == 2)
++							mgl_get()->done = 1;
+ 						FileClose(&sd_image[index]);
+ 						ret = 0;
+ 					}
+@@ -2275,7 +2288,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
  	DisableIO();
  
  	// notify core of possible sd image change
@@ -1024,7 +1054,7 @@ index dbff7ad..da0bbf1 100644
  	return ret ? 1 : 0;
  }
  
-@@ -3077,7 +3090,7 @@ void user_io_send_buttons(char force)
+@@ -3077,7 +3094,7 @@ void user_io_send_buttons(char force)
  			if (is_neogeo_cd()) neocd_reset();
  			if (is_pce()) pcecd_reset();
  			if (is_saturn()) saturn_reset();
@@ -1033,7 +1063,7 @@ index dbff7ad..da0bbf1 100644
  			if (is_uneon()) x86_ide_set();
  			if (is_st()) tos_reset(0);
  			if (is_3do()) p3do_reset();
-@@ -3481,7 +3494,7 @@ void user_io_cd_service()
+@@ -3481,7 +3498,7 @@ void user_io_cd_service()
  {
  	static int busy = 0;
  	if (busy) return;
@@ -1042,7 +1072,7 @@ index dbff7ad..da0bbf1 100644
  	busy = 1;
  	user_io_sd_poll();
  	if (is_megacd()) mcd_poll();
-@@ -3551,7 +3564,7 @@ void user_io_poll()
+@@ -3551,7 +3568,7 @@ void user_io_poll()
  	}
  
  	// sd card emulation
