@@ -982,6 +982,11 @@ fn iigs_slot(head: &[u8; 128], size: u64, ext: &str) -> Result<u8> {
         }
         match (le(12), bytes) {
             (2, 232960) | (0 | 1, 143360) => return Ok(3),
+            // Main exposes the declared payload, even for a partial last
+            // SmartPort block. Never count trailing 2MG metadata as disk data.
+            (1, length) if !length.is_multiple_of(512) && !ext.eq_ignore_ascii_case("dsk") => {
+                return Ok(0)
+            }
             (1, length) => length,
             _ => return Err(bad()),
         }
@@ -3032,6 +3037,10 @@ mod tests {
             h[28..32].copy_from_slice(&len.to_le_bytes());
             check(&iigs, "IIgs.2mg", 64 + u64::from(len), &h, slot);
         }
+        h[28..32].copy_from_slice(&513u32.to_le_bytes());
+        check(&iigs, "Partial.2mg", 64 + 513 + 512, &h, 0);
+        assert!(iigs_slot(&h, 64 + 512, "2mg").is_err());
+        assert!(iigs_slot(&[0; 128], 513, "po").is_err());
         h[20..24].copy_from_slice(&1600u32.to_le_bytes());
         h[28..32].fill(0);
         check(&iigs, "IIgs.2mg", 819264, &h, 2);
