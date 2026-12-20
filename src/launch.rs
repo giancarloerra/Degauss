@@ -898,6 +898,12 @@ fn apple_disk_extension<'a>(system: &SystemConfig, path: &'a Path) -> Option<&'a
     candidates.next().is_none().then_some(ext)
 }
 
+// Only the selected profile can decide what fits its drives. The shipped
+// Apple combinations above have no per-format core to take precedence.
+fn apple_disk_needs_profile(system: &SystemConfig, game: &Path) -> bool {
+    !system.compatible_cores.is_empty() && apple_disk_extension(system, game).is_some()
+}
+
 fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&'a LaunchRule>> {
     let Some(ext) = apple_disk_extension(system, path) else {
         return Ok(None);
@@ -1412,6 +1418,7 @@ pub fn needs_system_core(game: &Path) -> bool {
 pub fn game_core_selectable(system: &SystemConfig, launch: &crate::browse::Launch) -> bool {
     match launch {
         crate::browse::Launch::AmigaVision { .. } => true,
+        crate::browse::Launch::File(game) if apple_disk_needs_profile(system, game) => true,
         crate::browse::Launch::File(game) if needs_system_core(game) => rule_for(system, game)
             .ok()
             .or_else(|| msx1_extra_rule(system, game))
@@ -1614,10 +1621,12 @@ pub fn plan_with_selections(
     if !needs_system_core(game) {
         return plan_self_describing(system, game, mgl_path, menu_root);
     }
-    let rule = rule_for(system, game)?;
-    if rule.rbf.is_some() {
-        rule_core(system, rule, menu_root)?;
-        return plan(system, game, mgl_path);
+    if !apple_disk_needs_profile(system, game) {
+        let rule = rule_for(system, game)?;
+        if rule.rbf.is_some() {
+            rule_core(system, rule, menu_root)?;
+            return plan(system, game, mgl_path);
+        }
     }
     let family = crate::launch_cores::resolve_for_version(
         system,
@@ -1671,11 +1680,13 @@ pub fn favorite_mgl_with_selections(
             None,
         );
     }
-    let Some(text) = favorite_mgl(system, game)? else {
-        return Ok(None);
-    };
-    if rule_for(system, game)?.rbf.is_some() {
-        return Ok(Some(text));
+    if !apple_disk_needs_profile(system, game) {
+        let Some(text) = favorite_mgl(system, game)? else {
+            return Ok(None);
+        };
+        if rule_for(system, game)?.rbf.is_some() {
+            return Ok(Some(text));
+        }
     }
     let family = crate::launch_cores::resolve_for_version(
         system,
@@ -2803,6 +2814,50 @@ mod tests {
             );
         }
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn apple_disk_inference_respects_the_selected_compatible_profile() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-apple-profile-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir_all(root.join("_Computer")).unwrap();
+        std::fs::write(root.join("_Computer/Apple-IIgs.rbf"), b"primary").unwrap();
+        std::fs::write(root.join("_Computer/Alternate.rbf"), b"alternate").unwrap();
+        let disk = root.join("Volume.dsk");
+        std::fs::File::create(&disk)
+            .unwrap()
+            .set_len(5242880)
+            .unwrap();
+        let mut sys = shipped_system("AppleIIGS", vec![root.clone()]);
+        let mut volume = sys.launch[0].clone();
+        volume.extensions = vec!["dsk".into()];
+        sys.compatible_cores.push(crate::config::CoreProfile {
+            id: "alternate".into(),
+            label: "Alternate".into(),
+            rbf: "_Computer/Alternate".into(),
+            setname: None,
+            same_dir: false,
+            launch: vec![volume],
+            minimum_build: None,
+        });
+        let target = crate::browse::Launch::File(disk.clone());
+        let path = root.join("send.mgl");
+        // The primary accepts DSK floppies only. Its layout probe cannot
+        // veto an explicit block-device rule in a different profile.
+        assert!(plan(&sys, &disk, &path).is_err());
+        assert!(game_core_selectable(&sys, &target));
+        let selected = Some("alternate");
+        let plan = plan_with_selections(&sys, &disk, &path, &root, false, None, selected).unwrap();
+        let favorite = favorite_mgl_with_selections(&sys, &disk, &root, false, None, selected)
+            .unwrap()
+            .unwrap();
+        for xml in [plan.mgl, favorite] {
+            assert!(xml.contains("<rbf>_Computer/Alternate</rbf>"));
+            assert!(xml.contains("type=\"s\" index=\"0\""));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
