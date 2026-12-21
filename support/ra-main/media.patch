@@ -594,28 +594,63 @@ index 53ab2a1..cdf2552 100644
  
  // ---- 5.25" "easy WOZ" (DOS-order DSK <-> WOZ2) ----
 diff --git a/support/x86/x86.cpp b/support/x86/x86.cpp
-index 85621ce..4baf119 100644
+index 85621ce..89e8530 100644
 --- a/support/x86/x86.cpp
 +++ b/support/x86/x86.cpp
-@@ -488,7 +488,7 @@ static void hdd_set(int num, char* filename)
+@@ -488,39 +488,22 @@ static void hdd_set(int num, char* filename)
  	}
  
  	if(!present && vhd) present = ide_img_mount(&ide_image[num], filename, 1);
 -	if (!cd && is_pcxt())
-+	if (!cd && (is_pcxt() || is_pcat286()))
++	if (present && !cd && (is_pcxt() || is_pcat286()))
  	{
- 		FILE* fd;
- 		uint64_t size;
-@@ -500,6 +500,7 @@ static void hdd_set(int num, char* filename)
+-		FILE* fd;
+-		uint64_t size;
+-		struct hddInfo* hdd_fi;
+-
+-		const char* path = getFullPath(filename);
+-		fd = fopen(path, "r");
+-		if (fd)
++		// Use the mounted image, not a second open of its path.
++		const uint64_t size = ide_image[num].size;
++		if (auto *info = FindHDDInfoBySize(size))
  		{
- 			fseek(fd, 0L, SEEK_END);
- 			size = ftello64(fd);
-+			fclose(fd);
- 			if ((hdd_fi = FindHDDInfoBySize(size)))
- 			{
- 				ide_img_set(num, present ? &ide_image[num] : 0, cd, hdd_fi->sectors, hdd_fi->heads);
+-			fseek(fd, 0L, SEEK_END);
+-			size = ftello64(fd);
+-			if ((hdd_fi = FindHDDInfoBySize(size)))
+-			{
+-				ide_img_set(num, present ? &ide_image[num] : 0, cd, hdd_fi->sectors, hdd_fi->heads);
+-			}
+-			else
+-			{
+-				if (size > 8455200768ULL) // 16383 cylinders * 16 heads * 63 sectors * 512 bytes per sector (Max. CHS)
+-				{
+-					ide_img_set(num, present ? &ide_image[num] : 0, cd);
+-				}
+-				else
+-				{
+-					ide_img_set(num, present ? &ide_image[num] : 0, cd, 63, 16);
+-				}
+-			}
++			ide_img_set(num, &ide_image[num], cd, info->sectors, info->heads);
++			return;
++		}
++		if (size <= 8455200768ULL) // 16383 cylinders * 16 heads * 63 sectors * 512 bytes per sector (Max. CHS)
++		{
++			ide_img_set(num, &ide_image[num], cd, 63, 16);
++			return;
+ 		}
+ 	}
+-	else
+-	{
+-		ide_img_set(num, present ? &ide_image[num] : 0, cd);
+-	}
++	ide_img_set(num, present ? &ide_image[num] : 0, cd);
+ }
+ 
+ static uint8_t bin2bcd(unsigned val)
 diff --git a/tests/run-degauss-mgl-page-tests.py b/tests/run-degauss-mgl-page-tests.py
-index 4116bc9..35d1a08 100644
+index 4116bc9..3311f17 100644
 --- a/tests/run-degauss-mgl-page-tests.py
 +++ b/tests/run-degauss-mgl-page-tests.py
 @@ -30,6 +30,8 @@ image_index = source[source.index('store_name = 0;', image_at):source.index('sub
@@ -672,12 +707,12 @@ index 4116bc9..35d1a08 100644
  ):
      test = test.replace(marker, snippet)
  with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
-@@ -341,3 +367,47 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
+@@ -341,3 +367,68 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
      subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)], check=True)
      subprocess.run([str(binary)], check=True)
  print('MGL page resolver: passed')
 +
-+# Repeated PC/AT and PC/XT resets must not retain the disk geometry probe.
++# Resets must track the mounted disk and clear presence when it disappears.
 +x86 = (root / "support/x86/x86.cpp").read_text()
 +lookup = x86.index("struct hddInfo* FindHDDInfoBySize")
 +geometry = r"""
@@ -691,11 +726,24 @@ index 4116bc9..35d1a08 100644
 +static bool xt;
 +static bool is_pcxt() {return xt;}
 +static bool is_pcat286() {return !xt;}
-+static const char *getFullPath(char *name) {return name;}
 +static const char *cdrom_parse(int,char*) {return nullptr;}
-+static int ide_image[4], sectors, heads;
-+static int ide_img_mount(int*,const char*,int) {return 1;}
-+static void ide_img_set(int,int*,int,int s=0,int h=0) {sectors=s;heads=h;}
++struct Image { uint64_t size; };
++static Image ide_image[4];
++static int sectors, heads;
++static bool present;
++static int ide_img_mount(Image *image,const char *path,int) {
++    FILE *f=fopen(path,"rb");
++    if(!f) { image->size=0; return 0; }
++    assert(!fseek(f,0,SEEK_END));
++    image->size=ftell(f);
++    fclose(f);
++    return 1;
++}
++static void ide_img_set(int,Image *image,int,int s=0,int h=0) {
++    present=image!=nullptr;
++    sectors=s;
++    heads=h;
++}
 +""" + x86[x86.index("unsigned int hdd_table"):x86.index("typedef struct",x86.index("struct hddInfo hddInfos"))] + x86[lookup:x86.index("\n}",lookup)+2] + x86[x86.index("static void hdd_set("):x86.index("static uint8_t bin2bcd")] + """
 +int main() {
 +    char name[]="disk.vhd";
@@ -708,11 +756,19 @@ index 4116bc9..35d1a08 100644
 +        for(int i=0;i<3;i++) {
 +            sectors=heads=0;
 +            hdd_set(0,name);
-+            assert(sectors==17 && heads==4);
++            assert(present && sectors==17 && heads==4);
 +            int probe=open(name,O_RDONLY);
 +            assert(probe==fd);
 +            close(probe);
 +        }
++        assert(!unlink(name));
++        hdd_set(0,name);
++        assert(!present);
++        f=fopen(name,"wb");
++        assert(f && !ftruncate(fileno(f),257*512));
++        fclose(f);
++        hdd_set(0,name);
++        assert(present && sectors==63 && heads==16);
 +    }
 +}
 +"""

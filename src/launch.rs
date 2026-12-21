@@ -1335,18 +1335,28 @@ fn favorite_profile_slots(
             _ => {}
         }
     }
-    // Only an Apple disk inference may introduce this new rejection. Keep
-    // repeated assignments to the same original slot and other cores intact.
+    // Apple disk inference must preserve which files replace each other.
     for &(old, new, apple) in &drives {
-        if apple
-            && new.is_some()
-            && drives
-                .iter()
-                .any(|&(other, slot, _)| slot == new && other != old)
+        if !apple || new.is_none() {
+            continue;
+        }
+        if drives
+            .iter()
+            .any(|&(other, slot, _)| slot == new && other != old)
         {
             return Err(DegaussError::unsupported(
                 "selected launch core",
                 "two disks would use the same drive; launch this favourite with its original core",
+            ));
+        }
+        if old.is_some()
+            && drives
+                .iter()
+                .any(|&(other, slot, _)| old == other && slot.is_some() && slot != new)
+        {
+            return Err(DegaussError::unsupported(
+                "selected launch core",
+                "one drive would become two; launch this favourite with its original core",
             ));
         }
     }
@@ -2820,6 +2830,47 @@ mod tests {
                 reordered.launch[0].index
             );
         }
+    }
+
+    #[test]
+    fn apple_favourite_conversion_preserves_disk_replacements() {
+        let dir = std::env::temp_dir().join(crate::web::random_token().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let saved = dir.join("Saved.mgl");
+        for (id, ext, bytes, drive, other) in [
+            ("AppleIIGS", "dsk", 143360, 3, 2),
+            ("AppleLisa", "img", 9728 * 532, 0, 1),
+        ] {
+            let target = shipped_system(id, vec![dir.clone()]);
+            let mut single = target.clone();
+            single.launch.retain(|rule| rule.index != other);
+            let disk = |name: &str, size| {
+                let path = dir.join(format!("{name}.{ext}"));
+                std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+                format!(
+                    r#"<file type="s" index="{drive}" path="{}"/>"#,
+                    path.display()
+                )
+            };
+            let first = disk("first", bytes);
+            let second = disk("second", 819200);
+            let next = disk("next", 819200);
+            let profile =
+                |a: &str, b: &str| format!("<mistergamedescription>{a}{b}</mistergamedescription>");
+            for xml in [profile(&first, &second), profile(&second, &first)] {
+                assert!(favorite_profile_slots(&xml, &saved, &single, &target, &target).is_err());
+                assert_eq!(
+                    favorite_profile_slots(&xml, &saved, &single, &single, &target).unwrap(),
+                    xml
+                );
+            }
+            let same = profile(&second, &next);
+            assert_eq!(
+                favorite_profile_slots(&same, &saved, &single, &target, &target).unwrap(),
+                same.replace(&format!("index=\"{drive}\""), &format!("index=\"{other}\""))
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
