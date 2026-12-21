@@ -12,7 +12,7 @@ index 1452a5f..e54c8c6 100644
  		ide->regs.sector_count = 1;
  		ide->regs.cylinder = (!ide->drive[ide->regs.drv].present) ? 0xFFFF : ide->drive[ide->regs.drv].cd ? 0xEB14 : 0x0000;
 diff --git a/menu.cpp b/menu.cpp
-index 6d05834..8ed729f 100644
+index 6d05834..a911c22 100644
 --- a/menu.cpp
 +++ b/menu.cpp
 @@ -1830,7 +1830,7 @@ void HandleUI(void)
@@ -50,7 +50,7 @@ index 6d05834..8ed729f 100644
  						substrcpy(ext, p, 1);
  						while (strlen(ext) % 3) strcat(ext, " ");
  
-@@ -2728,11 +2728,11 @@ void HandleUI(void)
+@@ -2728,14 +2728,14 @@ void HandleUI(void)
  						strcpy(fs_pFileExt, ext);
  
  						memcpy(Selected_tmp, Selected_S[(int)ioctl_index], sizeof(Selected_tmp));
@@ -63,7 +63,11 @@ index 6d05834..8ed729f 100644
 +						if ((is_saturn() && !(fs_Options & SCANO_SAVES)) || is_pce() || is_megacd() || is_3do() || is_x86() || is_pcat286() || is_cdi() || (is_psx() && !(fs_Options & SCANO_SAVES)) || is_neogeo())
  						{
  							//look for CHD too
- 							if (!strcasestr(ext, "CHD"))
+-							if (!strcasestr(ext, "CHD"))
++							if (!strcasestr(ext, "CHD") && (!is_pcat286() || ioctl_index >= 4))
+ 							{
+ 								strcat(fs_pFileExt, "CHD");
+ 								strcat(ext, "CHD");
 @@ -2831,7 +2831,7 @@ void HandleUI(void)
  							if (user_io_status_bits(p + 1, &bit, 0, ex) == 1)
  							{
@@ -611,10 +615,19 @@ index 85621ce..4baf119 100644
  			{
  				ide_img_set(num, present ? &ide_image[num] : 0, cd, hdd_fi->sectors, hdd_fi->heads);
 diff --git a/tests/run-degauss-mgl-page-tests.py b/tests/run-degauss-mgl-page-tests.py
-index 4116bc9..d6f7e70 100644
+index 4116bc9..35d1a08 100644
 --- a/tests/run-degauss-mgl-page-tests.py
 +++ b/tests/run-degauss-mgl-page-tests.py
-@@ -68,6 +68,7 @@ BINDING
+@@ -30,6 +30,8 @@ image_index = source[source.index('store_name = 0;', image_at):source.index('sub
+ reject_start = source.index('\t\t// F/S option not found -> deactivate mgl.')
+ reject_end = source.index('\n\t\telse if (menu)', reject_start)
+ rejection = source[reject_start:reject_end]
++chd_start = source.index('if (!strcasestr(ext, "CHD")', image_at)
++append_chd = source[chd_start:source.index('int num = ScanDirectory(', chd_start)]
+ test = r'''
+ #include <cassert>
+ #include <cstdint>
+@@ -68,6 +70,7 @@ BINDING
  }
  static bool is_x86() { return false; }
  static bool is_pcxt() { return std::strcmp(rows[0], "PCXT") == 0; }
@@ -622,10 +635,22 @@ index 4116bc9..d6f7e70 100644
  static bool game_docs_manual_available() { return false; }
  static uint32_t manual_submenu = -1, dip_submenu = -1, ra_submenu = -1;
  static bool select, ordinary_menu_command;
-@@ -142,6 +143,16 @@ REJECTION
+@@ -142,6 +145,28 @@ REJECTION
      return continued;
  }
  int main() {
++    // Only the PC/AT floppy and VHD rows must not gain a CD extension.
++    for(bool at : {true, false}) {
++        rows = {at ? "PCAT-286" : "ao486"};
++        for (int ioctl_index = 0; ioctl_index < 6; ++ioctl_index) {
++            char ext[24], fs_pFileExt[24];
++            strcpy(ext,ioctl_index<2 ? "IMGIMAVFD" : "VHD");
++            strcpy(fs_pFileExt,ext);
++            APPEND_CHD
++            assert((strstr(ext,"CHD") != nullptr) == (!at || ioctl_index>=4));
++            assert(!strcmp(ext,fs_pFileExt));
++        }
++    }
 +    rows = {"PCAT-286", "", "S0,IMGIMAVFD,Floppy A:;", "S1,IMGIMAVFD,Floppy B:;",
 +            "OJK,Write Protect,None,A:,B:,A: & B:;", "S2,VHD,IDE 0-0;",
 +            "P1,System & BIOS;", "P1FC0,ROM,PCAT BIOS:;", "P1FC3,ROM,EGA BIOS:;"};
@@ -639,7 +664,15 @@ index 4116bc9..d6f7e70 100644
      // Real PCXT layout: cartridge slots are on page 1 and only visible for PCjr.
      rows = {"PCXT", "", "S0,IMG,Floppy;", "hEP1FC5,JRC,Cartridge 1;",
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
-@@ -341,3 +352,47 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
+@@ -332,6 +357,7 @@ for marker, snippet in (
+     ('MENU_ACTIONS', menu_actions), ('LOOKUP', lookup),
+     ('FILE_INDEX', file_index), ('IMAGE_INDEX', image_index),
+     ('REJECTION', rejection),
++    ('APPEND_CHD', append_chd),
+ ):
+     test = test.replace(marker, snippet)
+ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
+@@ -341,3 +367,47 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
      subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)], check=True)
      subprocess.run([str(binary)], check=True)
  print('MGL page resolver: passed')

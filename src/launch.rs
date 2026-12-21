@@ -1261,7 +1261,8 @@ fn favorite_profile_slots(
                     continue;
                 };
                 let detect_source = apple_disk_extension(source, input).is_some();
-                let detect_target = apple_disk_extension(target, input).is_some();
+                let target_disk = apple_disk_extension(target, input);
+                let detect_target = target_disk.is_some();
                 let resolved;
                 let input = if !input.is_absolute()
                     && (detect_source
@@ -1303,6 +1304,18 @@ fn favorite_profile_slots(
                     if source.rbf != target.rbf || source.setname != target.setname {
                         return Err(DegaussError::unsupported("selected launch core", "this explicit MGL uses a media slot that the selected family does not declare; launch it with its original core"));
                     }
+                    continue;
+                }
+                // A saved IIgs SmartPort disk can have the same geometry
+                // as a 3.5-inch floppy. Keep S0 when both profiles offer it.
+                if declared.index == 0
+                    && matches_slot(declared)
+                    && new.index == 2
+                    && target_disk.is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg")
+                    })
+                    && target.rule_for(input).is_some_and(matches_slot)
+                {
                     continue;
                 }
                 if let Some((_, mapped, inferred)) = drives.last_mut() {
@@ -2829,7 +2842,7 @@ mod tests {
             let xml = format!(
                 r#"<mistergamedescription><file type="s" index="0" path="{file}"/></mistergamedescription>"#
             );
-            let converted =
+            let from_single =
                 favorite_profile_slots(&xml, &favourite, &source, &target, &target).unwrap();
             let mut upper_source = source.clone();
             for rule in &mut upper_source.launch {
@@ -2837,11 +2850,20 @@ mod tests {
             }
             let converted_upper =
                 favorite_profile_slots(&xml, &favourite, &upper_source, &target, &target).unwrap();
-            assert_eq!(converted_upper, converted);
-            assert_eq!(
-                converted,
-                xml.replace("index=\"0\"", &format!("index=\"{slot}\""))
-            );
+            let converted = xml.replace("index=\"0\"", &format!("index=\"{slot}\""));
+            assert_eq!(converted_upper, from_single);
+            if id == "AppleIIGS" {
+                // 1.3.4 saved the explicit SmartPort slot on these images.
+                assert_eq!(from_single, xml);
+                let mut custom = source.clone();
+                custom.rbf = "_Computer/Custom".into();
+                assert_eq!(
+                    favorite_profile_slots(&xml, &favourite, &custom, &target, &target).unwrap(),
+                    xml
+                );
+            } else {
+                assert_eq!(from_single, converted);
+            }
             // A favourite saved with an inferred slot must convert back to
             // the original single-drive profile, in both path forms.
             let relative =
@@ -3044,6 +3066,20 @@ mod tests {
         h[20..24].copy_from_slice(&1600u32.to_le_bytes());
         h[28..32].fill(0);
         check(&iigs, "IIgs.2mg", 819264, &h, 2);
+        // Direct launch uses S2, but an explicitly saved SmartPort
+        // mount of the same ProDOS image must survive a profile switch.
+        let mut smartport = iigs.clone();
+        smartport.rbf = "_Computer/Custom".into();
+        smartport.launch.retain(|r| r.index == 0);
+        let saved = favorite_mgl(&smartport, &root.join("IIgs.2mg"))
+            .unwrap()
+            .unwrap();
+        assert!(saved.contains(r#"type="s" index="0""#));
+        assert_eq!(
+            favorite_profile_slots(&saved, &root.join("Saved.mgl"), &smartport, &iigs, &iigs)
+                .unwrap(),
+            saved
+        );
         assert!(iigs_slot(&h, 150, "2mg").is_err());
         for (disk_type, index) in [(1, 3), (2, 2)] {
             let mut w = [0u8; 128];
