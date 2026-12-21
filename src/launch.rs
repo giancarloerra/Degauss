@@ -1230,6 +1230,10 @@ fn favorite_profile_slots(
         core.eq_ignore_ascii_case("_Computer/Apple-IIgs")
             || core.eq_ignore_ascii_case("_Computer/Apple-Lisa")
     });
+    let same_iigs = source.rbf == target.rbf
+        && source.setname == target.setname
+        && crate::systems::undated_core_stem(&source.rbf)
+            .eq_ignore_ascii_case("_Computer/Apple-IIgs");
     let mut drives = Vec::new();
     loop {
         match reader
@@ -1267,6 +1271,15 @@ fn favorite_profile_slots(
                 let detect_source = apple_disk_extension(source, input).is_some();
                 let target_disk = apple_disk_extension(target, input);
                 let detect_target = target_disk.is_some();
+                // Explicit IIgs companion drives are not primary floppy candidates.
+                // Keep the recorded slot for the collision check below.
+                if same_iigs && (detect_source || detect_target) {
+                    if let Some(&(Some(slot), _, _)) = drives.last() {
+                        if matches!(slot, 1 | 5..=8) && slot != declared.index {
+                            continue;
+                        }
+                    }
+                }
                 let resolved;
                 let input = if !input.is_absolute()
                     && (detect_source
@@ -2870,6 +2883,36 @@ mod tests {
                 same.replace(&format!("index=\"{drive}\""), &format!("index=\"{other}\""))
             );
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn iigs_favourite_keeps_explicit_secondary_smartport_disks() {
+        let dir = std::env::temp_dir().join(crate::web::random_token().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let saved = dir.join("Saved.mgl");
+        let disk = dir.join("Volume.dsk");
+        std::fs::File::create(&disk)
+            .unwrap()
+            .set_len(5 * 1024 * 1024)
+            .unwrap();
+        let shipped = shipped_system("AppleIIGS", vec![dir.clone()]);
+        let mut previous = shipped.clone();
+        previous.launch.retain(|rule| rule.index != 2);
+        for slot in [1, 7, 8] {
+            let xml = format!(
+                r#"<mistergamedescription><file type="s" index="{slot}" path="{}"/></mistergamedescription>"#,
+                disk.display()
+            );
+            for (from, to) in [(&previous, &shipped), (&shipped, &previous)] {
+                assert_eq!(
+                    favorite_profile_slots(&xml, &saved, from, to, &shipped).unwrap(),
+                    xml
+                );
+            }
+        }
+        // A normal .dsk launch still requires a recognised floppy layout.
+        assert!(rule_for(&shipped, &disk).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
