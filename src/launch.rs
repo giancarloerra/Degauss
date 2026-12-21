@@ -2206,6 +2206,22 @@ mod tests {
                     [(selection.mgl, handoff_path.as_str()), (favorite, absolute)]
                 {
                     let doc = roxmltree::Document::parse(&xml).unwrap();
+                    if id == "PCAT-286" {
+                        // PC/AT stages IDE media until reset. Its floppies mount immediately.
+                        let reset = doc
+                            .root_element()
+                            .children()
+                            .find(|n| n.has_tag_name("reset"));
+                        if ext == "vhd" {
+                            assert_eq!(
+                                reset.and_then(|n| n.attribute("delay")),
+                                Some("1"),
+                                "{xml}"
+                            );
+                        } else {
+                            assert!(reset.is_none(), "{xml}");
+                        }
+                    }
                     assert!(
                         doc.root_element().children().any(|node| {
                             node.has_tag_name("file")

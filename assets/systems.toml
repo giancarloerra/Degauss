@@ -1499,6 +1499,7 @@ extensions = ["vhd"]
 type = "s"
 index = 2
 delay = 1
+reset_delay = 1
 
 [[systems]]
 name = "PC/XT"
