@@ -288,6 +288,10 @@ Commands reject unknown fields.
 - **Controller profiles:** use the complete `custom` and `bindings` object returned
   by `controllers`. Bindings map native role names to arrays of `{code,label}`.
   Only already captured controllers can be edited; hardware capture stays native.
+- **Manual search:** send a title as the `term` in `scraper-search`. With
+  ScreenScraper, `id:114416` looks up M.U.L.E. for Commodore 64 directly.
+  The result must belong to the selected game's system. Preview and save
+  the match as for a title search. Libretro still uses titles.
 - **Scraper settings:** edit the typed `values` returned by `scraper-settings`.
   Credentials are never returned. A new ScreenScraper password requires explicit
   acknowledgement of the existing plaintext-on-card credential storage contract.

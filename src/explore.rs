@@ -642,7 +642,7 @@ impl Request {
             .collect();
         hidden.sort();
         let with_revision = |revision: u64| {
-            format!(
+            let mut signature = format!(
                 "{:?}",
                 (
                     &source.name,
@@ -656,7 +656,12 @@ impl Request {
                     &stamps,
                     available
                 )
-            )
+            );
+            // Custom N-Gage catalogues could already have saved firmware as games.
+            if source.config.is_ngage() {
+                signature.push_str(":ngage-card-images");
+            }
+            signature
         };
         let durable = with_revision(0);
         let live = if source.revision == 0 {
@@ -770,7 +775,7 @@ fn read_source_available<T>(
     }
     let Some(root) = &source.pack else {
         return crate::cache::load_system_checked(&request.cache_dir, &source.id)?
-            .map(|cache| (cache.without_blank_rampac(&source.config), None))
+            .map(|cache| (cache.without_support_files(&source.config), None))
             .ok_or_else(|| {
                 DegaussError::unsupported(
                     "Gamelist index",
@@ -782,7 +787,7 @@ fn read_source_available<T>(
     let data = crate::cache::load_artwork_pack_data_checked(&request.cache_dir, &source.id)?
         .ok_or_else(|| DegaussError::unsupported("Artwork Pack index", "not indexed"))?;
     Ok((
-        data.cache.without_blank_rampac(&source.config),
+        data.cache.without_support_files(&source.config),
         Some(provider),
     ))
 }

@@ -3909,11 +3909,11 @@ fn assert_current_art_matte(app: &mut App, path: &Path, ground: [u8; 3]) {
         .low_resolution_detail_preview_box(art_scale)
         .or_else(|| app.low_resolution_information_preview_box(art_scale));
     let row_box = app.low_resolution_row_preview_box(art_scale);
-    let expected = if is_gallery && app.crt_smoothing() {
+    let expected = if is_gallery && app.image_smoothing() {
         let box_size = app.gallery_covers.area_box().unwrap();
         let mut filtered = crate::covers::CoverCache::new_area(box_size, 1, ground);
         filtered.get(path).unwrap().clone()
-    } else if app.screen == Screen::Screensaver && app.crt_smoothing() {
+    } else if app.screen == Screen::Screensaver && app.image_smoothing() {
         let mut filtered =
             crate::covers::CoverCache::new_area(saver_image_box(app.height), 1, ground);
         filtered.get(path).unwrap().clone()
@@ -4121,7 +4121,7 @@ fn run_artwork_matte_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     }
 
     // The user can regain the original fast sampler without changing
-    // artwork, while HDMI continues to use that sampler automatically.
+    // artwork, while HDMI continues to use that sampler by default.
     select_option(&mut app, OptionsPage::Appearance, OptionId::CrtSmoothing);
     app.handle(Action::Faster);
     assert_eq!(app.settings.crt_smoothing, Some(false));
@@ -4176,7 +4176,7 @@ fn run_artwork_matte_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.width = 1280;
     app.height = 720;
     app.apply_geometry();
-    assert!(!app.crt_smoothing());
+    assert!(!app.image_smoothing());
     assert_eq!(app.gallery_covers.area_box(), None);
     let persisted = toml::to_string(&app.settings).unwrap();
     assert_eq!(
@@ -4185,6 +4185,35 @@ fn run_artwork_matte_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .crt_smoothing,
         Some(true)
     );
+    assert_eq!(app.option_value(OptionId::HdmiSmoothing), "Off");
+    assert_eq!(app.covers.area_box(), None);
+    assert_eq!(app.group_covers.area_box(), None);
+    select_option(&mut app, OptionsPage::Appearance, OptionId::HdmiSmoothing);
+    app.handle(Action::Faster);
+    app.handle(Action::Quit);
+    assert_eq!(
+        Settings::load(&app.settings_path).unwrap().hdmi_smoothing,
+        Some(true)
+    );
+    assert!(app.image_smoothing());
+    app.screen = Screen::Browse;
+    app.browsing = Browsing::Games;
+    app.apply_geometry();
+    assert_eq!(
+        app.gallery_covers.area_box(),
+        Some(gallery_image_box(app.geometry))
+    );
+    assert_current_art_matte(&mut app, &path, [surface.r, surface.g, surface.b]);
+    app.settings.crt_smoothing = Some(false);
+    assert!(app.image_smoothing());
+    assert!(!smooth_images(&app.settings, 352, 240));
+    assert!(!smooth_images(&app.settings, 288, 640));
+    assert!(smooth_images(&app.settings, 720, 1280));
+    assert!(app.covers.area_box().is_some());
+    assert_eq!(app.covers.area_box(), app.group_covers.area_box());
+    app.settings.hdmi_smoothing = Some(false);
+    app.apply_geometry();
+    assert!(app.covers.area_box().is_none() && app.group_covers.area_box().is_none());
 }
 
 fn run_selected_controls_flow(app: &mut App) {

@@ -421,6 +421,7 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         | OptionId::Font
         | OptionId::ShowArt
         | OptionId::CrtSmoothing
+        | OptionId::HdmiSmoothing
         | OptionId::VideoPreset
         | OptionId::ArtworkScale
         | OptionId::DetailsStyle
@@ -4116,6 +4117,14 @@ fn low_line_output(width: u32, height: u32) -> bool {
     width.min(height) <= 288 && width.max(height) <= 720
 }
 
+fn smooth_images(settings: &Settings, width: u32, height: u32) -> bool {
+    if low_line_output(width, height) {
+        settings.crt_smoothing.unwrap_or(true)
+    } else {
+        settings.hdmi_smoothing.unwrap_or(false)
+    }
+}
+
 fn update_crt_wordmarks(
     ui: &DegaussWindow,
     width: u32,
@@ -4927,16 +4936,15 @@ impl App {
             .ceil()
             .max(1.0) as u32;
         let gallery_capacity = config.app.art_cache.max(gallery_geometry.visible).max(8);
-        let gallery_covers =
-            if settings.crt_smoothing.unwrap_or(true) && low_line_output(width, height) {
-                CoverCache::new_area(
-                    gallery_image_box(gallery_geometry),
-                    gallery_capacity,
-                    ground,
-                )
-            } else {
-                CoverCache::new(gallery_edge, gallery_capacity, ground)
-            };
+        let gallery_covers = if smooth_images(&settings, width, height) {
+            CoverCache::new_area(
+                gallery_image_box(gallery_geometry),
+                gallery_capacity,
+                ground,
+            )
+        } else {
+            CoverCache::new(gallery_edge, gallery_capacity, ground)
+        };
         let saver_covers = CoverCache::new_area(saver_image_box(height), SAVER_POOL_MAX, [0, 0, 0]);
 
         let system_count = systems.len();
@@ -5621,10 +5629,14 @@ impl App {
             self.width,
             self.height,
             geometry,
-            self.crt_smoothing(),
+            self.image_smoothing(),
         );
+        if self.covers.area_box().is_some() != self.smooth_source_images() {
+            self.covers = self.fresh_cover_cache();
+            self.group_covers = self.fresh_group_cover_cache();
+        }
         let (gallery_edge, gallery_box, gallery_capacity, _) = self.gallery_cache_spec();
-        let expected_gallery_box = self.crt_smoothing().then_some(gallery_box);
+        let expected_gallery_box = self.image_smoothing().then_some(gallery_box);
         let expected_gallery_edge = expected_gallery_box
             .map(|box_size| box_size.width.max(box_size.height))
             .unwrap_or(gallery_edge);
@@ -7023,7 +7035,7 @@ impl App {
                 Some(cache) => {
                     for folder in cache.folders.values() {
                         let mut rows = folder.rows.clone();
-                        config.remove_cached_blank_rampac(&mut rows);
+                        config.remove_cached_support_files(&mut rows);
                         if let Some(provider) = provider.as_ref() {
                             provider.apply_prepared(&mut rows);
                         }
@@ -7797,7 +7809,7 @@ impl App {
         self.system_cache = self
             .system_cache
             .take()
-            .map(|cache| cache.without_blank_rampac(&config));
+            .map(|cache| cache.without_support_files(&config));
         self.opened_config = Some(config.clone());
         self.last_played_open = false;
         self.last_played_rows.clear();
@@ -7939,7 +7951,7 @@ impl App {
         let mut rows = if let Some(folder) = self.system_cache.as_ref().and_then(|c| c.get(place)) {
             let mut rows = folder.rows.clone();
             if let Some(config) = &self.opened_config {
-                config.remove_cached_blank_rampac(&mut rows);
+                config.remove_cached_support_files(&mut rows);
             }
             if !self.show_empty {
                 rows.retain(|row| row.below != Some(0));
@@ -13121,15 +13133,36 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// A cover cache with nothing in it, composited against the surface
-    /// colour that is actually on screen.
+    // At HDMI resolutions the first cached size can already be the display
+    // size. Filter at that reduction too, before any smaller layout preview.
+    fn smooth_source_images(&self) -> bool {
+        !low_line_output(self.width, self.height) && self.settings.hdmi_smoothing.unwrap_or(false)
+    }
+
+    fn browse_cache(&self, capacity: usize, ground: [u8; 3]) -> CoverCache {
+        let edge = self
+            .config
+            .app
+            .cover_size
+            .max(self.width.max(self.height) / 2);
+        if self.smooth_source_images() {
+            CoverCache::new_area(
+                AreaBox {
+                    width: edge,
+                    height: edge,
+                    fit: AreaFit::Contain,
+                },
+                capacity,
+                ground,
+            )
+        } else {
+            CoverCache::new(edge, capacity, ground)
+        }
+    }
+
     fn fresh_cover_cache(&self) -> CoverCache {
         let palette = self.effective_palette();
-        CoverCache::new(
-            self.config
-                .app
-                .cover_size
-                .max(self.width.max(self.height) / 2),
+        self.browse_cache(
             self.config.app.art_cache.max(8),
             [palette.surface.r, palette.surface.g, palette.surface.b],
         )
@@ -13137,11 +13170,7 @@ impl App {
 
     fn fresh_group_cover_cache(&self) -> CoverCache {
         let palette = self.effective_palette();
-        CoverCache::new(
-            self.config
-                .app
-                .cover_size
-                .max(self.width.max(self.height) / 2),
+        self.browse_cache(
             8,
             [
                 palette.background.r,
@@ -13151,8 +13180,8 @@ impl App {
         )
     }
 
-    fn crt_smoothing(&self) -> bool {
-        self.settings.crt_smoothing.unwrap_or(true) && low_line_output(self.width, self.height)
+    fn image_smoothing(&self) -> bool {
+        smooth_images(&self.settings, self.width, self.height)
     }
 
     pub fn display_mask(&self) -> Option<&str> {
@@ -13254,7 +13283,7 @@ impl App {
 
     fn fresh_gallery_cover_cache(&self) -> CoverCache {
         let (edge, box_size, capacity, ground) = self.gallery_cache_spec();
-        if self.crt_smoothing() {
+        if self.image_smoothing() {
             CoverCache::new_area(box_size, capacity, ground)
         } else {
             CoverCache::new(edge, capacity, ground)
@@ -14024,6 +14053,11 @@ impl App {
                 self.apply_geometry();
                 self.touch_selection();
             }
+            OptionId::HdmiSmoothing => {
+                self.settings.hdmi_smoothing = Some(!self.settings.hdmi_smoothing.unwrap_or(false));
+                self.apply_geometry();
+                self.touch_selection();
+            }
             OptionId::VideoPreset => {
                 let masks = self.display_masks.len();
                 // A preset saved by the earlier unrestricted picker remains
@@ -14566,6 +14600,7 @@ impl App {
             },
             OptionId::ShowArt => on_off(self.show_art),
             OptionId::CrtSmoothing => on_off(self.settings.crt_smoothing.unwrap_or(true)),
+            OptionId::HdmiSmoothing => on_off(self.settings.hdmi_smoothing.unwrap_or(false)),
             OptionId::VideoPreset => self
                 .video_preset()
                 .and_then(|name| {
@@ -19664,6 +19699,7 @@ impl App {
             Some(ScraperRow::ImageType) => "Choose the default artwork type for systems without their own image choice.",
             Some(ScraperRow::Metadata) => "Choose no metadata changes, filling empty fields, or replacement of existing fields.",
             Some(ScraperRow::Start) => "Start scraping this scope with the selected image and metadata settings.",
+            Some(ScraperRow::Search) if self.scraper_settings.source != crate::scraper::ScraperSource::Libretro => "Search by title or ScreenScraper game ID, e.g. id:114416.",
             Some(ScraperRow::Search) => "Search again, even if matched. Image and metadata settings still apply.",
             Some(ScraperRow::ClearLogin) => "Remove the saved ScreenScraper username and password after confirmation.",
             Some(ScraperRow::Back) => "Save these settings and return to the previous menu.",
@@ -22152,10 +22188,11 @@ impl App {
         }
     }
 
-    /// The source-space bounds of the actual Details picture on a low-line
-    /// framebuffer.
+    /// The source-space bounds of the actual Details picture when smoothing.
     fn low_resolution_detail_preview_box(&self, horizontal_scale: f32) -> Option<(u32, u32)> {
-        if self.screen != Screen::Browse || self.layout != Layout::Details || !self.crt_smoothing()
+        if self.screen != Screen::Browse
+            || self.layout != Layout::Details
+            || !self.image_smoothing()
         {
             return None;
         }
@@ -22202,7 +22239,7 @@ impl App {
     }
 
     fn low_resolution_row_preview_box(&self, horizontal_scale: f32) -> Option<(u32, u32)> {
-        if self.screen != Screen::Browse || !self.crt_smoothing() {
+        if self.screen != Screen::Browse || !self.image_smoothing() {
             return None;
         }
         let geometry = self.geometry;
@@ -22230,7 +22267,7 @@ impl App {
     }
 
     fn low_resolution_information_preview_box(&self, horizontal_scale: f32) -> Option<(u32, u32)> {
-        if self.screen != Screen::Information || !self.crt_smoothing() {
+        if self.screen != Screen::Information || !self.image_smoothing() {
             return None;
         }
         let safe_width = self.width as f32 - self.geometry.inset_x * 2.0;
@@ -22243,7 +22280,7 @@ impl App {
     }
 
     fn low_resolution_picker_preview_box(&self) -> Option<(u32, u32)> {
-        if !self.crt_smoothing() {
+        if !self.image_smoothing() {
             return None;
         }
         let landscape_fraction = match self.screen {
@@ -22760,7 +22797,7 @@ impl App {
                     let needed = (self.width as f32 / cell).ceil() as usize + 2;
                     for step in 0..needed {
                         let picture = self.saver_pool[(first + step) % count].clone();
-                        let image = if self.crt_smoothing() {
+                        let image = if self.image_smoothing() {
                             self.saver_covers.get(&picture.path).map(to_image)
                         } else {
                             self.cover_for(&picture.path, None, false)

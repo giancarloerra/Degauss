@@ -901,7 +901,7 @@ async function artworkActions(item) {
       modal(match.name, preview ? el('span', { class: 'web-image' }, canvas) : notice('No image in this match.'), el('pre', {}, detailText(match.metadata)), button('Save this match', async () => { closeModal(); await operation('scrape', { target: item.id, match_id: match.id }); await renderRoute(); }), button('Back to results', () => artworkActions(item)));
     }, null, true));
   };
-  modal('Artwork for ' + item.name, field('Search title', term), el('div', { class: 'actions' }, button('Search', search, true), button('Scrape this game', () => scrapeConfirm(item.id, item.name)), button('Scraper settings', scraperSettings)), uploadControl(item.id), results);
+  modal('Artwork for ' + item.name, field('Search title (ScreenScraper also accepts id:114416)', term), el('div', { class: 'actions' }, button('Search', search, true), button('Scrape this game', () => scrapeConfirm(item.id, item.name)), button('Scraper settings', scraperSettings)), uploadControl(item.id), results);
 }
 async function packMatcher(item) {
   const term = input('', 'search'), results = el('div');

@@ -400,6 +400,9 @@ pub struct Settings {
     /// Off retains the faster image sampling used before v0.9.0.
     #[serde(default)]
     pub crt_smoothing: Option<bool>,
+    /// Area filtering outside low-line modes is opt-in.
+    #[serde(default)]
+    pub hdmi_smoothing: Option<bool>,
     /// Legacy boolean used by the first scanline test build. A named mask
     /// supersedes it; false or absent means Off.
     #[serde(default)]

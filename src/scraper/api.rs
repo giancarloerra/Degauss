@@ -875,8 +875,8 @@ impl Client {
     /// Automatic matching uses [`Self::by_name_with_media_type`] below and still accepts only
     /// an exact normalised title; this broader result is for a person to
     /// inspect and choose from explicitly.
-    pub fn search(&self, system_id: u32, title: &str) -> Result<LookupResponse> {
-        self.search_with_media_type(system_id, title, &self.media_type)
+    pub(super) fn search(&self, system_id: u32, term: SearchTerm<'_>) -> Result<LookupResponse> {
+        self.find_games(system_id, term, &self.media_type)
     }
 
     pub fn search_with_media_type(
@@ -885,21 +885,36 @@ impl Client {
         title: &str,
         media_type: &str,
     ) -> Result<LookupResponse> {
+        // Automatic and batch scraping always treat filenames as titles.
+        self.find_games(system_id, SearchTerm::Title(title), media_type)
+    }
+
+    fn find_games(
+        &self,
+        system_id: u32,
+        term: SearchTerm<'_>,
+        media_type: &str,
+    ) -> Result<LookupResponse> {
         validate_media_type(media_type)?;
-        if title.trim().is_empty() {
+        if matches!(term, SearchTerm::Title(title) if title.trim().is_empty()) {
             return Err(Error::new(
                 ErrorKind::Configuration,
                 "enter a game title to search for",
             ));
         }
         let mut params = self.auth();
-        params.extend([
-            ("systemeid".into(), system_id.to_string()),
-            ("recherche".into(), title.to_string()),
-        ]);
-        let response = self
-            .transport
-            .get("jeuRecherche.php", &params, MAX_XML_BYTES)?;
+        params.push(("systemeid".into(), system_id.to_string()));
+        let endpoint = match term {
+            SearchTerm::Title(title) => {
+                params.push(("recherche".into(), title.to_string()));
+                "jeuRecherche.php"
+            }
+            SearchTerm::Id(id) => {
+                params.push(("gameid".into(), id.to_string()));
+                "jeuInfos.php"
+            }
+        };
+        let response = self.transport.get(endpoint, &params, MAX_XML_BYTES)?;
         match response_status(&response, Answer::Lookup) {
             Err(error) if error.kind == ErrorKind::NotFound => {
                 return Ok(LookupResponse {
@@ -923,11 +938,16 @@ impl Client {
             }
             return Err(error);
         }
-        let parsed = parse(
+        let parsed = parse_response(
             &response.body,
             self.region.as_deref(),
             self.language.as_deref(),
             media_type,
+            false,
+            match term {
+                SearchTerm::Title(_) => None,
+                SearchTerm::Id(id) => Some((id, system_id)),
+            },
         )?;
         if !parsed.saw_game && !parsed.saw_games_container {
             return Err(Error::new(
@@ -1087,6 +1107,33 @@ pub enum Lookup {
     Found(Box<Match>),
     NotFound,
     Ambiguous(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchTerm<'a> {
+    Title(&'a str),
+    Id(u32),
+}
+
+impl<'a> SearchTerm<'a> {
+    pub(super) fn manual(input: &'a str) -> Result<Self> {
+        let title = input.trim();
+        if let Some((prefix, value)) = title.split_once(':') {
+            if prefix.eq_ignore_ascii_case("id") {
+                let digits = value.trim();
+                if digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(id @ 1..) = digits.parse() {
+                        return Ok(Self::Id(id));
+                    }
+                }
+                return Err(Error::new(
+                    ErrorKind::InvalidRequest,
+                    "Use id: followed by a positive game number",
+                ));
+            }
+        }
+        Ok(Self::Title(title))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1466,6 +1513,7 @@ struct Parsed {
 #[derive(Default)]
 struct RawGame {
     id: String,
+    system_id: Option<u32>,
     not_game: bool,
     names: Vec<(String, String)>,
     descriptions: Vec<(String, String)>,
@@ -1507,7 +1555,7 @@ fn parse(
     language: Option<&str>,
     media_type: &str,
 ) -> Result<Parsed> {
-    parse_response(bytes, region, language, media_type, false)
+    parse_response(bytes, region, language, media_type, false, None)
 }
 
 fn parse_hash_response(
@@ -1516,7 +1564,7 @@ fn parse_hash_response(
     language: Option<&str>,
     media_type: &str,
 ) -> Result<Parsed> {
-    parse_response(bytes, region, language, media_type, true)
+    parse_response(bytes, region, language, media_type, true, None)
 }
 
 fn parse_response(
@@ -1525,6 +1573,7 @@ fn parse_response(
     language: Option<&str>,
     media_type: &str,
     prefer_matched_rom_region: bool,
+    requested_ids: Option<(u32, u32)>,
 ) -> Result<Parsed> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         Error::new(
@@ -1533,6 +1582,9 @@ fn parse_response(
         )
     })?;
     let mut reader = Reader::from_str(text);
+    // An ID lookup uses the attribute, not the system's text. Accept both
+    // <systeme id="66"/> and <systeme id="66">Commodore 64</systeme>.
+    reader.config_mut().expand_empty_elements = requested_ids.is_some();
     let mut stack: Vec<String> = Vec::new();
     let mut parsed = Parsed::default();
     let mut account = Account::default();
@@ -1585,6 +1637,11 @@ fn parse_response(
                         raw.not_game = parse_not_game(not_game)?;
                     }
                     game = Some(raw);
+                } else if requested_ids.is_some() && parent == Some("jeu") && tag == "systeme" {
+                    if let Some(raw) = game.as_mut() {
+                        raw.system_id =
+                            attribute_value(&attributes, "id").and_then(|id| id.parse().ok());
+                    }
                 }
                 let wanted = if parent == Some("ssuser") {
                     matches!(
@@ -1721,6 +1778,18 @@ fn parse_response(
                 }
                 if tag == "jeu" {
                     if let Some(game) = game.take() {
+                        // jeuInfos can ignore systemeid for a gameid lookup.
+                        if let Some((id, system)) = requested_ids {
+                            if game.id.parse::<u32>() != Ok(id) || game.system_id.is_none() {
+                                return Err(Error::new(ErrorKind::MalformedResponse, "ScreenScraper did not confirm the requested game and system IDs"));
+                            }
+                            if game.system_id != Some(system) {
+                                return Err(Error::new(
+                                    ErrorKind::NotFound,
+                                    "That game ID belongs to another system",
+                                ));
+                            }
+                        }
                         if let Some(game) = finish_game(
                             game,
                             region,
@@ -2618,7 +2687,7 @@ mod tests {
                 );
                 assert_eq!(response.alternatives[0].media, found.media);
             }
-            let default = client.search(3, "Fixture").unwrap();
+            let default = client.search(3, SearchTerm::Title("Fixture")).unwrap();
             assert_eq!(
                 default.alternatives[0].media.as_ref().unwrap().url,
                 "https://media.screenscraper.fr/screenshot.png",
@@ -2657,7 +2726,7 @@ mod tests {
         )
         .unwrap();
         for response in [
-            client.search(3, "Fixture").unwrap(),
+            client.search(3, SearchTerm::Title("Fixture")).unwrap(),
             client.by_name(3, "Fixture Game").unwrap(),
         ] {
             assert_eq!(
@@ -3009,7 +3078,9 @@ mod tests {
         };
         let client = client(response);
 
-        let manual = client.search(3, "Adventure").unwrap();
+        let manual = client
+            .search(3, SearchTerm::manual("Adventure").unwrap())
+            .unwrap();
         assert_eq!(
             manual
                 .alternatives
@@ -3027,13 +3098,73 @@ mod tests {
     }
 
     #[test]
+    fn manual_id_reads_empty_system_elements_only_on_the_game() {
+        let lookup = |content: &str| {
+            let body = format!("<Data><jeu id='114416'>{content}<noms><nom region='wor'>M.U.L.E.</nom></noms></jeu></Data>");
+            client(HttpResponse {
+                status: 200,
+                content_type: Some("application/xml".into()),
+                body: body.into_bytes(),
+            })
+            .search(66, SearchTerm::Id(114416))
+        };
+        assert_eq!(lookup("<systeme id='66'/>").unwrap().alternatives.len(), 1);
+        assert_eq!(
+            lookup("<systeme id='3'/>").unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            lookup("<rom><systeme id='66'/></rom>").unwrap_err().kind,
+            ErrorKind::MalformedResponse
+        );
+    }
+
+    #[test]
+    fn manual_id_requires_the_selected_system_and_game() {
+        let query = SearchTerm::manual(" ID:114416 ").unwrap();
+        assert_eq!(query, SearchTerm::Id(114416));
+        let xml = b"<Data><jeu id='114416'><systeme id='66'>Commodore 64</systeme>\
+            <noms><nom region='wor'>M.U.L.E.</nom></noms></jeu></Data>";
+        let client = client(HttpResponse {
+            status: 200,
+            content_type: Some("application/xml".into()),
+            body: xml.to_vec(),
+        });
+        let matches = client.search(66, query).unwrap().alternatives;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "M.U.L.E.");
+        assert_eq!(
+            client.search(3, query).unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            client.search(66, SearchTerm::Id(114415)).unwrap_err().kind,
+            ErrorKind::MalformedResponse
+        );
+        assert_eq!(
+            client.by_name(66, "id:114416").unwrap().lookup,
+            Lookup::NotFound
+        );
+        assert_eq!(
+            SearchTerm::manual("Street Fighter: II").unwrap(),
+            SearchTerm::Title("Street Fighter: II")
+        );
+        for bad in ["id:", "id:0", "id:-1", "id:+5", "id:12x", "id:4294967296"] {
+            assert_eq!(
+                SearchTerm::manual(bad).unwrap_err().kind,
+                ErrorKind::InvalidRequest
+            );
+        }
+    }
+
+    #[test]
     fn manual_search_rejects_a_blank_term_before_contacting_the_service() {
         let error = client(HttpResponse {
             status: 200,
             content_type: Some("application/xml".into()),
             body: b"<Data><jeux/></Data>".to_vec(),
         })
-        .search(3, "  \n ")
+        .search(3, SearchTerm::manual("  \n ").unwrap())
         .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Configuration);
     }

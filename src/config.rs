@@ -307,6 +307,10 @@ impl SystemConfig {
             return false;
         };
         let ext = ext.to_ascii_lowercase();
+        // N-Gage firmware profiles keep C: and PMM next to playable MMC images.
+        if ext == "vhd" && Self::is_ngage_drive(path) && self.is_ngage() {
+            return false;
+        }
         if self.is_sc3000()
             && path.file_name().is_some_and(|name| {
                 ["boot0.rom", "boot1.rom", "blank_tape_15min.bit"]
@@ -385,11 +389,27 @@ impl SystemConfig {
         path.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("RAMPAC_blank.bin"))
     }
-    /// Old indexes may predate the Pasopia manufacturer's blank RAM-pack exclusion.
-    pub(crate) fn remove_cached_blank_rampac(&self, rows: &mut Vec<crate::browse::Row>) {
-        if self.is_pasopia7() {
-            rows.retain(|row|!matches!(&row.kind,crate::browse::Kind::Play(crate::browse::Launch::File(path)) if Self::is_blank_rampac(path)));
-        }
+    pub(crate) fn is_ngage(&self) -> bool {
+        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Console/NGage")
+    }
+    fn is_ngage_drive(path: &Path) -> bool {
+        path.file_name().is_some_and(|name| {
+            ["boot0.vhd", "boot1.vhd", "c.vhd", "pmm.vhd"]
+                .iter()
+                .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        })
+    }
+    /// Older indexes can predate the exclusions for these support files.
+    pub(crate) fn remove_cached_support_files(&self, rows: &mut Vec<crate::browse::Row>) {
+        use crate::browse::{Kind, Launch};
+        let reserved: fn(&Path) -> bool = if self.is_pasopia7() {
+            Self::is_blank_rampac
+        } else if self.is_ngage() {
+            Self::is_ngage_drive
+        } else {
+            return;
+        };
+        rows.retain(|row| !matches!(&row.kind, Kind::Play(Launch::File(path)) if reserved(path)));
     }
 
     pub fn is_svi_disk(&self, path: &Path) -> bool {

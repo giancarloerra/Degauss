@@ -60,6 +60,7 @@ pub enum OptionId {
     ShowArt,
     /// Improve low-line artwork and logos with an area filter.
     CrtSmoothing,
+    HdmiSmoothing,
     /// A Degauss mask or general MiSTer video preset, never both at once.
     VideoPreset,
     /// Correct game artwork for the physical aspect ratio of a display
@@ -173,6 +174,7 @@ pub const OPTIONS: &[OptionId] = &[
     OptionId::Font,
     OptionId::ShowArt,
     OptionId::CrtSmoothing,
+    OptionId::HdmiSmoothing,
     OptionId::VideoPreset,
     OptionId::ArtworkScale,
     OptionId::ShowBar,
@@ -330,6 +332,7 @@ impl OptionsPage {
                 OptionId::Font,
                 OptionId::ShowArt,
                 OptionId::CrtSmoothing,
+                OptionId::HdmiSmoothing,
                 OptionId::ArtworkScale,
                 OptionId::ShowBar,
                 OptionId::Screensaver,
@@ -416,6 +419,7 @@ impl OptionId {
             OptionId::Theme => "Theme",
             OptionId::ShowArt => "Artwork",
             OptionId::CrtSmoothing => "CRT Image Smoothing",
+            OptionId::HdmiSmoothing => "HDMI Image Smoothing",
             OptionId::VideoPreset => "Video Effects",
             OptionId::ArtworkScale => "Artwork Scale Factor",
             OptionId::ShowHidden => "Show What You Hid",
@@ -533,6 +537,9 @@ impl OptionId {
             OptionId::ShowArt => "Show or hide library artwork. Manual-match previews remain available.",
             OptionId::CrtSmoothing => {
                 "Smooth artwork and logos at 240p/288p. Off restores the faster original scaling; higher-resolution modes are unchanged."
+            }
+            OptionId::HdmiSmoothing => {
+                "Smooth artwork and logos at higher resolutions. Off is faster. HDMI mirroring a CRT uses CRT Image Smoothing."
             }
             OptionId::VideoPreset => {
                 "Choose Off, a Degauss mask, or a general MiSTer video preset. Effects apply only while Degauss is open."

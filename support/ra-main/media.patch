@@ -1,0 +1,1547 @@
+diff --git a/ide.cpp b/ide.cpp
+index 1452a5f..e54c8c6 100644
+--- a/ide.cpp
++++ b/ide.cpp
+@@ -1048,7 +1048,7 @@ void ide_io(int num, int req)
+ 		ide_get_regs(ide);
+ 		ide->regs.head = 0;
+ 		// ATAPI posts diagnostic code 01h after a bus reset; an ATA HDD posts 0.
+-		ide->regs.error = ide->drive[ide->regs.drv].cd ? 1 : 0;
++		ide->regs.error = (ide->drive[ide->regs.drv].cd || is_pcat286()) ? 1 : 0;
+ 		ide->regs.sector = 1;
+ 		ide->regs.sector_count = 1;
+ 		ide->regs.cylinder = (!ide->drive[ide->regs.drv].present) ? 0xFFFF : ide->drive[ide->regs.drv].cd ? 0xEB14 : 0x0000;
+diff --git a/menu.cpp b/menu.cpp
+index 6d05834..a911c22 100644
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -1830,7 +1830,7 @@ void HandleUI(void)
+ 				}
+ 				else
+ 				{
+-					if ((get_key_mod() & (LGUI | RGUI)) && !is_x86() && !is_pcxt() && has_menu()) //Win+Menu
++					if ((get_key_mod() & (LGUI | RGUI)) && !is_x86() && !is_pcxt() && !is_pcat286() && has_menu()) //Win+Menu
+ 					{
+ 						menustate = MENU_COMMON1;
+ 					}
+@@ -2256,14 +2256,14 @@ void HandleUI(void)
+ 								strcat(s, " ");
+ 								strcat(s, x86_get_image_name(num));
+ 							}
+-							else if (is_pcxt() && (p[0] == 'S') && x86_get_image_name(num))
++							else if ((is_pcxt() || is_pcat286()) && (p[0] == 'S') && x86_get_image_name(num))
+ 							{
+ 								strcpy(s, " ");
+ 								substrcpy(s + 1, p, 2);
+ 								strcat(s, " ");
+ 								strcat(s, x86_get_image_name(num));
+ 							}
+-							else if (is_pcxt() && (p[0] == 'F'))
++							else if ((is_pcxt() || is_pcat286()) && (p[0] == 'F'))
+ 							{
+ 								strcpy(s, " ");
+ 								substrcpy(s + 1, p, 2);
+@@ -2718,7 +2718,7 @@ void HandleUI(void)
+ 						}
+ 
+ 						ioctl_index = 0;
+-						if ((p[idx] >= '0' && p[idx] <= '9') || is_x86() || is_pcxt()) ioctl_index = p[idx] - '0';
++						if ((p[idx] >= '0' && p[idx] <= '9') || is_x86() || is_pcxt() || is_pcat286()) ioctl_index = p[idx] - '0';
+ 						substrcpy(ext, p, 1);
+ 						while (strlen(ext) % 3) strcat(ext, " ");
+ 
+@@ -2728,14 +2728,14 @@ void HandleUI(void)
+ 						strcpy(fs_pFileExt, ext);
+ 
+ 						memcpy(Selected_tmp, Selected_S[(int)ioctl_index], sizeof(Selected_tmp));
+-						if (is_x86() || is_pcxt()) strcpy(Selected_tmp, x86_get_image_path(ioctl_index));
++						if (is_x86() || is_pcxt() || is_pcat286()) strcpy(Selected_tmp, x86_get_image_path(ioctl_index));
+ 						if (is_psx() && (ioctl_index == 2 || ioctl_index == 3)) fs_Options |= SCANO_SAVES;
+ 						if (is_saturn() && (ioctl_index == 1)) fs_Options |= SCANO_SAVES;
+ 
+-						if ((is_saturn() && !(fs_Options & SCANO_SAVES)) || is_pce() || is_megacd() || is_3do() || is_x86() || is_cdi() || (is_psx() && !(fs_Options & SCANO_SAVES)) || is_neogeo())
++						if ((is_saturn() && !(fs_Options & SCANO_SAVES)) || is_pce() || is_megacd() || is_3do() || is_x86() || is_pcat286() || is_cdi() || (is_psx() && !(fs_Options & SCANO_SAVES)) || is_neogeo())
+ 						{
+ 							//look for CHD too
+-							if (!strcasestr(ext, "CHD"))
++							if (!strcasestr(ext, "CHD") && (!is_pcat286() || ioctl_index >= 4))
+ 							{
+ 								strcat(fs_pFileExt, "CHD");
+ 								strcat(ext, "CHD");
+@@ -2831,7 +2831,7 @@ void HandleUI(void)
+ 							if (user_io_status_bits(p + 1, &bit, 0, ex) == 1)
+ 							{
+ 								const char *opt = p + 1;
+-								if (!bit && (is_x86() || is_pcxt()))
++								if (!bit && (is_x86() || is_pcxt() || is_pcat286()))
+ 								{
+ 									x86_init();
+ 									ResetUART();
+@@ -3083,7 +3083,7 @@ void HandleUI(void)
+ 			}
+ 
+ 			menustate = MENU_GENERIC_MAIN1;
+-			if (selPath[0] && !is_x86() && !is_pcxt()) MenuHide();
++			if (selPath[0] && !is_x86() && !is_pcxt() && !is_pcat286()) MenuHide();
+ 
+ 			printf("Image selected: %s\n", selPath);
+ 			memcpy(Selected_S[(int)ioctl_index], selPath, sizeof(Selected_S[(int)ioctl_index]));
+@@ -3092,7 +3092,7 @@ void HandleUI(void)
+ 			char idx = user_io_ext_idx(selPath, fs_pFileExt) << 6 | ioctl_index;
+ 			if (addon[0] == 'f' && addon[1] != '1') process_addon(addon, idx);
+ 
+-			else if (is_x86() || is_pcxt() || (is_uneon() && idx >= 2))
++			else if (is_x86() || is_pcxt() || is_pcat286() || (is_uneon() && idx >= 2))
+ 			{
+ 				x86_set_image(ioctl_index, selPath);
+ 			}
+@@ -3408,7 +3408,7 @@ void HandleUI(void)
+ 					char *filename = user_io_create_config_name(1);
+ 					printf("Saving config to %s\n", filename);
+ 					user_io_status_save(filename);
+-					if (is_x86() || is_pcxt()) x86_config_save();
++					if (is_x86() || is_pcxt() || is_pcat286()) x86_config_save();
+ 					if (is_arcade()) arcade_nvm_save();
+ 				}
+ 				break;
+diff --git a/support/a2/iigs_disk.cpp b/support/a2/iigs_disk.cpp
+index 7b0bac6..d952c9f 100644
+--- a/support/a2/iigs_disk.cpp
++++ b/support/a2/iigs_disk.cpp
+@@ -4,6 +4,8 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ #include "../../file_io.h"
+ #include "../../user_io.h"
+@@ -20,18 +22,23 @@ static int        g_mode[16]    = {};
+ static int64_t    g_hdr_off[16]  = {};
+ static uint8_t   *g_woz[16]      = {};
+ static size_t     g_woz_sz[16]   = {};
+-// Converted-floppy write-back descriptor (mode 1):
++// Write permission for IIgs drives, including generic SmartPort images.
+ static int        g_wb_ok[16]    = {};  // write-back supported (and file writable)
++static bool       g_save_failed[16] = {};
++// A sector can straddle two incoming blocks. Report an incomplete track
++// only when its transfer ends, another track starts, or the disk is ejected.
++static int        g_pending_track[16] = {}; // track + 1, or 0 when complete
++// Converted-floppy write-back descriptor (mode 1):
+ static int        g_wb_kind[16]  = {};  // 1 = 3.5", 2 = 5.25"
+ static int64_t    g_wb_off[16]   = {};  // header offset within the source file
+ static int        g_wb_order[16] = {};  // 5.25 source order: 0 = DOS, 1 = ProDOS
+ 
+-// IIgs slot kinds: 0,1 = hard disk; 2 = 3.5"; 3 = 5.25". -1 = not an IIgs slot.
++// IIgs: S0/S1/S7/S8 SmartPort, S2/S5 3.5", S3/S6 5.25". S4 is BRAM.
+ static int slot_kind(int index)
+ {
+-	if (index == 0 || index == 1) return 0;  // HDD
+-	if (index == 2) return 1;                 // 3.5"
+-	if (index == 3) return 2;                 // 5.25"
++	if (index == 0 || index == 1 || index == 7 || index == 8) return 0;
++	if (index == 2 || index == 5) return 1;
++	if (index == 3 || index == 6) return 2;
+ 	return -1;
+ }
+ 
+@@ -49,14 +56,23 @@ static void reject(const char *msg)
+ 	InfoMessage(msg, 5000, "Wrong disk for slot");
+ }
+ 
++static void end_incomplete_track(int index)
++{
++	if (!g_pending_track[index]) return;
++	g_pending_track[index] = 0;
++	InfoMessage("Floppy track could not be decoded. Changes not saved.", 5000, "Disk write failed");
++}
++
+ void iigs_unmount(int index)
+ {
+ 	if (index < 0 || index >= 16) return;
++	end_incomplete_track(index);
+ 	if (g_woz[index]) { free(g_woz[index]); g_woz[index] = NULL; }
+ 	g_woz_sz[index] = 0;
+ 	g_hdr_off[index] = 0;
+ 	g_mode[index] = 0;
+ 	g_wb_ok[index] = 0;
++	g_save_failed[index] = false;
+ 	g_wb_kind[index] = 0;
+ 	g_wb_off[index] = 0;
+ 	g_wb_order[index] = 0;
+@@ -138,6 +154,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
+ 	return woz;
+ }
+ 
++// A converted floppy saves a whole decoded track. A second writer, even a
++// SmartPort unit with another name for the same file, would lose updates.
++static bool iigs_writer_available(int index, fileTYPE *f)
++{
++	for (int i = 0; i < 9; ++i) {
++		if (i == index || !g_wb_ok[i]) continue;
++		FILE *other = get_image(i)->filp;
++		if (!other) continue; // ejected
++		struct stat a, b;
++		if (!f->filp || fstat(fileno(f->filp), &a) || fstat(fileno(other), &b)) {
++			reject("Could not check the mounted disk images.");
++			return false;
++		}
++		if (a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
++			reject("This disk is already mounted in another drive.");
++			return false;
++		}
++	}
++	return true;
++}
++
+ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ {
+ 	if (!iigs_is_core()) return IIGS_PASSTHRU;
+@@ -155,28 +192,56 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ 
+ 	const char *dot = strrchr(name, '.');
+ 	const char *ext = dot ? dot + 1 : NULL;
+-	int wt     = woz_disk_type(head, f->size);
+-	int is_nib = (f->size == A2_NIB_IMAGE_SIZE);
++	int info_wp;
++	int wt = iigs_woz_info(head, hn, &info_wp);
++	// The 455-block NIB length is also a valid SmartPort volume size.
++	const bool is_nib = eqi(ext, "nib");
+ 	TwoMG m;
+ 	int is_2mg = twomg_parse(head, f->size, &m);
+-	int is_dc42 = dc42_probe(head, f->size);
++	DC42 dc;
++	int is_dc42 = dc42_parse(head, f->size, &dc);
++	// DiskCopy headers carry a data checksum that block writes cannot maintain.
++	const bool writable = *out_writable && !f->zip && !(is_2mg && m.write_protected)
++	                    && !is_dc42;
+ 
+ 	if (kind == 0) {
+ 		// ----- hard-disk slot: permissive (any ProDOS-order block image) -----
++		if (!is_2mg && !is_dc42 && !is_nib && wt <= 0 && f->size == A2_NIB_IMAGE_SIZE) {
++			size_t size = 0;
++			uint8_t *raw = read_all(f, &size);
++			if (!raw) { reject("Could not read the disk image."); return IIGS_REJECT; }
++			bool nib = a2_iigs_has_nib_sector(raw, size);
++			free(raw);
++			if (nib) { reject("NIB floppy detected. Use a 5.25\" drive."); return IIGS_REJECT; }
++		}
+ 		if (wt > 0)   { reject("Hard-disk slot needs a ProDOS block image, not a WOZ floppy."); return IIGS_REJECT; }
+-		if (is_nib)   { reject("Hard-disk slot needs a ProDOS block image, not a .nib floppy."); return IIGS_REJECT; }
++		if (is_nib && !is_2mg && !is_dc42) {
++			reject("Hard-disk slot needs a ProDOS block image, not a .nib floppy.");
++			return IIGS_REJECT;
++		}
+ 		if (is_2mg && m.format != 1) { reject("This 2MG is DOS/NIB order; not a ProDOS hard-disk image."); return IIGS_REJECT; }
+-		if (eqi(ext, "do")) { reject("DOS-order disk — load it in a 5.25\" drive, not a hard disk."); return IIGS_REJECT; }
++		if (eqi(ext, "do") && !is_2mg && !is_dc42) {
++			reject("DOS-order disk — load it in a 5.25\" drive, not a hard disk.");
++			return IIGS_REJECT;
++		}
+ 
+ 		int64_t off = 0;
+ 		if (is_2mg)       off = m.data_offset;
+ 		else if (is_dc42) off = 84;
+-		if (off == 0) return IIGS_PASSTHRU;   // raw .po/.hdv: generic path serves it
++		if (writable && !iigs_writer_available(index, f)) return IIGS_REJECT;
++		g_wb_ok[index] = writable;
++		if (off == 0) {
++			// Keep the existing raw disk service on the original drives.
++			// New SmartPort units use the IIgs service for write-failure reporting.
++			if (index != 7 && index != 8) return IIGS_PASSTHRU;
++			*out_writable = writable;
++			return IIGS_HANDLED;
++		}
+ 
+ 		g_mode[index]    = 0;
+ 		g_hdr_off[index] = off;
+-		if (f->size > off) f->size -= off;     // core sees the payload size
+-		*out_writable = FileCanWrite(name);
++		f->size = is_2mg ? m.data_len : dc.data_size;
++		*out_writable = writable;
+ 		printf("IIgs: HDD slot %d, header offset %lld, payload %lld bytes\n",
+ 		       index, (long long)off, (long long)f->size);
+ 		return IIGS_HANDLED;
+@@ -212,6 +277,12 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ 			return IIGS_HANDLED;
+ 		}
+ 
++		if (info_wp) {
++			*out_writable = 0;
++			return IIGS_PASSTHRU; // native WOZ; the core also enforces INFO protection
++		}
++		if (writable && !iigs_writer_available(index, f)) return IIGS_REJECT;
++		g_wb_ok[index] = writable;
+ 		return IIGS_PASSTHRU;   // native WOZ on a real file: serve directly
+ 	}
+ 
+@@ -244,7 +315,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ 	} else {
+ 		wb_ok = 1; if (kind == 2) wb_order = 0;                   // raw .po(800K) / .do / .dsk
+ 	}
+-	if (!FileCanWrite(name)) wb_ok = 0;
++	if (!writable) wb_ok = 0;
++	if (wb_ok && !iigs_writer_available(index, f)) {
++		free(raw);
++		return IIGS_REJECT;
++	}
+ 
+ 	size_t woz_sz = 0;
+ 	uint8_t *woz = build_woz(kind, ext, raw, raw_len, &woz_sz);
+@@ -265,21 +340,43 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ 	return IIGS_HANDLED;
+ }
+ 
+-void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack)
++// Bound translated I/O to the payload even when the final sector is short.
++static int payload_bytes(const fileTYPE *f, uint64_t lba, int requested)
+ {
+-	uint8_t chunk[512];
++	if (f->size <= 0 || lba > ((uint64_t)f->size - 1) / 512) return 0;
++	int64_t remaining = f->size - (int64_t)(lba * 512);
++	return remaining < requested ? (int)remaining : requested;
++}
++
++void iigs_read(int disk, fileTYPE *f, uint64_t lba, uint32_t blks, int ack)
++{
++	// Serve the whole request, as the generic SD path does: the IIgs WOZ
++	// controller asks for up to 32 blocks per track read. Blocks past the end
++	// of the image are zero; a final partial block keeps the bytes it has
++	// (WOZ1 images, e.g. Karateka, end with track data in a partial block).
++	static uint8_t buf[UIO_BUFFER_SIZE];
++	if (blks < 1) blks = 1;
++	if (blks > sizeof(buf) / 512) blks = sizeof(buf) / 512;
++	uint32_t sz = blks * 512;
++	memset(buf, 0, sz);
++
+ 	if (g_mode[disk] == 1) {
+ 		uint64_t off = lba * 512;
+-		if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(chunk, g_woz[disk] + off, 512);
+-		else memset(chunk, 0, 512);
++		if (g_woz[disk] && off < g_woz_sz[disk]) {
++			uint64_t n = g_woz_sz[disk] - off;
++			memcpy(buf, g_woz[disk] + off, n < sz ? (size_t)n : sz);
++		}
+ 	} else {
+-		if (!(FileSeek(f, (int64_t)(lba * 512 + g_hdr_off[disk]), SEEK_SET) &&
+-		      FileReadAdv(f, chunk, 512) > 0))
+-			memset(chunk, 0, 512);
++		const int bytes = payload_bytes(f, lba, sz);
++		if (bytes &&
++		    FileSeek(f, (int64_t)(lba * 512 + g_hdr_off[disk]), SEEK_SET)) {
++			int r = FileReadAdv(f, buf, bytes);
++			if (r < 0) memset(buf, 0, sz);
++		}
+ 	}
+ 	EnableIO();
+ 	spi_w(UIO_SECTOR_RD | ack);
+-	spi_block_write(chunk, user_io_get_width(), 512);
++	spi_block_write(buf, user_io_get_width(), sz);
+ 	DisableIO();
+ }
+ 
+@@ -291,10 +388,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+ 	spi_block_read(chunk, user_io_get_width(), 512);
+ 	DisableIO();
+ 
++	if (!g_wb_ok[disk]) return;
+ 	if (g_mode[disk] == 0) {
+-		// Hard disk: write straight back to the file at the header offset.
+-		if (FileSeek(f, (int64_t)(lba * 512 + g_hdr_off[disk]), SEEK_SET))
+-			FileWriteAdv(f, chunk, 512);
++		// The translated offset includes a header. FileWriteAdv can refresh
++		// f->size from the host file, including metadata after the payload.
++		const int64_t length = f->size;
++		const int bytes = payload_bytes(f, lba, 512);
++		if (!bytes) return;
++		if (!FileSeek(f, (int64_t)(lba * 512 + g_hdr_off[disk]), SEEK_SET) ||
++		    FileWriteAdv(f, chunk, bytes) != bytes || ferror(f->filp)) {
++			if (f->filp) clearerr(f->filp);
++			InfoMessage("Could not write the disk image. Check storage.", 5000, "Disk write failed");
++		}
++		f->size = length;
+ 		return;
+ 	}
+ 
+@@ -302,23 +408,53 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+ 	// supported) decode the affected track and persist it to the source image.
+ 	uint64_t off = lba * 512;
+ 	if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(g_woz[disk] + off, chunk, 512);
+-	if (!g_wb_ok[disk]) return;
+ 
+ 	int t = a2_woz_track_for_lba(g_woz[disk], g_woz_sz[disk], (uint32_t)lba);
++	if (g_pending_track[disk] && g_pending_track[disk] != t + 1) end_incomplete_track(disk);
+ 	if (t < 0) return;   // header block (TMAP/TRKS dir) — nothing to persist
+ 
++	// A track arrives block by block. Never save stale sectors from a partial
++	// decode. Each save covers the whole track: only the final result persists.
++	auto last_block = [&]() {
++		return a2_woz_track_for_lba(g_woz[disk], g_woz_sz[disk], (uint32_t)lba + 1) != t;
++	};
++	auto decoded = [&](int got, int expected) {
++		if (got > 0 && got == expected) {
++			g_pending_track[disk] = 0;
++			return true;
++		}
++		g_pending_track[disk] = t + 1;
++		if (last_block()) end_incomplete_track(disk);
++		return false;
++	};
++	auto save = [&](int64_t offset, uint8_t *data, int length) {
++		offset += g_wb_off[disk];
++		// IIgs writes a decoded track. A short write must not leave a
++		// partially updated track on eject. Preserve the overwritten prefix.
++		static uint8_t before[A2_NIB_TRACK_SIZE];
++		const int fd = f->filp ? fileno(f->filp) : -1;
++		ssize_t written = -1;
++		if (fd >= 0 && length > 0 && length <= (int)sizeof(before) &&
++		    pread64(fd, before, length, offset) == length)
++			written = pwrite64(fd, data, length, offset);
++		if (written > 0 && written < length && pwrite64(fd, before, written, offset) != written) {
++			InfoMessage("Could not restore the floppy track. Check the disk image.", 5000, "Disk write failed");
++		} else if (written != length && !g_save_failed[disk]) {
++			InfoMessage("Could not write the floppy image. Check storage.", 5000, "Disk write failed");
++		}
++		g_save_failed[disk] = written != length;
++	};
++
+ 	if (g_wb_kind[disk] == 1) {
+ 		// 3.5": decode the track's ProDOS blocks, write that block range back.
+ 		static uint8_t po[A2_35_IMAGE_SIZE];
+ 		int base = 0, cnt = 0;
+-		if (a2_woz35_decode_track(g_woz[disk], g_woz_sz[disk], t, po, &base, &cnt) > 0) {
+-			if (FileSeek(f, g_wb_off[disk] + (int64_t)base * 512, SEEK_SET))
+-				FileWriteAdv(f, po + (size_t)base * 512, (size_t)cnt * 512);
+-		}
++		int got = a2_woz35_decode_track(g_woz[disk], g_woz_sz[disk], t, po, &base, &cnt);
++		if (decoded(got, cnt)) save((int64_t)base * 512, po + (size_t)base * 512, cnt * 512);
+ 	} else {
+ 		// 5.25": decode the DOS-order track; re-skew to ProDOS if the source is .po.
+ 		static uint8_t dsk[A2_525_IMAGE_SIZE];
+-		if (a2_woz525_decode_track(g_woz[disk], g_woz_sz[disk], t, dsk) > 0) {
++		if (decoded(a2_woz525_decode_track(g_woz[disk], g_woz_sz[disk], t, dsk), A2_SECTORS_PER_TRACK)) {
+ 			static const int D2P[16] = { 0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15 };
+ 			uint8_t out[A2_TRACK_SIZE];
+ 			const uint8_t *src = dsk + (size_t)t * A2_TRACK_SIZE;
+@@ -326,8 +462,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+ 				for (int s = 0; s < 16; s++) memcpy(out + D2P[s] * 256, src + s * 256, 256);
+ 			else
+ 				memcpy(out, src, A2_TRACK_SIZE);
+-			if (FileSeek(f, g_wb_off[disk] + (int64_t)t * A2_TRACK_SIZE, SEEK_SET))
+-				FileWriteAdv(f, out, A2_TRACK_SIZE);
++			save((int64_t)t * A2_TRACK_SIZE, out, A2_TRACK_SIZE);
+ 		}
+ 	}
+ }
+diff --git a/support/a2/iigs_disk.h b/support/a2/iigs_disk.h
+index ca40ed7..f991ffd 100644
+--- a/support/a2/iigs_disk.h
++++ b/support/a2/iigs_disk.h
+@@ -37,7 +37,7 @@ int  iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable);
+ void iigs_unmount(int index);
+ 
+ // Block dispatch, called from user_io.cpp like a2_readDSK/a2_writeDSK.
+-void iigs_read(int disk, fileTYPE *f, uint64_t lba, int ack);
++void iigs_read(int disk, fileTYPE *f, uint64_t lba, uint32_t blks, int ack);
+ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack);
+ 
+ #endif // IIGS_DISK_H
+diff --git a/support/a2/iigs_fmt.cpp b/support/a2/iigs_fmt.cpp
+index 2ed4328..ce85a71 100644
+--- a/support/a2/iigs_fmt.cpp
++++ b/support/a2/iigs_fmt.cpp
+@@ -162,17 +162,26 @@ size_t dc42_build(uint8_t *out, size_t out_cap, const uint8_t *payload,
+ // ===========================================================================
+ int woz_disk_type(const uint8_t *buf, size_t size)
+ {
++	return iigs_woz_info(buf, size, NULL);
++}
++
++int iigs_woz_info(const uint8_t *buf, size_t size, int *write_protected)
++{
++	if (write_protected) *write_protected = 0;
+ 	if (size < 12) return -1;
+ 	if (memcmp(buf, "WOZ1", 4) != 0 && memcmp(buf, "WOZ2", 4) != 0) return -1;
+ 
+ 	// Walk chunks looking for INFO; disk type is INFO data byte +1.
+ 	size_t pos = 12;
+-	while (pos + 8 <= size) {
++	while (size - pos >= 8) {
+ 		uint32_t csize = rd_le32(buf + pos + 4);
+ 		if (memcmp(buf + pos, "INFO", 4) == 0) {
+-			if (pos + 8 + 2 <= size) return buf[pos + 8 + 1];
+-			return -1;
++			if (size - pos < 10) return -1;
++			if (write_protected && csize >= 3 && size - pos >= 11)
++				*write_protected = buf[pos + 10] != 0;
++			return buf[pos + 9];
+ 		}
++		if (csize > size - pos - 8) return -1;
+ 		pos += 8 + csize;
+ 	}
+ 	return -1;
+@@ -233,9 +242,10 @@ static const uint8_t gcr6_table[0x40] = {
+ 
+ static inline uint8_t translate(uint8_t b) { return gcr6_table[b & 0x3f]; }
+ 
+-static uint8_t untranslate(uint8_t x)
++static uint8_t untranslate(uint8_t x, bool &valid)
+ {
+ 	const uint8_t *p = (const uint8_t *)memchr(gcr6_table, x, 0x40);
++	if (!p) valid = false;
+ 	return p ? (uint8_t)(p - gcr6_table) : 0;
+ }
+ 
+@@ -316,9 +326,11 @@ void a2_dsk_to_nib(uint8_t *nib, const uint8_t *dsk)
+ 
+ // Parse one NIB sector out of a byte stream. Returns 1 and fills sector/track
+ // on success. State machine ported from dsk2nib_lib.cpp parse_nib_sector.
+-static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *track, int *sector)
++static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *track, int *sector, int expected_track)
+ {
+ 	int pos = 0, state = 0;
++	int volume = 0;
++	bool valid = true;
+ 	uint8_t primary[PRIMARY_BUF_LEN], secondary[SECONDARY_BUF_LEN], checksum;
+ 
+ 	while (pos < len) {
+@@ -327,30 +339,36 @@ static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *tra
+ 		case 0: if (b == 0xd5) state = 1; break;
+ 		case 1: state = (b == 0xaa) ? 2 : 0; break;
+ 		case 2: state = (b == 0x96) ? 3 : 0; break;
+-		case 3: if (pos >= len) return 0; odd_even_decode(b, d[pos++]); state = 4; break; // volume
++		case 3: if (pos >= len) return 0; volume = odd_even_decode(b, d[pos++]); state = 4; break;
+ 		case 4: if (pos >= len) return 0; *track  = odd_even_decode(b, d[pos++]); state = 5; break;
+ 		case 5: if (pos >= len) return 0; *sector = odd_even_decode(b, d[pos++]); state = 6; break;
+-		case 6: if (pos >= len) return 0; pos++;  state = 7; break;  // checksum (ignored)
++		case 6:
++			if (pos >= len) return 0;
++			if (expected_track >= 0 && (*track != expected_track ||
++			    odd_even_decode(b, d[pos]) != (volume ^ *track ^ *sector))) return 0;
++			pos++; state = 7; break;
+ 		case 7: if (b == 0xde) state = 8; break;
+ 		case 8: state = (b == 0xaa) ? 9 : 7; break;
+ 		case 9: if (b == 0xd5) state = 10; break;
+ 		case 10: state = (b == 0xaa) ? 11 : 9; break;
+ 		case 11: state = (b == 0xad) ? 12 : 9; break;
+ 		case 12: {
+-			checksum = untranslate(b);
++			checksum = untranslate(b, valid);
+ 			secondary[0] = checksum;
+ 			for (int i = 1; i < SECONDARY_BUF_LEN; i++) {
+ 				if (pos >= len) return 0;
+-				checksum ^= untranslate(d[pos++]);
++				checksum ^= untranslate(d[pos++], valid);
+ 				secondary[i] = checksum;
+ 			}
+ 			for (int i = 0; i < PRIMARY_BUF_LEN; i++) {
+ 				if (pos >= len) return 0;
+-				checksum ^= untranslate(d[pos++]);
++				checksum ^= untranslate(d[pos++], valid);
+ 				primary[i] = checksum;
+ 			}
+ 			if (pos >= len) return 0;
+-			checksum ^= untranslate(d[pos++]);   // data checksum (ignored)
++			// Require intact address and data fields only for IIgs write-back.
++			if (expected_track >= 0 && (!valid || d[pos] != translate(checksum))) return 0;
++			pos++;
+ 
+ 			for (int i = 0; i < PRIMARY_BUF_LEN; i++) {
+ 				int index = i % SECONDARY_BUF_LEN;
+@@ -372,14 +390,17 @@ static int parse_nib_sector(const uint8_t *d, int len, uint8_t *out256, int *tra
+ 
+ // Parse one 6656-byte NIB track into a 4096-byte DOS-order track. Returns the
+ // number of sectors recovered.
+-static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt)
++static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt, int expected_track = -1)
+ {
+ 	int got = 0, pos = 0;
++	uint16_t seen = 0;
+ 	while (pos < A2_NIB_TRACK_SIZE - 400) {
+ 		uint8_t sec[A2_SECTOR_SIZE];
+ 		int tr, s;
+-		if (parse_nib_sector(nt + pos, A2_NIB_TRACK_SIZE - pos, sec, &tr, &s)) {
++		if (parse_nib_sector(nt + pos, A2_NIB_TRACK_SIZE - pos, sec, &tr, &s, expected_track)) {
+ 			if (s >= 0 && s < A2_SECTORS_PER_TRACK) {
++				if (expected_track >= 0 && (seen & (1U << s))) return 0;
++				seen |= (1U << s);
+ 				memcpy(dt + soft_interleave[s] * A2_SECTOR_SIZE, sec, A2_SECTOR_SIZE);
+ 				got++;
+ 			}
+@@ -391,6 +412,23 @@ static int nib_track_to_dsk_track(const uint8_t *nt, uint8_t *dt)
+ 	return got;
+ }
+ 
++// An unheadered 455-block disk may be a NIB renamed with a raw-image suffix.
++int a2_iigs_has_nib_sector(const uint8_t *nib, size_t size)
++{
++	if (size != A2_NIB_IMAGE_SIZE) return 0;
++	uint8_t data[A2_SECTOR_SIZE];
++	for (int i = 0; i < A2_TRACKS_525; ++i) {
++		int tr, sector;
++		const uint8_t *track = nib + i * A2_NIB_TRACK_SIZE;
++		for (int pos = 0; pos + 3 <= A2_NIB_TRACK_SIZE; ++pos) {
++			if (memcmp(track + pos, addr_prolog, 3)) continue;
++			if (parse_nib_sector(track + pos, A2_NIB_TRACK_SIZE - pos,
++			                     data, &tr, &sector, i) && sector < A2_SECTORS_PER_TRACK) return 1;
++		}
++	}
++	return 0;
++}
++
+ int a2_nib_to_dsk(uint8_t *dsk, const uint8_t *nib)
+ {
+ 	int ok = 1;
+@@ -539,7 +577,7 @@ int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8
+ 	if (block_cnt == 0) return 0;
+ 	size_t off = (size_t)start_block * A2_BLOCK_SIZE;
+ 	if (off + A2_NIB_TRACK_SIZE > woz_size) return 0;
+-	return nib_track_to_dsk_track(woz + off, dsk + (size_t)track * A2_TRACK_SIZE);
++	return nib_track_to_dsk_track(woz + off, dsk + (size_t)track * A2_TRACK_SIZE, track);
+ }
+ 
+ // Map a WOZ file LBA (512-block index) to its track index, or -1 (header/unmapped).
+@@ -668,7 +706,8 @@ static void encode_data_35(BitW *w, const uint8_t *buf)
+ 	bw_62(w, chk[0]);
+ }
+ 
+-// Decode one sector's 699-byte GCR data field back to 512 bytes. 1 ok.
++// 699 encoded bytes followed by four checksum bytes.
++static constexpr int GCR_FIELD_35 = 699 + 4;
+ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
+ {
+ 	uint8_t s0[175], s1[175], s2[175];
+@@ -705,6 +744,10 @@ static int decode_data_35(const uint8_t *gcr, uint8_t *out512)
+ 		if (chk[1] >= 0x100) { chk[0]++; chk[1] &= 0xff; }
+ 		data[di++] = v2;
+ 	}
++	// Match encode_data_35 before publishing a sector or counting it as seen.
++	uint8_t top = ((chk[0] & 0xc0) >> 6) | ((chk[1] & 0xc0) >> 4) | ((chk[2] & 0xc0) >> 2);
++	if (un62(p[0]) != top || un62(p[1]) != (chk[2] & 0x3f) ||
++	    un62(p[2]) != (chk[1] & 0x3f) || un62(p[3]) != (chk[0] & 0x3f)) return 0;
+ 	memcpy(out512, data + TAG35, 512);
+ 	return 1;
+ }
+@@ -857,21 +900,23 @@ int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int nt, uint8_t *
+ 	int base = base_block_of_track(nt);
+ 	int want = sectors_per_region_35[region_of_track(nt)];
+ 	int got = 0;
++	uint16_t seen = 0;
+ 
+ 	int i = 0;
+ 	while (i + 3 < n && got < want) {
+ 		if (bytes[i] == 0xd5 && bytes[i + 1] == 0xaa && bytes[i + 2] == 0xad) {
+ 			int dpos = i + 4;                        // skip mark(3) + spare(1)
+-			if (dpos + 699 > n) break;
++			if (dpos + GCR_FIELD_35 > n) break;
+ 			uint8_t lsec = un62(bytes[i + 3]);        // logical sector from spare byte
+-			if (lsec < (uint8_t)want) {
++			if (lsec < (uint8_t)want && !(seen & (1U << lsec))) {
+ 				uint8_t sec[512];
+ 				if (decode_data_35(bytes + dpos, sec)) {
+ 					memcpy(po + (size_t)(base + lsec) * 512, sec, 512);
++					seen |= (1U << lsec);
+ 					got++;
+ 				}
+ 			}
+-			i = dpos + 699;
++			i = dpos + GCR_FIELD_35;
+ 		} else {
+ 			i++;
+ 		}
+@@ -900,8 +945,8 @@ static int ext_is(const char *ext, const char *want)
+ 
+ DiskClass iigs_classify(const uint8_t *buf, size_t size, const char *ext)
+ {
+-	// content probes first
+-	int wt = woz_disk_type(buf, size);
++	// The IIgs mount supplies a 128-byte header and the size of the entire file.
++	int wt = woz_disk_type(buf, size < 128 ? size : 128);
+ 	if (wt == 1) return DC_FLOPPY_525;
+ 	if (wt == 2) return DC_FLOPPY_35;
+ 
+diff --git a/support/a2/iigs_fmt.h b/support/a2/iigs_fmt.h
+index 53ab2a1..9bec115 100644
+--- a/support/a2/iigs_fmt.h
++++ b/support/a2/iigs_fmt.h
+@@ -85,6 +85,7 @@ size_t dc42_build(uint8_t *out, size_t out_cap, const uint8_t *payload,
+ // ---- WOZ ----
+ // Returns INFO disk type: 1 = 5.25", 2 = 3.5", or -1 if not a WOZ file.
+ int woz_disk_type(const uint8_t *buf, size_t size);
++int iigs_woz_info(const uint8_t *buf, size_t size, int *write_protected);
+ // zlib-compatible CRC32 (poly 0xEDB88320), init 0.
+ uint32_t woz_crc32(const uint8_t *data, size_t len);
+ 
+@@ -97,6 +98,7 @@ void a2_prodos_to_dos(uint8_t *dst, const uint8_t *src);
+ // dsk is 143360 bytes in DOS order; nib is 232960 bytes. Ported from the live
+ // dsk2nib_lib.cpp path so encode/decode are exact inverses.
+ void a2_dsk_to_nib(uint8_t *nib, const uint8_t *dsk);
++int  a2_iigs_has_nib_sector(const uint8_t *nib, size_t size);
+ int  a2_nib_to_dsk(uint8_t *dsk, const uint8_t *nib);   // 1 if all tracks parsed
+ 
+ // ---- 5.25" "easy WOZ" (DOS-order DSK <-> WOZ2) ----
+diff --git a/support/x86/x86.cpp b/support/x86/x86.cpp
+index 85621ce..89e8530 100644
+--- a/support/x86/x86.cpp
++++ b/support/x86/x86.cpp
+@@ -488,39 +488,22 @@ static void hdd_set(int num, char* filename)
+ 	}
+ 
+ 	if(!present && vhd) present = ide_img_mount(&ide_image[num], filename, 1);
+-	if (!cd && is_pcxt())
++	if (present && !cd && (is_pcxt() || is_pcat286()))
+ 	{
+-		FILE* fd;
+-		uint64_t size;
+-		struct hddInfo* hdd_fi;
+-
+-		const char* path = getFullPath(filename);
+-		fd = fopen(path, "r");
+-		if (fd)
++		// Use the mounted image, not a second open of its path.
++		const uint64_t size = ide_image[num].size;
++		if (auto *info = FindHDDInfoBySize(size))
+ 		{
+-			fseek(fd, 0L, SEEK_END);
+-			size = ftello64(fd);
+-			if ((hdd_fi = FindHDDInfoBySize(size)))
+-			{
+-				ide_img_set(num, present ? &ide_image[num] : 0, cd, hdd_fi->sectors, hdd_fi->heads);
+-			}
+-			else
+-			{
+-				if (size > 8455200768ULL) // 16383 cylinders * 16 heads * 63 sectors * 512 bytes per sector (Max. CHS)
+-				{
+-					ide_img_set(num, present ? &ide_image[num] : 0, cd);
+-				}
+-				else
+-				{
+-					ide_img_set(num, present ? &ide_image[num] : 0, cd, 63, 16);
+-				}
+-			}
++			ide_img_set(num, &ide_image[num], cd, info->sectors, info->heads);
++			return;
++		}
++		if (size <= 8455200768ULL) // 16383 cylinders * 16 heads * 63 sectors * 512 bytes per sector (Max. CHS)
++		{
++			ide_img_set(num, &ide_image[num], cd, 63, 16);
++			return;
+ 		}
+ 	}
+-	else
+-	{
+-		ide_img_set(num, present ? &ide_image[num] : 0, cd);
+-	}
++	ide_img_set(num, present ? &ide_image[num] : 0, cd);
+ }
+ 
+ static uint8_t bin2bcd(unsigned val)
+diff --git a/tests/run-degauss-mgl-page-tests.py b/tests/run-degauss-mgl-page-tests.py
+index 4116bc9..3311f17 100644
+--- a/tests/run-degauss-mgl-page-tests.py
++++ b/tests/run-degauss-mgl-page-tests.py
+@@ -30,6 +30,8 @@ image_index = source[source.index('store_name = 0;', image_at):source.index('sub
+ reject_start = source.index('\t\t// F/S option not found -> deactivate mgl.')
+ reject_end = source.index('\n\t\telse if (menu)', reject_start)
+ rejection = source[reject_start:reject_end]
++chd_start = source.index('if (!strcasestr(ext, "CHD")', image_at)
++append_chd = source[chd_start:source.index('int num = ScanDirectory(', chd_start)]
+ test = r'''
+ #include <cassert>
+ #include <cstdint>
+@@ -68,6 +70,7 @@ BINDING
+ }
+ static bool is_x86() { return false; }
+ static bool is_pcxt() { return std::strcmp(rows[0], "PCXT") == 0; }
++static bool is_pcat286() { return std::strcmp(rows[0], "PCAT-286") == 0; }
+ static bool game_docs_manual_available() { return false; }
+ static uint32_t manual_submenu = -1, dip_submenu = -1, ra_submenu = -1;
+ static bool select, ordinary_menu_command;
+@@ -142,6 +145,28 @@ REJECTION
+     return continued;
+ }
+ int main() {
++    // Only the PC/AT floppy and VHD rows must not gain a CD extension.
++    for(bool at : {true, false}) {
++        rows = {at ? "PCAT-286" : "ao486"};
++        for (int ioctl_index = 0; ioctl_index < 6; ++ioctl_index) {
++            char ext[24], fs_pFileExt[24];
++            strcpy(ext,ioctl_index<2 ? "IMGIMAVFD" : "VHD");
++            strcpy(fs_pFileExt,ext);
++            APPEND_CHD
++            assert((strstr(ext,"CHD") != nullptr) == (!at || ioctl_index>=4));
++            assert(!strcmp(ext,fs_pFileExt));
++        }
++    }
++    rows = {"PCAT-286", "", "S0,IMGIMAVFD,Floppy A:;", "S1,IMGIMAVFD,Floppy B:;",
++            "OJK,Write Protect,None,A:,B:,A: & B:;", "S2,VHD,IDE 0-0;",
++            "P1,System & BIOS;", "P1FC0,ROM,PCAT BIOS:;", "P1FC3,ROM,EGA BIOS:;"};
++    assert(MglFilePage('F', 3, 0, 0).page == 1);
++    description = {false, 0, {{'S', 2, 0}, {'S', 0, 0}}};
++    render_mgl_page();
++    bind_mgl_slot(rows[2], 0, 0);
++    bind_mgl_slot(rows[3], 0, 1);
++    bind_mgl_slot(rows[5], 0, 3);
++    transfer_is('S', 2);
+     // Real PCXT layout: cartridge slots are on page 1 and only visible for PCjr.
+     rows = {"PCXT", "", "S0,IMG,Floppy;", "hEP1FC5,JRC,Cartridge 1;",
+         "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
+@@ -332,6 +357,7 @@ for marker, snippet in (
+     ('MENU_ACTIONS', menu_actions), ('LOOKUP', lookup),
+     ('FILE_INDEX', file_index), ('IMAGE_INDEX', image_index),
+     ('REJECTION', rejection),
++    ('APPEND_CHD', append_chd),
+ ):
+     test = test.replace(marker, snippet)
+ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
+@@ -341,3 +367,68 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
+     subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)], check=True)
+     subprocess.run([str(binary)], check=True)
+ print('MGL page resolver: passed')
++
++# Resets must track the mounted disk and clear presence when it disappears.
++x86 = (root / "support/x86/x86.cpp").read_text()
++lookup = x86.index("struct hddInfo* FindHDDInfoBySize")
++geometry = r"""
++#include <cassert>
++#include <cstdio>
++#include <cstring>
++#include <cstdint>
++#include <unistd.h>
++#include <fcntl.h>
++#include <initializer_list>
++static bool xt;
++static bool is_pcxt() {return xt;}
++static bool is_pcat286() {return !xt;}
++static const char *cdrom_parse(int,char*) {return nullptr;}
++struct Image { uint64_t size; };
++static Image ide_image[4];
++static int sectors, heads;
++static bool present;
++static int ide_img_mount(Image *image,const char *path,int) {
++    FILE *f=fopen(path,"rb");
++    if(!f) { image->size=0; return 0; }
++    assert(!fseek(f,0,SEEK_END));
++    image->size=ftell(f);
++    fclose(f);
++    return 1;
++}
++static void ide_img_set(int,Image *image,int,int s=0,int h=0) {
++    present=image!=nullptr;
++    sectors=s;
++    heads=h;
++}
++""" + x86[x86.index("unsigned int hdd_table"):x86.index("typedef struct",x86.index("struct hddInfo hddInfos"))] + x86[lookup:x86.index("\n}",lookup)+2] + x86[x86.index("static void hdd_set("):x86.index("static uint8_t bin2bcd")] + """
++int main() {
++    char name[]="disk.vhd";
++    for(bool pcxt:{true,false}) {
++        xt=pcxt;
++        FILE *f=fopen(name,"wb");
++        assert(f && !ftruncate(fileno(f),306*4*17*512));
++        int fd=fileno(f);
++        fclose(f);
++        for(int i=0;i<3;i++) {
++            sectors=heads=0;
++            hdd_set(0,name);
++            assert(present && sectors==17 && heads==4);
++            int probe=open(name,O_RDONLY);
++            assert(probe==fd);
++            close(probe);
++        }
++        assert(!unlink(name));
++        hdd_set(0,name);
++        assert(!present);
++        f=fopen(name,"wb");
++        assert(f && !ftruncate(fileno(f),257*512));
++        fclose(f);
++        hdd_set(0,name);
++        assert(present && sectors==63 && heads==16);
++    }
++}
++"""
++with tempfile.TemporaryDirectory() as folder:
++    binary = Path(folder) / "geometry"
++    subprocess.run(["c++","-std=c++17","-x","c++","-","-o",binary],input=geometry,text=True,check=True)
++    subprocess.run([binary],cwd=folder,check=True)
+diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
+new file mode 100644
+index 0000000..e13e9f6
+--- /dev/null
++++ b/tests/run-degauss-media-tests.py
+@@ -0,0 +1,470 @@
++#!/usr/bin/env python3
++"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
++
++from pathlib import Path
++import subprocess
++import tempfile
++
++root = Path(__file__).resolve().parents[1]
++disk = (root / "support/a2/iigs_disk.cpp").read_text()
++io = (root / "user_io.cpp").read_text()
++kind = disk.index("static int slot_kind(")
++notify = io.index("// IIgs uses bit 7", io.index("int user_io_file_mount("))
++menu = (root / "menu.cpp").read_text()
++for call in ("x86_init();", "x86_poll(0);", "x86_set_image(idx, str);"):
++    assert "is_pcat286()" in io[:io.index(call)].split("if (")[-1][-190:], call
++assert "is_pcat286()" in menu[:menu.index("x86_set_image(")][-220:]
++source = r"""
++#include <cassert>
++#include <cstdint>
++static bool iigs;
++static bool iigs_is_core() { return iigs; }
++#include <cstring>
++static const char *orig_name;
++static int bits, word;
++#define UIO_SET_SDSTAT 0x1c
++static void spi_uio_cmd8(int, uint8_t data) { bits = 8; word = data; }
++static void spi_uio_cmd16(int, uint16_t data) { bits = 16; word = data; }
++""" + io[io.index("static int is_pcat286_type"):io.index("static int is_pcxt_type")] + disk[kind:disk.index("\n}", kind)+2] + """
++static void notify(int index, bool writable) {
++""" + io[notify:io.index("return ret ?", notify)] + """
++}
++int main() {
++    orig_name = "PCAT-286";
++    assert(is_pcat286());
++    is_pcat286_type = 0;
++    orig_name = "PCXT";
++    assert(!is_pcat286());
++    iigs = true;
++    int slots[] = {0,0,1,2,-1,1,2,0,0};
++    int words[] = {1,2,4,8,16,32,64,256,512};
++    for (int i = 0; i < 9; ++i) {
++        assert(slot_kind(i) == slots[i]);
++        for (int ro = 0; ro <= 1; ++ro) {
++            notify(i, !ro);
++            assert(word == words[i] + 128 * ro);
++            assert(bits == (i < 7 ? 8 : 16));
++        }
++    }
++    iigs = false;
++    notify(7, true);
++    assert(bits == 8 && word == 128);
++    notify(2, false);
++    assert(bits == 8 && word == 132);
++}
++"""
++with tempfile.TemporaryDirectory() as folder:
++    binary = Path(folder) / "iigs"
++    subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-x", "c++",
++                    "-", "-o", binary], input=source, text=True, check=True)
++    subprocess.run([binary], check=True)
++
++# Exercise the actual converter and file writer, supplying only the FPGA transfer and UI.
++writer = (root / "file_io.cpp").read_text()
++reject = io.index("if (r == IIGS_REJECT)")
++rejection = io[reject:io.index("else if (r == IIGS_HANDLED)", reject)]
++service = io.index("if (op == 2) iigs_write(")
++dispatch = io[service:io.index("else break;",service)]
++start = writer.index("int FileWriteAdv(")
++write_test = r"""
++#include <cassert>
++#include <cstdio>
++#include <cstring>
++#include <cerrno>
++#include <vector>
++#include <sys/stat.h>
++#include <sys/resource.h>
++#include <csignal>
++#include "support/a2/iigs_disk.cpp"
++static fileTYPE slots[16];
++static const uint8_t *transfer;
++static int warnings;
++fileTYPE::fileTYPE() : filp(nullptr), mode(0), type(0), zip(nullptr), size(0), offset(0) {}
++fileTYPE::~fileTYPE() { if (filp) fclose(filp); }
++fileTYPE *get_image(int i) {return &slots[i];}
++char *user_io_get_core_name(int) { static char n[]="Apple-IIgs"; return n; }
++char user_io_a2_woz_enabled() {return 1;}
++void InfoMessage(const char *s,int,const char*) {++warnings;printf("OSD: %s\n",s);}
++void EnableIO() {}
++void DisableIO() {}
++uint16_t fpga_spi(uint16_t) {return 0;}
++int user_io_get_width() {return 1;}
++void spi_block_read(uint8_t *p,int,int n) {memcpy(p,transfer,n);}
++static std::vector<uint8_t> reply;
++void spi_block_write(const uint8_t *p,int,int n) {reply.assign(p,p+n);}
++int FileCanWrite(const char *p) {return !access(p,W_OK);}
++int FileReadAdv(fileTYPE *f,void *b,int n,int) {return fread(b,1,n,f->filp);}
++int FileSeek(fileTYPE *f,__off64_t n,int m) {
++    if(fseeko(f->filp,n,m)) return 0;
++    f->offset=ftello(f->filp);
++    return 1;
++}
++__off64_t FileGetSize(fileTYPE *f) {
++    struct stat st; assert(!fstat(fileno(f->filp),&st)); return st.st_size;
++}
++/*WRITE_IMPL*/
++static struct { int state,done; } profile;
++static auto *mgl_get() {return &profile;}
++static int sd_image[16];
++static void read_request(int disk, uint64_t lba, int sz) {
++    auto &sd_image = slots;
++    int op=1, ack=0;
++    /*DISPATCH*/
++}
++static void FileClose(int *slot) { *slot=0; }
++static void check_rejection(int r,int index) {
++    int ret=1;
++    sd_image[index]=1;
++    *mgl_get()={2,0};
++    /*REJECT_IMPL*/
++    assert(!ret && !sd_image[index]);
++    // An MGL cannot continue with a missing IIgs disk, including when
++    // a new SmartPort drive already owns a disk requested in slot 2.
++    assert(profile.done==1);
++}
++static int mount_disk(int slot,const char *name,int &rw) {
++    auto &f=slots[slot];
++    f.filp=fopen(name,"r+b");
++    assert(f.filp);
++    assert(!fseek(f.filp,0,SEEK_END));
++    f.size=ftell(f.filp);
++    rw=1;
++    return iigs_mount(slot,name,&f,&rw);
++}
++static void eject(int slot) {
++    fclose(slots[slot].filp);
++    slots[slot].filp=nullptr;
++    iigs_unmount(slot);
++}
++static void write_track(int slot,bool big,size_t pos,uint8_t value, const char *verify=nullptr, bool valid=true) {
++    std::vector<uint8_t> input(big?A2_35_IMAGE_SIZE:A2_525_IMAGE_SIZE), encoded(2*1024*1024);
++    for(size_t i=0;i<8192;i++)input[i]=uint8_t((value*73471u+i*19435u)*(i+19u)>>14);
++    input[pos]=value;
++    size_t n=big?a2_po_to_woz35(encoded.data(),encoded.size(),input.data()):
++        a2_dsk_to_woz525(encoded.data(),encoded.size(),input.data());
++    assert(n);
++    int sent=0;
++    for(size_t off=0;off+512<=n;off+=512) {
++        if (a2_woz_track_for_lba(encoded.data(),n,off/512)!=0) continue;
++        static uint8_t invalid[512]={};
++        transfer=valid?encoded.data()+off:invalid;
++        iigs_write(slot,&slots[slot],off/512,0);++sent;
++    }
++    assert(sent>0);
++    if (verify) {
++        FILE *f=fopen(verify,"rb");
++        assert(f);
++        std::vector<uint8_t> actual(big?12*512:A2_TRACK_SIZE);
++        assert(fread(actual.data(),1,actual.size(),f)==actual.size());fclose(f);
++        assert(!memcmp(actual.data(),input.data(),actual.size()));
++    }
++}
++static int byte_at(const char *name,int at) {
++    FILE *f=fopen(name,"rb"); assert(f);fseek(f,at,SEEK_SET);int ch=getc(f);fclose(f);return ch;
++}
++static void test_iigs_525_checksums() {
++    std::vector<uint8_t> input(A2_525_IMAGE_SIZE), nib(A2_NIB_IMAGE_SIZE), encoded(2*1024*1024);
++    input[0]=44;
++    for (bool address:{false,true}) {
++        const char *name="guard.dsk";
++        FILE *f=fopen(name,"wb"); assert(f);
++        assert(!ftruncate(fileno(f),input.size())); fclose(f);
++        int rw;
++        assert(mount_disk(6,name,rw)==IIGS_HANDLED && rw);
++        a2_dsk_to_nib(nib.data(),input.data());
++        size_t i=0;
++        while(i+3<nib.size() && memcmp(&nib[i],address?"\xd5\xaa\x96":"\xd5\xaa\xad",3)) ++i;
++        assert(i+346<512);
++        if(address) nib[i+10]^=1;
++        else nib[i+3+342]=nib[i+3+342]==0x96?0x97:0x96;
++        size_t n=a2_dsk_to_woz525(encoded.data(),encoded.size(),input.data());
++        assert(n>=1536+nib.size());
++        memcpy(encoded.data()+1536,nib.data(),nib.size());
++        assert(n);
++        warnings=0;
++        for(size_t off=0;off+512<=n;off+=512) {
++            if(a2_woz_track_for_lba(encoded.data(),n,off/512)!=0) continue;
++            transfer=encoded.data()+off;
++            iigs_write(6,&slots[6],off/512,0);
++        }
++        fprintf(stderr,"IIgs bad %s checksum: first byte %d warnings %d\n",address?"address":"data",byte_at(name,0),warnings);
++        assert(warnings==1 && byte_at(name,0)==0);
++        eject(6);
++    }
++}
++static void test_native_woz_protection() {
++    std::vector<uint8_t> raw(A2_35_IMAGE_SIZE), disk(2*1024*1024);
++    for(int slot:{2,3}) {
++        size_t n=slot==2 ? a2_po_to_woz35(disk.data(),disk.size(),raw.data())
++                        : a2_dsk_to_woz525(disk.data(),disk.size(),raw.data());
++        assert(n && !memcmp(disk.data()+12,"INFO",4));
++        for(bool protect:{true,false}) {
++            disk[22]=protect;
++            uint32_t crc=woz_crc32(disk.data()+12,n-12);
++            for(int i=0;i<4;++i) disk[8+i]=crc>>(8*i);
++            FILE *f=fopen("pair.woz","wb"); assert(f);
++            assert(fwrite(disk.data(),1,n,f)==n); fclose(f);
++            int rw;
++            assert(mount_disk(slot,"pair.woz",rw)==IIGS_PASSTHRU && rw==!protect);
++            assert(mount_disk(slot+3,"pair.woz",rw)==(protect?IIGS_PASSTHRU:IIGS_REJECT));
++            if(protect) assert(!rw);
++            eject(slot+3);eject(slot);
++        }
++    }
++}
++static void test_image_integrity() {
++    int rw;
++    std::vector<uint8_t> data(A2_35_IMAGE_SIZE), img(2*1024*1024);
++    // Use nonzero payloads across all five track speeds.
++    for(size_t k=12*512;k<data.size();++k) data[k]=uint8_t((k*3391u)^(k>>9));
++    size_t n=a2_po_to_woz35(img.data(),img.size(),data.data());
++    assert(n);
++    std::vector<uint8_t> roundtrip(data.size());
++    assert(a2_woz35_to_po(roundtrip.data(),img.data(),n) && roundtrip==data);
++    FILE *f=fopen("native.woz","wb"); assert(f);
++    assert(fwrite(img.data(),1,n,f)==n); fclose(f);
++    assert(mount_disk(2,"native.woz",rw)==IIGS_PASSTHRU && rw);
++    int second=mount_disk(5,"native.woz",rw);
++    eject(5);eject(2);
++    assert(mount_disk(5,"native.woz",rw)==IIGS_PASSTHRU && rw);
++    eject(5);
++    // Change the first data field's spare byte from sector 0 to sector 1.
++    // Twelve valid records, but one missing sector must prevent a track save.
++    size_t i=0;
++    while(i+3<n && memcmp(&img[i],"\xd5\xaa\xad\x96",4)) ++i;
++    assert(i+3<n);
++    img[i+3]=0x97;
++    int count=a2_woz35_decode_track(img.data(),n,0,data.data(),nullptr,nullptr);
++    // Corrupt the first copy's data with another legal GCR byte. It must
++    // not displace the later intact sector 1, or make a track look complete.
++    assert(i+4+703<=n);
++    img[i+4+17]=0x97;
++    int intact=a2_woz35_decode_track(img.data(),n,0,data.data(),nullptr,nullptr);
++    std::vector<uint8_t> zeros(512);
++    assert(intact==11 && !memcmp(&data[512],zeros.data(),512));
++    img[i+3]=0x96;
++    assert(a2_woz35_decode_track(img.data(),n,0,data.data(),nullptr,nullptr)==11);
++    n=dc42_build(img.data(),img.size(),data.data(),data.size(),0x22,"Test");
++    assert(n);
++    f=fopen("disk.dc42","wb"); assert(f);
++    assert(fwrite(img.data(),1,n,f)==n); fclose(f);
++    for(int slot:{0,1,7,8}) {
++        assert(mount_disk(slot,"disk.dc42",rw)==IIGS_HANDLED);
++        uint8_t block[512]={42}; transfer=block;
++        iigs_write(slot,get_image(slot),0,0);
++        int byte=byte_at("disk.dc42",84);
++        fprintf(stderr,"WOZ second rejected=%d unique=%d DiskCopy writable=%d byte=%d\n",
++            second==IIGS_REJECT,count,rw,byte);
++        assert(second==IIGS_REJECT && count==11 && !rw && !byte);
++        eject(slot);
++    }
++}
++static void test_ports() {
++    const char *name="protected.2mg";
++    int rw;
++    // Raw HDV / PO may be exactly 455 blocks. A 2MG with trailing
++    // metadata can have the same total size as a 5.25-inch NIB.
++    std::vector<uint8_t> sized(A2_NIB_IMAGE_SIZE), blocks(454*512);
++    std::vector<uint8_t> plain(A2_525_IMAGE_SIZE), mislabeled(A2_NIB_IMAGE_SIZE);
++    a2_dsk_to_nib(mislabeled.data(),plain.data());
++    // The same explicit SmartPort path may hold a genuine NIB (reject)
++    // or a ProDOS container with an unusual file name (honour its header).
++    const char *legacy="legacy.nib";
++    FILE *legacy_file=fopen(legacy,"wb"); assert(legacy_file);
++    assert(fwrite(mislabeled.data(),1,mislabeled.size(),legacy_file)==mislabeled.size());
++    fclose(legacy_file);
++    assert(mount_disk(0,legacy,rw)==IIGS_REJECT);
++    eject(0);
++    std::vector<uint8_t> renamed(64+blocks.size());
++    assert(twomg_build(renamed.data(),renamed.size(),blocks.data(),blocks.size(),1)==renamed.size());
++    legacy_file=fopen(legacy,"wb"); assert(legacy_file);
++    assert(fwrite(renamed.data(),1,renamed.size(),legacy_file)==renamed.size());
++    fclose(legacy_file);
++    assert(mount_disk(0,legacy,rw)==IIGS_HANDLED && slots[0].size==(int64_t)blocks.size());
++    eject(0);
++    assert(!rename(legacy,"legacy.do"));
++    assert(mount_disk(7,"legacy.do",rw)==IIGS_HANDLED && slots[7].size==(int64_t)blocks.size());
++    eject(7);
++    FILE *mis=fopen("floppy.po","wb"); assert(mis);
++    assert(fwrite(mislabeled.data(),1,mislabeled.size(),mis)==mislabeled.size()); fclose(mis);
++    for (int slot:{0,1,7,8}) {
++        assert(mount_disk(slot,"floppy.po",rw)==IIGS_REJECT);
++        eject(slot);
++    }
++    // A bad first address on every track must not hide the other 15 sectors.
++    for(size_t t=0;t<A2_TRACKS_525;++t) mislabeled[t*A2_NIB_TRACK_SIZE+58]^=1;
++    assert(a2_iigs_has_nib_sector(mislabeled.data(),mislabeled.size()));
++    for (const char *path:{"disk.hdv","disk.po","disk.2mg"}) {
++        if(!strcmp(path,"disk.2mg"))
++            assert(twomg_build(sized.data(),sized.size(),blocks.data(),blocks.size(),1)==64+blocks.size());
++        FILE *f=fopen(path,"wb"); assert(f);
++        assert(fwrite(sized.data(),1,sized.size(),f)==sized.size()); fclose(f);
++        for(int slot:{7,8}) {
++            assert(mount_disk(slot,path,rw)==IIGS_HANDLED && rw);
++            assert(slots[slot].size==(int64_t)(!strcmp(path,"disk.2mg")?blocks.size():sized.size()));
++            uint8_t raw[512]={71}; transfer=raw;
++            iigs_write(slot,&slots[slot],0,0);
++            assert(byte_at(path,!strcmp(path,"disk.2mg")?64:0)==71);
++            assert(freopen("/dev/full","wb",slots[slot].filp));
++            warnings=0;
++            iigs_write(slot,&slots[slot],0,0);
++            assert(warnings==1);
++            eject(slot);
++        }
++    }
++    std::vector<uint8_t> data(A2_35_IMAGE_SIZE), img(data.size()+64+512,0x72);
++    assert(twomg_build(img.data(),img.size(),data.data(),data.size(),1)==64+data.size());
++    uint8_t block[512]; memset(block,44,sizeof(block));
++    transfer=block;
++    for (bool ro:{false,true}) {
++        img[19]=ro?128:0;
++        FILE *f=fopen(name,"wb"); assert(f);
++        assert(fwrite(img.data(),1,img.size(),f)==img.size()); fclose(f);
++        for(int slot:{0,1,7,8}) {
++            assert(mount_disk(slot,name,rw)==IIGS_HANDLED && rw==!ro);
++            fileTYPE *disk=get_image(slot);
++            assert(disk->size==(int64_t)data.size());
++            iigs_write(slot,disk,data.size()/512-1,0);
++            assert(disk->size==(int64_t)data.size());
++            assert(byte_at(name,data.size()+64-512)==(ro?0:44));
++            iigs_write(slot,disk,data.size()/512,0);
++            assert(byte_at(name,data.size()+64)==0x72);
++            iigs_read(slot,disk,data.size()/512,1,0);
++            assert(reply==std::vector<uint8_t>(512));
++            if(!ro) {
++                check_rejection(mount_disk(5,name,rw),5);
++                eject(5);
++            }
++            eject(slot);
++        }
++        assert(mount_disk(5,name,rw)==IIGS_HANDLED && rw==!ro);
++        if(!ro) {
++            assert(mount_disk(8,name,rw)==IIGS_REJECT);
++            eject(8);
++        } else {
++            // Write a valid converted track: a single arbitrary block can
++            // fail to decode even if the protection check is missing.
++            write_track(5,true,0,44);
++            transfer=block;
++            assert(byte_at(name,64)==0);
++        }
++        eject(5);
++    }
++    // Original drives keep their generic service. Newly signalled drives
++    // also enforce one writer and use IIgs write-failure reporting.
++    FILE *raw=fopen("raw.po","wb"); assert(raw);
++    assert(!ftruncate(fileno(raw),A2_35_IMAGE_SIZE)); fclose(raw);
++    assert(mount_disk(1,"raw.po",rw)==IIGS_PASSTHRU && rw);
++    check_rejection(mount_disk(7,"raw.po",rw),7);
++    eject(1);eject(7);
++    assert(mount_disk(7,"raw.po",rw)==IIGS_HANDLED && rw);
++    iigs_read(7,get_image(7),0,1,0);
++    assert(reply.size()==512 && reply[0]==0);
++    check_rejection(mount_disk(2,"raw.po",rw),2);
++    eject(7);eject(2);
++    assert(mount_disk(2,"raw.po",rw)==IIGS_HANDLED && rw);
++    assert(mount_disk(7,"raw.po",rw)==IIGS_REJECT);
++    eject(2);eject(7);
++    // Only the last byte belongs to the volume, not the trailing metadata.
++    data.resize(513); data.back()=73;
++    img.assign(64+data.size()+512,0x72);
++    assert(twomg_build(img.data(),img.size(),data.data(),data.size(),1)==64+data.size());
++    FILE *partial=fopen(name,"wb"); assert(partial);
++    assert(fwrite(img.data(),1,img.size(),partial)==img.size()); fclose(partial);
++    assert(mount_disk(7,name,rw)==IIGS_HANDLED && rw);
++    iigs_read(7,get_image(7),1,1,0);
++    std::vector<uint8_t> expected(512); expected[0]=73;
++    assert(reply==expected);
++    read_request(7,0,1024);
++    data.resize(1024,0);
++    assert(reply==data); // two requested blocks, zero fill after the 513-byte payload
++    iigs_write(7,get_image(7),1,0);
++    assert(byte_at(name,576)==44 && byte_at(name,577)==0x72);
++    eject(7);
++}
++int main() {
++    test_native_woz_protection();
++    test_image_integrity();
++    test_iigs_525_checksums();
++    test_ports();
++    for(bool big:{true,false}) {
++        int a=big?2:3,b=a+3,rw=1;
++        const char *name=big?"test.po":"test.dsk",*alias=big?"same.po":"same.dsk";
++        FILE *f=fopen(name,"wb"); assert(f);
++        assert(!ftruncate(fileno(f),big?A2_35_IMAGE_SIZE:A2_525_IMAGE_SIZE));fclose(f);
++        assert(!link(name,alias));
++        assert(mount_disk(a,name,rw)==IIGS_HANDLED && rw);
++        warnings=0;
++        // Two independent snapshots of the same disk would clobber each other's saves.
++        check_rejection(mount_disk(b,alias,rw),b);
++        assert(warnings);
++        eject(b);
++        const char *other=big?"other.po":"other.dsk";
++        f=fopen(other,"wb"); assert(f);
++        assert(!ftruncate(fileno(f),big?A2_35_IMAGE_SIZE:A2_525_IMAGE_SIZE));fclose(f);
++        assert(mount_disk(b,other,rw)==IIGS_HANDLED && rw);
++        warnings=0;
++        write_track(a,big,0,23,name);
++        write_track(b,big,0,31,other);
++        assert(!warnings && byte_at(name,0)==23 && byte_at(other,0)==31);
++        // Stop part way through track zero. Its first two blocks no longer
++        // decode as a complete track. Warn once on eject, not during transfer.
++        uint8_t interrupted[512]={};
++        transfer=interrupted;
++        iigs_write(b,&slots[b],3,0);
++        iigs_write(b,&slots[b],4,0);
++        assert(!warnings);
++        eject(a);eject(b);
++        assert(warnings==1 && byte_at(other,0)==31);
++        assert(mount_disk(b,alias,rw)==IIGS_HANDLED && rw);
++        assert(mount_disk(a,name,rw)==IIGS_REJECT);
++        eject(a);
++        warnings=0;
++        write_track(b,big,0,71,name);
++        assert(!warnings && byte_at(name,0)==71);
++        // Stop the write after 181 bytes. Even without a retry, a fresh
++        // reader must see the entire original track, not a mixed image.
++        std::vector<uint8_t> before(big?12*512:A2_TRACK_SIZE), after(before.size());
++        f=fopen(name,"rb"); assert(f);
++        assert(fread(before.data(),1,before.size(),f)==before.size()); fclose(f);
++        struct rlimit original;
++        assert(!getrlimit(RLIMIT_FSIZE,&original));
++        auto handler=signal(SIGXFSZ,SIG_IGN);
++        assert(handler!=SIG_ERR);
++        struct rlimit limited={181,original.rlim_max};
++        assert(!setrlimit(RLIMIT_FSIZE,&limited));
++        write_track(b,big,0,51);
++        assert(!setrlimit(RLIMIT_FSIZE,&original));
++        signal(SIGXFSZ,handler);
++        f=fopen(name,"rb"); assert(f);
++        assert(fread(after.data(),1,after.size(),f)==after.size()); fclose(f);
++        assert(warnings==1 && before==after);
++        warnings=0;
++        write_track(b,big,0,71,name);
++        assert(!warnings);
++        write_track(b,big,0,99,nullptr,false);
++        assert(warnings==1 && byte_at(name,0)==71);
++        eject(b);
++        assert(mount_disk(b,name,rw)==IIGS_HANDLED && rw);
++        warnings=0;
++        // A full filesystem cannot silently make a change appear saved only in RAM.
++        assert(freopen("/dev/full","wb",slots[b].filp));
++        // A save can fail before the last block arrives. Check the very
++        // first complete decode, then finish the track without popup spam.
++        uint8_t first[512];
++        memcpy(first,g_woz[b]+1536,512);
++        transfer=first;
++        iigs_write(b,&slots[b],3,0);
++        assert(warnings==1);
++        write_track(b,big,0,17);
++        assert(warnings==1 && byte_at(name,0)==71);
++        eject(b);
++    }
++}
++""".replace("/*WRITE_IMPL*/", writer[start:writer.index("\n}", start)+2]).replace("/*REJECT_IMPL*/", rejection).replace("/*DISPATCH*/",dispatch)
++with tempfile.TemporaryDirectory() as folder:
++    binary = Path(folder) / "writeback"
++    subprocess.run(["c++", "-std=gnu++17", "-Wall", "-Wextra", "-Werror", "-I", str(root),
++                    "-x", "c++", "-", str(root / "support/a2/iigs_fmt.cpp"), "-o", binary],
++                   input=write_test, text=True, check=True)
++    subprocess.run([binary], cwd=folder, check=True)
+diff --git a/tests/run-degauss-shadow-mask-tests.py b/tests/run-degauss-shadow-mask-tests.py
+new file mode 100644
+index 0000000..da41e4e
+--- /dev/null
++++ b/tests/run-degauss-shadow-mask-tests.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++"""Check actual shadow mask row parsing, including the reader's untrimmed line ends."""
++
++from pathlib import Path
++import subprocess
++import tempfile
++
++root = Path(__file__).resolve().parents[1]
++video = (root / "video.cpp").read_text()
++files = (root / "file_io.cpp").read_text()
++start = video.index("static bool degauss_validate_mask_path(const char *path)\n{")
++reader = files.index("#define IS_NEWLINE")
++source = r"""
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cassert>
++struct fileTextReader {
++    char *buffer, *pos;
++    size_t size;
++    ~fileTextReader() { free(buffer); }
++};
++bool FileOpenTextReader(fileTextReader *r, const char *text) {
++    r->buffer = r->pos = strdup(text);
++    r->size = strlen(text);
++    return true;
++}
++""" + files[reader:files.index("\n}", files.index("const char *FileReadLine(", reader))+2] + "\n" + video[start:video.index("\n}",start)+2] + r"""
++int main() {
++    assert(degauss_validate_mask_path("v2\n1,1\n70f \n"));
++    assert(degauss_validate_mask_path("2,2\r\n1,2\t \r\n3,4\r\n"));
++    assert(degauss_validate_mask_path("1,1\n7\n"));
++    const char *bad[] = {"70f bad", "70f,0", "70f 1", "800 ", " "};
++    for (const char *row : bad) {
++        char text[64];
++        snprintf(text, sizeof text, "v2\n1,1\n%s\n", row);
++        assert(!degauss_validate_mask_path(text));
++    }
++    assert(!degauss_validate_mask_path("2,1\n1 \n"));
++}
++"""
++with tempfile.TemporaryDirectory() as folder:
++    binary = Path(folder) / "mask-test"
++    subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-x", "c++",
++                    "-", "-o", binary], input=source, text=True, check=True)
++    subprocess.run([binary], check=True)
+diff --git a/user_io.cpp b/user_io.cpp
+index dbff7ad..712ca51 100644
+--- a/user_io.cpp
++++ b/user_io.cpp
+@@ -303,6 +303,14 @@ char is_archie()
+ 	return (is_archie_type == 1);
+ }
+ 
++static int is_pcat286_type = 0;
++char is_pcat286()
++{
++	if (!is_pcat286_type && orig_name[0])
++		is_pcat286_type = strcasecmp(orig_name, "PCAT-286") ? 2 : 1;
++	return is_pcat286_type == 1;
++}
++
+ static int is_pcxt_type = 0;
+ char is_pcxt()
+ {
+@@ -456,6 +464,7 @@ void user_io_read_core_name()
+ 	is_psx_type = 0;
+ 	is_cdi_type = 0;
+ 	is_st_type = 0;
++	is_pcat286_type = 0;
+ 	is_pcxt_type = 0;
+ 	is_electron_type = 0;
+ 	is_saturn_type = 0;
+@@ -988,7 +997,7 @@ static void parse_config()
+ 				{
+ 					int idx = p[2] - '0';
+ 					StoreIdx_S(idx, str);
+-					if (is_x86() || is_pcxt() || (is_uneon() && idx >= 2))
++					if (is_x86() || is_pcxt() || is_pcat286() || (is_uneon() && idx >= 2))
+ 					{
+ 						x86_set_image(idx, str);
+ 					}
+@@ -1164,7 +1173,7 @@ void MakeFile(const char *filename, const char *data)
+ uint16_t f12_mod;
+ char is_f12_mod_needed()
+ {
+-	return (is_x86() || is_pcxt() || is_archie() || (f12_mod != 0));
++	return (is_x86() || is_pcxt() || is_pcat286() || is_archie() || (f12_mod != 0));
+ }
+ 
+ int GetUARTMode()
+@@ -1585,7 +1594,7 @@ void user_io_init(const char *path, const char *xml)
+ 					BootInit();
+ 					a2065_start();
+ 				}
+-				else if (is_x86() || is_pcxt())
++				else if (is_x86() || is_pcxt() || is_pcat286())
+ 				{
+ 					x86_config_load();
+ 					x86_init();
+@@ -2125,6 +2134,7 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+ 	int img_type = 0; // disk image type (for C128 core): bit 0=dual sided, 1=raw GCR supported, 2=raw MFM supported, 3=high density
+ 
+ 	sd_image_cangrow[index] = (pre != 0);
++	if (sd_type[index] == SD_TYPE_IIGS && iigs_is_core()) iigs_unmount(index);
+ 	sd_type[index] = SD_TYPE_DEFAULT ;
+ 	if (len)
+ 	{
+@@ -2195,8 +2205,12 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+ 				{
+ 					int iigs_w = writable;
+ 					int r = iigs_mount(index, name, &sd_image[index], &iigs_w);
++					if (r == IIGS_PASSTHRU && !iigs_w) writable = 0;
+ 					if (r == IIGS_REJECT)
+ 					{
++						// Either IIgs drive in a pair can be the refused second writer.
++						if (mgl_get()->state == 2)
++							mgl_get()->done = 1;
+ 						FileClose(&sd_image[index]);
+ 						ret = 0;
+ 					}
+@@ -2275,7 +2289,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+ 	DisableIO();
+ 
+ 	// notify core of possible sd image change
+-	spi_uio_cmd8(UIO_SET_SDSTAT, (1 << index) | (writable ? 0 : 0x80));
++	// IIgs uses bit 7 for read-only, and bits 8/9 for SmartPort 3/4.
++	if ((index == 7 || index == 8) && iigs_is_core())
++		spi_uio_cmd16(UIO_SET_SDSTAT, (1 << (index + 1)) | (writable ? 0 : 0x80));
++	else
++		spi_uio_cmd8(UIO_SET_SDSTAT, (1 << index) | (writable ? 0 : 0x80));
+ 	return ret ? 1 : 0;
+ }
+ 
+@@ -3077,7 +3095,7 @@ void user_io_send_buttons(char force)
+ 			if (is_neogeo_cd()) neocd_reset();
+ 			if (is_pce()) pcecd_reset();
+ 			if (is_saturn()) saturn_reset();
+-			if (is_x86() || is_pcxt()) x86_init();
++			if (is_x86() || is_pcxt() || is_pcat286()) x86_init();
+ 			if (is_uneon()) x86_ide_set();
+ 			if (is_st()) tos_reset(0);
+ 			if (is_3do()) p3do_reset();
+@@ -3254,7 +3272,7 @@ static void user_io_sd_poll()
+ 		else if ( sd_type[disk] == SD_TYPE_IIGS)
+ 		{
+ 			if (op == 2) iigs_write(disk, &sd_image[disk], lba, ack);
+-			else if (op & 1) iigs_read(disk, &sd_image[disk], lba, ack);
++			else if (op & 1) iigs_read(disk, &sd_image[disk], lba, sz / 512, ack);
+ 			else break;
+ 		}
+ 		else if ((blks == G64_BLOCK_COUNT_1541+1 || blks == G64_BLOCK_COUNT_1571+1) && sd_type[disk]==SD_TYPE_C64)
+@@ -3481,7 +3499,7 @@ void user_io_cd_service()
+ {
+ 	static int busy = 0;
+ 	if (busy) return;
+-	if ((core_type != CORE_TYPE_8BIT) || is_menu() || is_minimig() || is_x86() || is_pcxt()) return;
++	if ((core_type != CORE_TYPE_8BIT) || is_menu() || is_minimig() || is_x86() || is_pcxt() || is_pcat286()) return;
+ 	busy = 1;
+ 	user_io_sd_poll();
+ 	if (is_megacd()) mcd_poll();
+@@ -3551,7 +3569,7 @@ void user_io_poll()
+ 	}
+ 
+ 	// sd card emulation
+-	if (is_x86() || is_pcxt())
++	if (is_x86() || is_pcxt() || is_pcat286())
+ 	{
+ 		x86_poll(0);
+ 	}
+diff --git a/user_io.h b/user_io.h
+index 277919f..e4d5b6d 100644
+--- a/user_io.h
++++ b/user_io.h
+@@ -293,6 +293,7 @@ char is_cdi();
+ char is_arcade();
+ char is_saturn();
+ char is_pcxt();
++char is_pcat286();
+ char is_n64();
+ char is_uneon();
+ char is_atari800();
+diff --git a/video.cpp b/video.cpp
+index b89a506..c9fda05 100644
+--- a/video.cpp
++++ b/video.cpp
+@@ -1159,7 +1159,11 @@ static bool degauss_validate_mask_path(const char *path)
+ 				if (*end != ',') return false;
+ 				part = end + 1;
+ 			}
+-			else if (*end) return false;
++			else
++			{
++				while (IS_WHITESPACE(*end)) end++;
++				if (*end) return false;
++			}
+ 		}
+ 		if (++row == height)
+ 		{

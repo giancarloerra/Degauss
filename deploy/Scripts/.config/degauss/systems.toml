@@ -183,37 +183,51 @@ name = "Apple IIGS"
 id = "AppleIIGS"
 folders = ["Apple-IIgs"]
 rbf = "_Computer/Apple-IIgs"
-extensions = ["hdv", "po", "2mg", "woz", "dsk", "do", "nib", "mgl"]
+extensions = ["hdv", "po", "2mg", "woz", "dsk", "do", "nib", "iso", "img", "mgl"]
 
+# Shared extensions use the disk layout to choose the drive.
 [[systems.launch]]
-extensions = ["hdv", "po", "2mg"]
+extensions = ["hdv", "po", "2mg", "iso", "img"]
 type = "s"
 index = 0
 delay = 1
 
 [[systems.launch]]
-extensions = ["woz"]
+extensions = ["woz", "po", "2mg"]
 type = "s"
 index = 2
 delay = 1
 
 [[systems.launch]]
-extensions = ["dsk", "do", "nib"]
+extensions = ["dsk", "do", "nib", "po", "2mg", "woz"]
 type = "s"
 index = 3
+delay = 1
+
+# Keep the original S3 first for older frontends that do not probe a DSK.
+[[systems.launch]]
+extensions = ["dsk"]
+type = "s"
+index = 2
 delay = 1
 
 [[systems]]
 name = "Apple Lisa"
 id = "AppleLisa"
-folders = ["LISA"]
+folders = ["LISA", "Apple-Lisa"]
 rbf = "_Computer/Apple-Lisa"
-extensions = ["img", "vhd", "mgl"]
+extensions = ["img", "image", "vhd", "dsk", "dc", "dc42", "dc4", "mgl"]
 
 [[systems.launch]]
-extensions = ["img", "vhd"]
+extensions = ["img", "image", "vhd"]
 type = "s"
 index = 0
+delay = 2
+
+[[systems.launch]]
+extensions = ["dsk", "dc", "dc42", "dc4", "img", "image"]
+type = "s"
+index = 1
 delay = 2
 
 [[systems]]
@@ -1336,6 +1350,20 @@ index = 1
 delay = 2
 
 [[systems]]
+name = "Nokia N-Gage / QD"
+id = "NGage"
+folders = ["NGage"]
+rbf = "_Console/NGage"
+handheld = true
+extensions = ["mmc", "img", "bin", "vhd", "mgl"]
+
+[[systems.launch]]
+extensions = ["mmc", "img", "bin", "vhd"]
+type = "s"
+index = 4
+delay = 1
+
+[[systems]]
 name = "NES"
 id = "NES"
 folders = ["NES"]
@@ -1450,6 +1478,26 @@ companion_index = 4
 extensions = ["iso", "cue", "chd"]
 type = "s"
 index = 4
+delay = 1
+reset_delay = 1
+
+[[systems]]
+name = "PC/AT 286"
+id = "PCAT-286"
+folders = ["PCAT-286"]
+rbf = "_Computer/PCAT-286"
+extensions = ["img", "ima", "vfd", "vhd", "mgl"]
+
+[[systems.launch]]
+extensions = ["img", "ima", "vfd"]
+type = "s"
+index = 0
+delay = 1
+
+[[systems.launch]]
+extensions = ["vhd"]
+type = "s"
+index = 2
 delay = 1
 reset_delay = 1
 

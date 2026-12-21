@@ -33,6 +33,7 @@ patch --fuzz=0 -p1 < "$here/support/ra-main/tls.patch"
 patch --fuzz=0 -p1 < "$here/support/ra-main/controller.patch"
 patch --fuzz=0 -p1 < "$here/support/ra-main/mgl-pages.patch"
 patch --fuzz=0 -p1 < "$here/support/ra-main/crt-only.patch"
+patch --fuzz=0 -p1 < "$here/support/ra-main/media.patch"
 image=degauss-ra-main-build:bookworm-gcc10
 # Rebuild from the checked-in recipe (Docker may reuse matching layers), rather
 # than trusting whatever an existing local image tag happens to reference.
@@ -47,6 +48,8 @@ python3 tests/run-degauss-controls-tests.py
 bash tests/run-degauss-physical-cd-tests.sh
 bash tests/run-degauss-shortcut-tests.sh
 bash tests/run-degauss-video-tests.sh
+python3 tests/run-degauss-media-tests.py
+python3 tests/run-degauss-shadow-mask-tests.py
 python3 tests/run-degauss-yc-tests.py
 python3 tests/run-degauss-core-menu-tests.py
 python3 tests/run-degauss-mgl-page-tests.py
@@ -90,6 +93,7 @@ printf 'RA Main source: %s\nDegauss integration base: 809893ddb8e3f7f40797579e0e
 printf 'Degauss frontend patch SHA256: %s\n' "$(shasum -a 256 "$here/support/ra-main/frontend.patch" | awk '{print $1}')" >> "$build_root/SOURCE-PINS.txt"
 printf 'Degauss MGL pages patch SHA256: %s\n' "$(shasum -a 256 "$here/support/ra-main/mgl-pages.patch" | awk '{print $1}')" >> "$build_root/SOURCE-PINS.txt"
 printf 'Degauss CRT-only patch SHA256: %s\n' "$(shasum -a 256 "$here/support/ra-main/crt-only.patch" | awk '{print $1}')" >> "$build_root/SOURCE-PINS.txt"
+printf 'Degauss media patch SHA256: %s\n' "$(shasum -a 256 "$here/support/ra-main/media.patch" | awk '{print $1}')" >> "$build_root/SOURCE-PINS.txt"
 printf 'CA bundle: curl Mozilla 2026-11-05 (MPL-2.0), SHA256 %s\n' "$ca_sha" >> "$build_root/SOURCE-PINS.txt"
 # Keep corresponding patched source and its build instructions with the binary.
 mkdir -p "$build_root/rebuild/scripts" "$build_root/rebuild/support"

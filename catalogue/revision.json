@@ -1,8 +1,8 @@
 {
-  "revision": 2026121401,
+  "revision": 2026122001,
   "format": 1,
-  "min_app": "1.3.2",
-  "bytes": 60070,
-  "sha256": "2cbac5f69617603a2c116142bcf60e6a003f5c05b11d49dd96328dd24832cbb1",
-  "summary": "HP 9000 385 and 715/64, Bandai Pippin, DEC AlphaStation 200, IBM RS/6000 7248 and Power Macintosh 7300"
+  "min_app": "1.3.5",
+  "bytes": 61082,
+  "sha256": "b0e465566fbd935fe52ba4d9d38a3a14d34c5a3f277dbdd6a090d543e6ece523",
+  "summary": "Nokia N-Gage and PC/AT 286; additional disk formats for Apple Lisa and Apple IIGS"
 }

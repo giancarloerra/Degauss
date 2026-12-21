@@ -1137,6 +1137,17 @@ Nothing else needs resetting.
 
 ### Additional computer and disc libraries
 
+Degauss 1.3.5 adds two libraries and expands two Apple systems. Install the
+matching MiSTer cores and update Degauss, including its companion Main files.
+The catalogue alone does not provide the new disk handling.
+
+| System | What to put in the game folder |
+| --- | --- |
+| Nokia N-Gage / QD | MMC card images (`.mmc`, `.img`, `.bin`, `.vhd`) in `games/NGage`. The C: and PMM drives and startup ROMs are not games. [Firmware profiles](https://github.com/MiSTer-devel/NGage_MiSTer/blob/21cc1fa45840eb3191cedd5b925174ea81f286f8/docs/FIRMWARE-PROFILES.md) |
+| PC/AT 286 | Put floppies (`.img`, `.ima`, `.vfd`) and IDE disks (`.vhd`) in `games/PCAT-286`. [Set up both the PC/AT and EGA BIOS](https://github.com/MiSTer-devel/PCAT-286_MiSTer/blob/aec63b6275abd45558f191283d34df2b3496f99f/README.md#L66-L90) first. Degauss resets the core after selecting a VHD. For drive B, a second IDE disk or custom BIOS files, use an MGL. In your own MGL, put `<reset delay="1"/>` after the IDE selections. |
+| Apple Lisa | ProFile disks and Sony or lower Twiggy floppies in `games/Apple-Lisa` or `games/LISA`. Before mounting an experimental 800K Sony disk, select A8 and the 800K drive in the core and apply the settings. For Twiggy, apply I/O ROM 40 first. [Lisa disk formats](https://github.com/MiSTer-devel/Apple-Lisa_MiSTer/blob/ffbb18a22056543a54e60b53961113c7862a9944/README.md#L44-L94) |
+| Apple IIGS | Add SmartPort `.iso` and `.img` files in `games/Apple-IIgs`. Degauss checks the disk layout for `.po`, `.2mg`, `.dsk` and `.woz`. A raw 800 KiB `.po` selects the 3.5-inch drive. For the same image on the first SmartPort drive instead, use an MGL with `type="s" index="0"`. Use an MGL for extra floppy or SmartPort drives on the updated core. Use a different writable disk image for each drive. DiskCopy 4.2 images mount read-only. Standard Main can open a NIB disk as writable, but saves only tracks with exactly 16 valid, distinct sectors. This also applies to NIB data inside 2MG files. RA Main opens these disks read-only. |
+
 Degauss 1.3.3 includes HP 9000 Model 385 and 715/64, Bandai Pippin, DEC AlphaStation 200,
 IBM RS/6000 7248 and Power Macintosh 7300. On 1.3.2, [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
 to add these libraries. See the [system tracker](https://github.com/giancarloerra/Degauss/issues/204)
@@ -1530,7 +1541,7 @@ Degauss releases include a separate RA Main that retains Frontend and the saved
 shortcut without being overwritten by the upstream RA updater. Select it in the
 RA Main profile as described in the [RA Main installation instructions](support/ra-main/README.md#installation-and-updates).
 If you already use `MiSTer_RA_Degauss`, update Degauss itself to get the new RA Main.
-Degauss 1.3.4 includes [RA Main 1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0),
+Degauss 1.3.5 includes [RA Main 1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0),
 which lets CD reads continue during longer achievement checks.
 It uses the same saved Frontend shortcut as normal Degauss Main. Unstable cores
 running under Degauss Main already have the Frontend menu and shortcut.
@@ -1762,7 +1773,8 @@ require **A** and confirmation, never a sideways press.
 | Appearance | Text Scroll Speed | How fast overflowing text moves sideways on MiSTer, from 1 (Very Slow) to 5 (Very Fast). 3 (Normal) keeps the original pace. This does not change vertical help scrolling or the speed of moving through lists with a held direction |
 | Appearance | Text | The typeface: Smooth, Pixel (a DOS font on whole pixels), and the bolder Smooth 2 and Pixel 2 |
 | Appearance | Artwork | Turn pictures off entirely |
-| Appearance | CRT Image Smoothing | On by default for 240p/288p output: smoother artwork and logos in the browsing views and screensaver. Off uses the original, faster scaling; higher-resolution output is unchanged |
+| Appearance | CRT Image Smoothing | On by default at 240p/288p, including HDMI mirroring a CRT. Smooths artwork and logos in the browsing views and screensaver. Off uses faster scaling. |
+| Appearance | HDMI Image Smoothing | Turn on to smooth artwork and logos when shrinking them at higher framebuffer resolutions. Off by default for faster browsing. This does not change the video mode or affect games. |
 | Appearance | Artwork Scale Factor | Framebuffer keeps the original square-pixel fit and is the default. 4:3 and 16:9 correct game artwork for that physical display shape in Details, Tiled, Carousel and Gallery, including a folder or Last Played showing a game's artwork. Category logos, system logos and the screensaver are unchanged |
 | Appearance | Bottom Bar While Browsing | On by default. Show the time, Ethernet/Wi-Fi/Bluetooth indicators and button hints while browsing. A saved Off choice stays Off after updating or restarting; menus and operation controls remain visible |
 | Appearance | Screensaver | How long with nothing pressed before pictures start |
@@ -2535,6 +2547,11 @@ Accepting a manual match replaces its picture even with **Images: Missing only**
 **Images: Off** still downloads no picture. This action
 is available only for an individual game, not folder, system or all-system jobs.
 
+With **ScreenScraper**, you can also replace the search title with `id:`
+and the game's ScreenScraper number. For example, enter `id:114416` for
+**M.U.L.E.** on Commodore 64. The game must match the selected system.
+Preview and confirm it as usual. This also works in Web Access.
+
 Use Search Manually when an automatic match was wrong. To correct existing
 metadata, set **Metadata: Replace existing** before confirming the replacement
 match. Automatic single-game and batch scraping still respect **Images: Missing
@@ -2769,7 +2786,7 @@ system resolved on your own card, which is the answer for that card.
 | Apple I | `/media/fat/games/Apple-I` |
 | Apple IIe | `/media/fat/games/Apple-II` |
 | Apple IIGS | `/media/fat/games/Apple-IIgs` |
-| Apple Lisa | `/media/fat/games/LISA` |
+| Apple Lisa | `/media/fat/games/LISA`<br>`/media/fat/games/Apple-Lisa` |
 | Arcade | `/media/fat/_Arcade` |
 | Arcadia 2001 | `/media/fat/games/Arcadia` |
 | Arduboy | `/media/fat/games/Arduboy` |
@@ -2836,10 +2853,12 @@ system resolved on your own card, which is the answer for that card.
 | NES | `/media/fat/games/NES` |
 | NES Music | `/media/fat/games/NES` |
 | Nintendo 64 | `/media/fat/games/N64` |
+| Nokia N-Gage / QD | `/media/fat/games/NGage` |
 | OpenBOR | `/media/fat/games/OpenBOR` |
 | Orao | `/media/fat/games/ORAO` |
 | Oric | `/media/fat/games/Oric` |
 | PC (DOS) | `/media/fat/games/AO486`<br>`/media/fat/_DOS Games`<br>`/media/fat/_Win 3.1 Games`<br>`/media/fat/_Win 95 Games`<br>`/media/fat/_W95 Games` |
+| PC/AT 286 | `/media/fat/games/PCAT-286` |
 | PC/XT | `/media/fat/games/PCXT` |
 | PDP-1 | `/media/fat/games/PDP1` |
 | Philips VG5000µ | `/media/fat/games/VG5000` |

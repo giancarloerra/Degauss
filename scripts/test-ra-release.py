@@ -328,7 +328,8 @@ class ReleaseTests(unittest.TestCase):
                             'source/LICENSE', 'source/Makefile', 'source/ra_http.cpp',
                             'rebuild/scripts/build-ra-main.sh', 'rebuild/scripts/package-ra-main.py',
                             'rebuild/support/ra-main/frontend.patch', 'rebuild/support/ra-main/tls.patch',
-                            'rebuild/support/ra-main/controller.patch', 'rebuild/support/ra-main/mgl-pages.patch', 'rebuild/support/ra-main/Dockerfile')
+                            'rebuild/support/ra-main/controller.patch', 'rebuild/support/ra-main/mgl-pages.patch',
+                            'rebuild/support/ra-main/media.patch', 'rebuild/support/ra-main/Dockerfile')
                 previous_mask = os.umask(mask)
                 try:
                     for name in required:
@@ -361,6 +362,7 @@ class ReleaseTests(unittest.TestCase):
                         'rebuild/scripts/build-ra-main.sh', 'rebuild/scripts/package-ra-main.py',
                         'rebuild/support/ra-main/frontend.patch', 'rebuild/support/ra-main/tls.patch',
                         'rebuild/support/ra-main/controller.patch', 'rebuild/support/ra-main/mgl-pages.patch',
+                        'rebuild/support/ra-main/media.patch',
                         'rebuild/support/ra-main/Dockerfile', 'source/bin/MiSTer',
                         'source/lib/example/bin/build-input')
             for name in required:
@@ -375,6 +377,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime), (0, 0, '', '', 0))
                 self.assertIn('ra-main-source/source/ra_http.cpp', members)
                 self.assertIn('ra-main-source/rebuild/scripts/package-ra-main.py', members)
+                self.assertIn('ra-main-source/rebuild/support/ra-main/media.patch', members)
                 self.assertIn('ra-main-source/source/lib/example/bin/build-input', members)
                 self.assertNotIn('ra-main-source/source/bin/MiSTer', members)
             expected = hashlib.sha256(archive.read_bytes()).hexdigest()
