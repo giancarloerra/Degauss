@@ -2818,10 +2818,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            listed(&cached.clone().without_blank_rampac(&previous)).len(),
+            listed(&cached.clone().without_support_files(&previous)).len(),
             2
         );
-        let shown = cached.without_blank_rampac(&pas);
+        let shown = cached.without_support_files(&pas);
         assert_eq!(listed(&shown), ["Playable.bin"]);
         assert_eq!(shown.summary(&library.start()).games, 1);
         std::fs::remove_dir_all(root).unwrap();

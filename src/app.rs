@@ -7035,7 +7035,7 @@ impl App {
                 Some(cache) => {
                     for folder in cache.folders.values() {
                         let mut rows = folder.rows.clone();
-                        config.remove_cached_blank_rampac(&mut rows);
+                        config.remove_cached_support_files(&mut rows);
                         if let Some(provider) = provider.as_ref() {
                             provider.apply_prepared(&mut rows);
                         }
@@ -7809,7 +7809,7 @@ impl App {
         self.system_cache = self
             .system_cache
             .take()
-            .map(|cache| cache.without_blank_rampac(&config));
+            .map(|cache| cache.without_support_files(&config));
         self.opened_config = Some(config.clone());
         self.last_played_open = false;
         self.last_played_rows.clear();
@@ -7951,7 +7951,7 @@ impl App {
         let mut rows = if let Some(folder) = self.system_cache.as_ref().and_then(|c| c.get(place)) {
             let mut rows = folder.rows.clone();
             if let Some(config) = &self.opened_config {
-                config.remove_cached_blank_rampac(&mut rows);
+                config.remove_cached_support_files(&mut rows);
             }
             if !self.show_empty {
                 rows.retain(|row| row.below != Some(0));

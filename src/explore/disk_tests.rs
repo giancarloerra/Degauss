@@ -206,6 +206,51 @@ fn count_launches(c: &Catalogue, suffix: &str) -> usize {
 }
 
 #[test]
+fn older_ngage_indexes_hide_only_firmware_drives() {
+    let (root, mut request) = fixture();
+    let folder = root.path().join("NGage");
+    std::fs::create_dir_all(folder.join("Games")).unwrap();
+    for file in ["c.vhd", "PMM.VHD", "Game.vhd", "Other.mmc"] {
+        std::fs::write(folder.join("Games").join(file), [0; 512]).unwrap();
+    }
+    let source = &mut request.sources[0];
+    source.id = "CustomNokia".into();
+    source.config.path = folder.to_string_lossy().into_owned();
+    source.config.extensions = vec!["vhd".into(), "mmc".into()];
+    // Before the N-Gage exclusion, an ordinary VHD index included both drive files.
+    source.config.rbf = "_Computer/PCAT-286".into();
+    publish(source, &request.cache_dir);
+    let old = cold(&request);
+    assert_eq!(count_launches(&old, "c.vhd"), 1);
+    assert_eq!(count_launches(&old, "PMM.VHD"), 1);
+    assert!(!cold(&request).rebuilt);
+    request.sources[0].config.rbf = "_Console/NGage_20261216".into();
+    let cached = cold(&request);
+    assert_eq!(old.export_sources()["SNES"], cached.export_sources()["SNES"]);
+    assert_ne!(
+        old.export_sources()["CustomNokia"],
+        cached.export_sources()["CustomNokia"]
+    );
+    let source = &request.sources[0];
+    let (index, _) = read_source(&request, source).unwrap();
+    let start = crate::browse::start_for(&source.config);
+    assert_eq!(
+        (index.summary(&start).games, count_launches(&cached, "c.vhd")),
+        (2, 0)
+    );
+    assert_eq!(index.get(&start).unwrap().rows[0].below, Some(2));
+    let reopened = cold(&request);
+    assert!(!reopened.rebuilt);
+    for results in [cached, reopened] {
+        assert_eq!(count_launches(&results, "c.vhd"), 0);
+        assert_eq!(count_launches(&results, "PMM.VHD"), 0);
+        assert_eq!(count_launches(&results, "Game.vhd"), 1);
+        assert_eq!(count_launches(&results, "Other.mmc"), 1);
+        assert_eq!(count_launches(&results, "Alpha.sfc"), 1);
+    }
+}
+
+#[test]
 fn an_independent_system_can_publish_while_search_verifies_game_files() {
     let (_root, r) = fixture();
     let stop = AtomicBool::new(false);

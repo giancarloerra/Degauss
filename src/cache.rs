@@ -163,12 +163,12 @@ impl Index {
 }
 
 impl SystemCache {
-    pub(crate) fn without_blank_rampac(mut self, config: &crate::config::SystemConfig) -> Self {
-        if config.is_pasopia7() {
+    pub(crate) fn without_support_files(mut self, config: &crate::config::SystemConfig) -> Self {
+        if config.is_pasopia7() || config.is_ngage() {
             let mut lost = BTreeMap::new();
             for (key, folder) in &mut self.folders {
                 let before = folder.rows.len();
-                config.remove_cached_blank_rampac(&mut folder.rows);
+                config.remove_cached_support_files(&mut folder.rows);
                 let count = before - folder.rows.len();
                 if count > 0 {
                     folder.games = folder.games.saturating_sub(count);
