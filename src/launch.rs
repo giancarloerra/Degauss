@@ -797,8 +797,8 @@ fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule>
             scsi
         });
     }
-    if let Some(rule) = apple_disk_rule(system, game)? {
-        return Ok(rule);
+    if let Some(ext) = apple_disk_extension(system, game) {
+        return apple_disk_rule(system, game, ext, false);
     }
     system
         .rule_for(game)
@@ -904,10 +904,12 @@ fn apple_disk_needs_profile(system: &SystemConfig, game: &Path) -> bool {
     !system.compatible_cores.is_empty() && apple_disk_extension(system, game).is_some()
 }
 
-fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&'a LaunchRule>> {
-    let Some(ext) = apple_disk_extension(system, path) else {
-        return Ok(None);
-    };
+fn apple_disk_rule<'a>(
+    system: &'a SystemConfig,
+    path: &Path,
+    ext: &str,
+    keep_smartport: bool,
+) -> Result<&'a LaunchRule> {
     let (size, head) = disk_header::<128>(path)?;
     let slot = if crate::systems::undated_core_stem(&system.rbf)
         .eq_ignore_ascii_case("_Computer/Apple-Lisa")
@@ -925,7 +927,7 @@ fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&
             }
         }
     } else {
-        iigs_slot(&head, size, ext)?
+        iigs_slot(&head, size, ext, keep_smartport)?
     };
     system
         .launch
@@ -936,14 +938,13 @@ fn apple_disk_rule<'a>(system: &'a SystemConfig, path: &Path) -> Result<Option<&
                 && rule.kind.eq_ignore_ascii_case("s")
                 && rule.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
         })
-        .map(Some)
         .ok_or_else(|| {
             DegaussError::unsupported("Apple disk", format!("no S{slot} rule for .{ext}"))
         })
 }
 
 // Match Main’s 128-byte IIgs format probe, including 2IMG lengths given as blocks.
-fn iigs_slot(head: &[u8; 128], size: u64, ext: &str) -> Result<u8> {
+fn iigs_slot(head: &[u8; 128], size: u64, ext: &str, keep_smartport: bool) -> Result<u8> {
     let le = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as u64;
     let bad = || {
         DegaussError::unsupported(
@@ -981,7 +982,7 @@ fn iigs_slot(head: &[u8; 128], size: u64, ext: &str) -> Result<u8> {
             return Err(bad());
         }
         match (le(12), bytes) {
-            (2, 232960) | (0 | 1, 143360) => return Ok(3),
+            (2, 232960) | (0, 143360) => return Ok(3),
             // Main exposes the declared payload, even for a partial last
             // SmartPort block. Never count trailing 2MG metadata as disk data.
             (1, length) if !length.is_multiple_of(512) && !ext.eq_ignore_ascii_case("dsk") => {
@@ -1006,6 +1007,9 @@ fn iigs_slot(head: &[u8; 128], size: u64, ext: &str) -> Result<u8> {
         }
     };
     match data {
+        // Raw ProDOS and format-1 2MG disks can also be explicitly mounted
+        // on SmartPort. WOZ, DOS-order and NIB containers returned above.
+        143360 | 819200 if keep_smartport => Ok(0),
         819200 => Ok(2),
         143360 => Ok(3),
         // 455 ProDOS blocks have the same length as a NIB floppy. NIB
@@ -1279,7 +1283,15 @@ fn favorite_profile_slots(
                 } else {
                     input
                 };
-                let new = rule_for(target, input)?;
+                let new = if let Some(ext) = target_disk {
+                    let keep_smartport = declared.index == 0
+                        && declared.kind.eq_ignore_ascii_case("s")
+                        && matches!(drives.last(), Some((Some(0), _, _)))
+                        && (ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg"));
+                    apple_disk_rule(target, input, ext, keep_smartport)?
+                } else {
+                    rule_for(target, input)?
+                };
                 let kind = get("type").ok_or_else(|| {
                     DegaussError::malformed("favourite MGL", path, "missing file type".to_string())
                 })?;
@@ -1304,18 +1316,6 @@ fn favorite_profile_slots(
                     if source.rbf != target.rbf || source.setname != target.setname {
                         return Err(DegaussError::unsupported("selected launch core", "this explicit MGL uses a media slot that the selected family does not declare; launch it with its original core"));
                     }
-                    continue;
-                }
-                // A saved IIgs SmartPort disk can have the same geometry
-                // as a 3.5-inch floppy. Keep S0 when both profiles offer it.
-                if declared.index == 0
-                    && matches_slot(declared)
-                    && new.index == 2
-                    && target_disk.is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg")
-                    })
-                    && target.rule_for(input).is_some_and(matches_slot)
-                {
                     continue;
                 }
                 if let Some((_, mapped, inferred)) = drives.last_mut() {
@@ -3091,6 +3091,29 @@ mod tests {
         }
         check(&iigs, "Disk.nib", 232960, &[], 3);
         check(&iigs, "Disk.dsk", 232960, &[], 3);
+        let mut smartport = iigs.clone();
+        smartport.rbf = "_Computer/Custom".into();
+        smartport.launch.retain(|r| r.index == 0);
+        let saved_drive = |name: &str, slot| {
+            let saved = favorite_mgl(&smartport, &root.join(name)).unwrap().unwrap();
+            assert!(saved.contains(r#"type="s" index="0""#));
+            assert_eq!(
+                favorite_profile_slots(&saved, &root.join("Saved.mgl"), &smartport, &iigs, &iigs)
+                    .unwrap(),
+                saved.replace("index=\"0\"", &format!("index=\"{slot}\""))
+            );
+        };
+        // Both floppy sizes can be explicit SmartPort disks in legacy MGLs.
+        for size in [143360, 819200] {
+            check(
+                &iigs,
+                "Saved.po",
+                size,
+                &[],
+                if size == 143360 { 3 } else { 2 },
+            );
+            saved_drive("Saved.po", 0);
+        }
         for ext in ["po", "hdv", "iso", "img"] {
             check(&iigs, &format!("Volume.{ext}"), 5242880, &[], 0);
             check(&iigs, &format!("Small.{ext}"), 455 * 512, &[], 0);
@@ -3101,6 +3124,7 @@ mod tests {
         h[24] = 64;
         for (kind, len, slot) in [
             (0, 143360u32, 3),
+            (1, 143360, 3),
             (2, 232960, 3),
             (1, 232960, 0),
             (1, 819200, 2),
@@ -3109,29 +3133,17 @@ mod tests {
             h[12] = kind;
             h[28..32].copy_from_slice(&len.to_le_bytes());
             check(&iigs, "IIgs.2mg", 64 + u64::from(len), &h, slot);
+            saved_drive("IIgs.2mg", if kind == 1 { 0 } else { 3 });
         }
         h[28..32].copy_from_slice(&513u32.to_le_bytes());
         check(&iigs, "Partial.2mg", 64 + 513 + 512, &h, 0);
-        assert!(iigs_slot(&h, 64 + 512, "2mg").is_err());
-        assert!(iigs_slot(&[0; 128], 513, "po").is_err());
+        assert!(iigs_slot(&h, 64 + 512, "2mg", false).is_err());
+        assert!(iigs_slot(&[0; 128], 513, "po", false).is_err());
         h[20..24].copy_from_slice(&1600u32.to_le_bytes());
         h[28..32].fill(0);
         check(&iigs, "IIgs.2mg", 819264, &h, 2);
-        // Direct launch uses S2, but an explicitly saved SmartPort
-        // mount of the same ProDOS image must survive a profile switch.
-        let mut smartport = iigs.clone();
-        smartport.rbf = "_Computer/Custom".into();
-        smartport.launch.retain(|r| r.index == 0);
-        let saved = favorite_mgl(&smartport, &root.join("IIgs.2mg"))
-            .unwrap()
-            .unwrap();
-        assert!(saved.contains(r#"type="s" index="0""#));
-        assert_eq!(
-            favorite_profile_slots(&saved, &root.join("Saved.mgl"), &smartport, &iigs, &iigs)
-                .unwrap(),
-            saved
-        );
-        assert!(iigs_slot(&h, 150, "2mg").is_err());
+        saved_drive("IIgs.2mg", 0);
+        assert!(iigs_slot(&h, 150, "2mg", false).is_err());
         for (disk_type, index) in [(1, 3), (2, 2)] {
             let mut w = [0u8; 128];
             w[..4].copy_from_slice(b"WOZ2");
@@ -3139,6 +3151,8 @@ mod tests {
             w[16] = 60;
             w[21] = disk_type;
             check(&iigs, "IIgs.WOZ", 819200, &w, index);
+            check(&iigs, "Wrapped.po", 819200, &w, index);
+            saved_drive("Wrapped.po", index);
         }
         let mut old = iigs.clone();
         old.launch.retain(|r| r.index == 0);

@@ -105,7 +105,7 @@ index 6d05834..a911c22 100644
  				}
  				break;
 diff --git a/support/a2/iigs_disk.cpp b/support/a2/iigs_disk.cpp
-index 7b0bac6..bb92e40 100644
+index 7b0bac6..f0fdcde 100644
 --- a/support/a2/iigs_disk.cpp
 +++ b/support/a2/iigs_disk.cpp
 @@ -4,6 +4,8 @@
@@ -117,7 +117,7 @@ index 7b0bac6..bb92e40 100644
  
  #include "../../file_io.h"
  #include "../../user_io.h"
-@@ -20,18 +22,20 @@ static int        g_mode[16]    = {};
+@@ -20,18 +22,23 @@ static int        g_mode[16]    = {};
  static int64_t    g_hdr_off[16]  = {};
  static uint8_t   *g_woz[16]      = {};
  static size_t     g_woz_sz[16]   = {};
@@ -125,6 +125,9 @@ index 7b0bac6..bb92e40 100644
 +// Write permission for IIgs drives, including generic SmartPort images.
  static int        g_wb_ok[16]    = {};  // write-back supported (and file writable)
 +static bool       g_save_failed[16] = {};
++// A sector can straddle two incoming blocks. Report an incomplete track
++// only when its transfer ends, another track starts, or the disk is ejected.
++static int        g_pending_track[16] = {}; // track + 1, or 0 when complete
 +// Converted-floppy write-back descriptor (mode 1):
  static int        g_wb_kind[16]  = {};  // 1 = 3.5", 2 = 5.25"
  static int64_t    g_wb_off[16]   = {};  // header offset within the source file
@@ -143,7 +146,23 @@ index 7b0bac6..bb92e40 100644
  	return -1;
  }
  
-@@ -57,6 +61,7 @@ void iigs_unmount(int index)
+@@ -49,14 +56,23 @@ static void reject(const char *msg)
+ 	InfoMessage(msg, 5000, "Wrong disk for slot");
+ }
+ 
++static void end_incomplete_track(int index)
++{
++	if (!g_pending_track[index]) return;
++	g_pending_track[index] = 0;
++	InfoMessage("Floppy track could not be decoded. Changes not saved.", 5000, "Disk write failed");
++}
++
+ void iigs_unmount(int index)
+ {
+ 	if (index < 0 || index >= 16) return;
++	end_incomplete_track(index);
+ 	if (g_woz[index]) { free(g_woz[index]); g_woz[index] = NULL; }
+ 	g_woz_sz[index] = 0;
  	g_hdr_off[index] = 0;
  	g_mode[index] = 0;
  	g_wb_ok[index] = 0;
@@ -151,7 +170,7 @@ index 7b0bac6..bb92e40 100644
  	g_wb_kind[index] = 0;
  	g_wb_off[index] = 0;
  	g_wb_order[index] = 0;
-@@ -138,6 +143,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
+@@ -138,6 +154,27 @@ static uint8_t *build_woz(int kind, const char *ext, const uint8_t *raw, size_t
  	return woz;
  }
  
@@ -179,7 +198,7 @@ index 7b0bac6..bb92e40 100644
  int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  {
  	if (!iigs_is_core()) return IIGS_PASSTHRU;
-@@ -156,13 +182,26 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -156,27 +193,51 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	const char *dot = strrchr(name, '.');
  	const char *ext = dot ? dot + 1 : NULL;
  	int wt     = woz_disk_type(head, f->size);
@@ -206,9 +225,14 @@ index 7b0bac6..bb92e40 100644
 +			if (nib) { reject("NIB floppy detected. Use a 5.25\" drive."); return IIGS_REJECT; }
 +		}
  		if (wt > 0)   { reject("Hard-disk slot needs a ProDOS block image, not a WOZ floppy."); return IIGS_REJECT; }
- 		if (is_nib)   { reject("Hard-disk slot needs a ProDOS block image, not a .nib floppy."); return IIGS_REJECT; }
+-		if (is_nib)   { reject("Hard-disk slot needs a ProDOS block image, not a .nib floppy."); return IIGS_REJECT; }
++		if (is_nib && !is_2mg && !is_dc42) {
++			reject("Hard-disk slot needs a ProDOS block image, not a .nib floppy.");
++			return IIGS_REJECT;
++		}
  		if (is_2mg && m.format != 1) { reject("This 2MG is DOS/NIB order; not a ProDOS hard-disk image."); return IIGS_REJECT; }
-@@ -171,12 +210,20 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+ 		if (eqi(ext, "do")) { reject("DOS-order disk — load it in a 5.25\" drive, not a hard disk."); return IIGS_REJECT; }
+ 
  		int64_t off = 0;
  		if (is_2mg)       off = m.data_offset;
  		else if (is_dc42) off = 84;
@@ -232,7 +256,7 @@ index 7b0bac6..bb92e40 100644
  		printf("IIgs: HDD slot %d, header offset %lld, payload %lld bytes\n",
  		       index, (long long)off, (long long)f->size);
  		return IIGS_HANDLED;
-@@ -212,6 +259,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -212,6 +273,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  			return IIGS_HANDLED;
  		}
  
@@ -241,7 +265,7 @@ index 7b0bac6..bb92e40 100644
  		return IIGS_PASSTHRU;   // native WOZ on a real file: serve directly
  	}
  
-@@ -244,7 +293,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -244,7 +307,11 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	} else {
  		wb_ok = 1; if (kind == 2) wb_order = 0;                   // raw .po(800K) / .do / .dsk
  	}
@@ -254,7 +278,7 @@ index 7b0bac6..bb92e40 100644
  
  	size_t woz_sz = 0;
  	uint8_t *woz = build_woz(kind, ext, raw, raw_len, &woz_sz);
-@@ -265,21 +318,43 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
+@@ -265,21 +332,43 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
  	return IIGS_HANDLED;
  }
  
@@ -306,7 +330,7 @@ index 7b0bac6..bb92e40 100644
  	DisableIO();
  }
  
-@@ -291,10 +366,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -291,10 +380,19 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  	spi_block_read(chunk, user_io_get_width(), 512);
  	DisableIO();
  
@@ -329,13 +353,14 @@ index 7b0bac6..bb92e40 100644
  		return;
  	}
  
-@@ -302,23 +386,49 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -302,23 +400,53 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  	// supported) decode the affected track and persist it to the source image.
  	uint64_t off = lba * 512;
  	if (g_woz[disk] && off + 512 <= g_woz_sz[disk]) memcpy(g_woz[disk] + off, chunk, 512);
 -	if (!g_wb_ok[disk]) return;
  
  	int t = a2_woz_track_for_lba(g_woz[disk], g_woz_sz[disk], (uint32_t)lba);
++	if (g_pending_track[disk] && g_pending_track[disk] != t + 1) end_incomplete_track(disk);
  	if (t < 0) return;   // header block (TMAP/TRKS dir) — nothing to persist
  
 +	// A track arrives block by block. Never save stale sectors from a partial
@@ -344,9 +369,12 @@ index 7b0bac6..bb92e40 100644
 +		return a2_woz_track_for_lba(g_woz[disk], g_woz_sz[disk], (uint32_t)lba + 1) != t;
 +	};
 +	auto decoded = [&](int got, int expected) {
-+		if (got > 0 && got == expected) return true;
-+		if (last_block())
-+			InfoMessage("Floppy track could not be decoded. Changes not saved.", 5000, "Disk write failed");
++		if (got > 0 && got == expected) {
++			g_pending_track[disk] = 0;
++			return true;
++		}
++		g_pending_track[disk] = t + 1;
++		if (last_block()) end_incomplete_track(disk);
 +		return false;
 +	};
 +	auto save = [&](int64_t offset, uint8_t *data, int length) {
@@ -385,7 +413,7 @@ index 7b0bac6..bb92e40 100644
  			static const int D2P[16] = { 0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15 };
  			uint8_t out[A2_TRACK_SIZE];
  			const uint8_t *src = dsk + (size_t)t * A2_TRACK_SIZE;
-@@ -326,8 +436,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
+@@ -326,8 +454,7 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
  				for (int s = 0; s < 16; s++) memcpy(out + D2P[s] * 256, src + s * 256, 256);
  			else
  				memcpy(out, src, A2_TRACK_SIZE);
@@ -778,10 +806,10 @@ index 4116bc9..3311f17 100644
 +    subprocess.run([binary],cwd=folder,check=True)
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..99359fe
+index 0000000..1b12a92
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,446 @@
 +#!/usr/bin/env python3
 +"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
 +
@@ -1031,6 +1059,21 @@ index 0000000..99359fe
 +    std::vector<uint8_t> sized(A2_NIB_IMAGE_SIZE), blocks(454*512);
 +    std::vector<uint8_t> plain(A2_525_IMAGE_SIZE), mislabeled(A2_NIB_IMAGE_SIZE);
 +    a2_dsk_to_nib(mislabeled.data(),plain.data());
++    // The same explicit SmartPort path may hold a genuine NIB (reject)
++    // or a ProDOS container with an unusual file name (honour its header).
++    const char *legacy="legacy.nib";
++    FILE *legacy_file=fopen(legacy,"wb"); assert(legacy_file);
++    assert(fwrite(mislabeled.data(),1,mislabeled.size(),legacy_file)==mislabeled.size());
++    fclose(legacy_file);
++    assert(mount_disk(0,legacy,rw)==IIGS_REJECT);
++    eject(0);
++    std::vector<uint8_t> renamed(64+blocks.size());
++    assert(twomg_build(renamed.data(),renamed.size(),blocks.data(),blocks.size(),1)==renamed.size());
++    legacy_file=fopen(legacy,"wb"); assert(legacy_file);
++    assert(fwrite(renamed.data(),1,renamed.size(),legacy_file)==renamed.size());
++    fclose(legacy_file);
++    assert(mount_disk(0,legacy,rw)==IIGS_HANDLED && slots[0].size==(int64_t)blocks.size());
++    eject(0);
 +    FILE *mis=fopen("floppy.po","wb"); assert(mis);
 +    assert(fwrite(mislabeled.data(),1,mislabeled.size(),mis)==mislabeled.size()); fclose(mis);
 +    for (int slot:{0,1,7,8}) {
@@ -1152,7 +1195,15 @@ index 0000000..99359fe
 +        write_track(a,big,0,23,name);
 +        write_track(b,big,0,31,other);
 +        assert(!warnings && byte_at(name,0)==23 && byte_at(other,0)==31);
++        // Stop part way through track zero. Its first two blocks no longer
++        // decode as a complete track. Warn once on eject, not during transfer.
++        uint8_t interrupted[512]={};
++        transfer=interrupted;
++        iigs_write(b,&slots[b],3,0);
++        iigs_write(b,&slots[b],4,0);
++        assert(!warnings);
 +        eject(a);eject(b);
++        assert(warnings==1 && byte_at(other,0)==31);
 +        assert(mount_disk(b,alias,rw)==IIGS_HANDLED && rw);
 +        assert(mount_disk(a,name,rw)==IIGS_REJECT);
 +        eject(a);
@@ -1258,7 +1309,7 @@ index 0000000..da41e4e
 +                    "-", "-o", binary], input=source, text=True, check=True)
 +    subprocess.run([binary], check=True)
 diff --git a/user_io.cpp b/user_io.cpp
-index dbff7ad..fd1a864 100644
+index dbff7ad..4fd8503 100644
 --- a/user_io.cpp
 +++ b/user_io.cpp
 @@ -303,6 +303,14 @@ char is_archie()
@@ -1311,7 +1362,15 @@ index dbff7ad..fd1a864 100644
  				{
  					x86_config_load();
  					x86_init();
-@@ -2197,6 +2206,9 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+@@ -2125,6 +2134,7 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+ 	int img_type = 0; // disk image type (for C128 core): bit 0=dual sided, 1=raw GCR supported, 2=raw MFM supported, 3=high density
+ 
+ 	sd_image_cangrow[index] = (pre != 0);
++	if (sd_type[index] == SD_TYPE_IIGS && iigs_is_core()) iigs_unmount(index);
+ 	sd_type[index] = SD_TYPE_DEFAULT ;
+ 	if (len)
+ 	{
+@@ -2197,6 +2207,9 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
  					int r = iigs_mount(index, name, &sd_image[index], &iigs_w);
  					if (r == IIGS_REJECT)
  					{
@@ -1321,7 +1380,7 @@ index dbff7ad..fd1a864 100644
  						FileClose(&sd_image[index]);
  						ret = 0;
  					}
-@@ -2275,7 +2287,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+@@ -2275,7 +2288,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
  	DisableIO();
  
  	// notify core of possible sd image change
@@ -1334,7 +1393,7 @@ index dbff7ad..fd1a864 100644
  	return ret ? 1 : 0;
  }
  
-@@ -3077,7 +3093,7 @@ void user_io_send_buttons(char force)
+@@ -3077,7 +3094,7 @@ void user_io_send_buttons(char force)
  			if (is_neogeo_cd()) neocd_reset();
  			if (is_pce()) pcecd_reset();
  			if (is_saturn()) saturn_reset();
@@ -1343,7 +1402,7 @@ index dbff7ad..fd1a864 100644
  			if (is_uneon()) x86_ide_set();
  			if (is_st()) tos_reset(0);
  			if (is_3do()) p3do_reset();
-@@ -3254,7 +3270,7 @@ static void user_io_sd_poll()
+@@ -3254,7 +3271,7 @@ static void user_io_sd_poll()
  		else if ( sd_type[disk] == SD_TYPE_IIGS)
  		{
  			if (op == 2) iigs_write(disk, &sd_image[disk], lba, ack);
@@ -1352,7 +1411,7 @@ index dbff7ad..fd1a864 100644
  			else break;
  		}
  		else if ((blks == G64_BLOCK_COUNT_1541+1 || blks == G64_BLOCK_COUNT_1571+1) && sd_type[disk]==SD_TYPE_C64)
-@@ -3481,7 +3497,7 @@ void user_io_cd_service()
+@@ -3481,7 +3498,7 @@ void user_io_cd_service()
  {
  	static int busy = 0;
  	if (busy) return;
@@ -1361,7 +1420,7 @@ index dbff7ad..fd1a864 100644
  	busy = 1;
  	user_io_sd_poll();
  	if (is_megacd()) mcd_poll();
-@@ -3551,7 +3567,7 @@ void user_io_poll()
+@@ -3551,7 +3568,7 @@ void user_io_poll()
  	}
  
  	// sd card emulation
