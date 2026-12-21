@@ -1268,14 +1268,21 @@ fn favorite_profile_slots(
                 let Some(declared) = source.rule_for(input) else {
                     continue;
                 };
-                let detect_source = apple_disk_extension(source, input).is_some();
+                let source_disk = apple_disk_extension(source, input);
+                let detect_source = source_disk.is_some();
                 let target_disk = apple_disk_extension(target, input);
                 let detect_target = target_disk.is_some();
-                // Explicit IIgs companion drives are not primary floppy candidates.
-                // Keep the recorded slot for the collision check below.
+                // Only probe possible primary slots. A same-core MGL may explicitly
+                // mount a .dsk on SmartPort, outside the catalogue's floppy rules.
                 if same_iigs && (detect_source || detect_target) {
                     if let Some(&(Some(slot), _, _)) = drives.last() {
-                        if matches!(slot, 1 | 5..=8) && slot != declared.index {
+                        let possible_primary = source_disk.is_some_and(|ext| {
+                            source.launch.iter().any(|rule| {
+                                rule.index == slot
+                                    && rule.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+                            })
+                        });
+                        if slot != declared.index && !possible_primary {
                             continue;
                         }
                     }
@@ -2887,7 +2894,7 @@ mod tests {
     }
 
     #[test]
-    fn iigs_favourite_keeps_explicit_secondary_smartport_disks() {
+    fn iigs_favourite_keeps_explicit_smartport_disks() {
         let dir = std::env::temp_dir().join(crate::web::random_token().unwrap());
         std::fs::create_dir(&dir).unwrap();
         let saved = dir.join("Saved.mgl");
@@ -2899,7 +2906,7 @@ mod tests {
         let shipped = shipped_system("AppleIIGS", vec![dir.clone()]);
         let mut previous = shipped.clone();
         previous.launch.retain(|rule| rule.index != 2);
-        for slot in [1, 7, 8] {
+        for slot in [0, 1, 7, 8] {
             let xml = format!(
                 r#"<mistergamedescription><file type="s" index="{slot}" path="{}"/></mistergamedescription>"#,
                 disk.display()
