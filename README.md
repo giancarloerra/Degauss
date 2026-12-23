@@ -1161,6 +1161,9 @@ The stock MiSTer menu uses the core name saved in a favourite. If you switch
 between the old and new 100 MHz builds, or update the 70 MHz build alongside
 the old `MacPPC7300_OC`, re-add the favourite if the stock menu no longer
 opens the intended core.
+If you chose 70 MHz and plan to go back to Degauss 1.3.5, first set
+**System Launch Core** to **Automatic** and any 70 MHz game overrides to
+**Use System Setting**. The 1.3.5 catalogue doesn't recognise that choice.
 
 **Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
 `.sms`), tapes (`.wav`, `.bit`) and disks (`.sf7`) in `games/SC3000/`.

@@ -1642,7 +1642,7 @@ pub fn plan_with_selections(
             Some(rule) => rule_core(system, rule, menu_root)?,
             None => None,
         };
-        let (core, family) = match fixed {
+        let (mut core, family) = match fixed {
             Some(core) => (core, source_family.clone()),
             None => {
                 // Preserve the descriptor's slots, FM-8 identity and 70 MHz Mac
@@ -1682,6 +1682,9 @@ pub fn plan_with_selections(
                 )
             }
         };
+        if let (None, Some(reference)) = (selected_family, descriptor.rbf.as_deref()) {
+            crate::core_choices::preserve_mac_ppc_mgl(menu_root, reference, &mut core)?;
+        }
         if !crate::core_variants::needs_conversion(game, &core)?
             && !crate::favorites::has_home_relative_paths(game)?
             && source_family.launch == family.launch
@@ -2310,10 +2313,14 @@ mod tests {
         // Existing second-drive shortcuts keep their chosen hardware and
         // drive. Only the obsolete OC spelling needs a new handoff.
         let explicit = games.join("Second.mgl");
-        for (rbf, expected) in [
-            ("MacPPC7300", "MacPPC7300"),
-            ("MacPPC7300_OC", "MacPPC7300OC"),
+        for (rbf, expected, install_legacy) in [
+            ("MacPPC7300", "MacPPC7300", false),
+            ("MacPPC7300_OC", "MacPPC7300OC", false),
+            ("MacPPC7300_OC", "MacPPC7300_OC", true),
         ] {
+            if install_legacy {
+                std::fs::write(cores.join(legacy), b"previous 100 MHz").unwrap();
+            }
             let original = format!(
                 r#"<mistergamedescription><rbf>_Computer/{rbf}</rbf><file delay="1" type="s" index="1" path="{}"/></mistergamedescription>"#,
                 disk.display()
@@ -2333,7 +2340,6 @@ mod tests {
             assert!(xml.contains(r#"index="1""#));
             assert_eq!(std::fs::read_to_string(&explicit).unwrap(), original);
         }
-        std::fs::write(cores.join(legacy), b"previous 100 MHz").unwrap();
         check(&system, None, current);
         check(&system, Some("macppc7300-70"), regular);
         // With the old _OC present Main needs the exact 70 MHz filename.

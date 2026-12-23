@@ -243,6 +243,23 @@ fn native_rbf_winner(directory: &Path, prefix: &[u8]) -> Result<Option<Vec<u8>>>
     Ok(winner)
 }
 
+/// An existing 7300 MGL may deliberately name the older 100 MHz build.
+/// Only use the renamed spelling if Main can no longer open the original.
+pub(crate) fn preserve_mac_ppc_mgl(
+    root: &Path,
+    reference: &str,
+    core: &mut EffectiveCore,
+) -> Result<()> {
+    if core_variants::mac_ppc_oc(&core.rbf)
+        && core_variants::mac_ppc_oc(reference)
+        && !core.rbf.eq_ignore_ascii_case(reference)
+        && native_rbf_winner(&root.join("_Computer"), core_stem(reference).as_bytes())?.is_some()
+    {
+        reference.clone_into(&mut core.rbf);
+    }
+    Ok(())
+}
+
 /// N64 and Neo Geo Turbo can share their regular core's loose Main prefix.
 /// Sharp MZ, TK2000 and VideoBrain also need the installed build date for media support.
 /// Resolve these references without changing other families or pinned filenames.
