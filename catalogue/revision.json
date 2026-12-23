@@ -1,8 +1,8 @@
 {
-  "revision": 2026122001,
+  "revision": 2026122101,
   "format": 1,
-  "min_app": "1.3.5",
-  "bytes": 61082,
-  "sha256": "b0e465566fbd935fe52ba4d9d38a3a14d34c5a3f277dbdd6a090d543e6ece523",
-  "summary": "Nokia N-Gage and PC/AT 286; additional disk formats for Apple Lisa and Apple IIGS"
+  "min_app": "1.3.6",
+  "bytes": 61192,
+  "sha256": "b2ffe098aa06d4a62bb631a833b12dbd7c6368af20f04e20f4863719c46507ef",
+  "summary": "Power Macintosh 7300: support the 70 MHz core and the renamed 100 MHz core"
 }

@@ -3582,6 +3582,8 @@ fn menu_entries() -> Vec<String> {
 /// One speculative decode at a time. A changed folder or scroll direction
 /// invalidates its result without ever making the browsing frame wait.
 struct CoverPrefetchJob {
+    // Some for a screensaver job, with the smoothing mode it targets.
+    saver_smoothing: Option<bool>,
     path: PathBuf,
     folder: String,
     gallery: bool,
@@ -3615,6 +3617,7 @@ impl CoverPrefetchJob {
                 }
             })?;
         Ok(Self {
+            saver_smoothing: None,
             path,
             folder,
             gallery,
@@ -4401,6 +4404,9 @@ pub struct App {
     gallery_covers: CoverCache,
     /// Only the moving strip uses crop-to-fill artwork against black.
     saver_covers: CoverCache,
+    // Keep the Slint pixel buffers for pictures that remain on the strip.
+    saver_row_images: Vec<(PathBuf, slint::Image)>,
+    saver_row_smoothing: Option<bool>,
     ui: DegaussWindow,
     window: Rc<MinimalSoftwareWindow>,
     rows: Rc<VecModel<Row>>,
@@ -5210,6 +5216,8 @@ impl App {
             group_covers,
             gallery_covers,
             saver_covers,
+            saver_row_images: Vec::new(),
+            saver_row_smoothing: None,
             ui,
             window,
             rows,
@@ -5549,6 +5557,7 @@ impl App {
     }
 
     fn apply_geometry(&mut self) {
+        self.saver_row_images.clear();
         self.sync_up_level_entry();
         let portrait = portrait_dimensions(self.width, self.height);
         let mut geometry = Geometry::compute(
@@ -6665,6 +6674,8 @@ impl App {
     /// on whenever the queue runs dry.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn advance_saver(&mut self, now: Instant) {
+        let previous = self.saver_offset;
+        let before = self.saver_pool.len();
         let elapsed = now.duration_since(self.saver_stepped).as_secs_f32();
         self.saver_stepped = now;
         // A drift rather than a slide: fast enough to be moving, slow
@@ -6678,6 +6689,7 @@ impl App {
         // put anything new in it.
         let cell = self.saver_cell();
         let visible = (self.width as f32 / cell).ceil() as usize + 2;
+        let crossed = self.saver_offset >= cell;
         while cell > 0.0 && self.saver_offset >= cell && !self.saver_pool.is_empty() {
             if self.active_attract_mode()
                 && self.saver_queue.is_empty()
@@ -6704,7 +6716,18 @@ impl App {
                 self.refill_saver();
             }
         }
-        self.dirty = true;
+        // Keep the existing Slint rows for motion alone. A different centre
+        // picture can change the Attract Mode launch hint before a row exits.
+        let centre = |offset: f32| ((self.width as f32 * 0.5 + offset) / cell).floor();
+        if crossed
+            || before == 0
+            || before != self.saver_pool.len()
+            || (self.active_attract_mode() && centre(previous) != centre(self.saver_offset))
+        {
+            self.dirty = true;
+        } else if !self.dirty {
+            self.ui.set_saver_offset(self.saver_offset);
+        }
     }
 
     fn cancel_pending_saver_on_input(&mut self) {
@@ -8717,6 +8740,18 @@ impl App {
         }
     }
 
+    // The same path may be selected again before a read finishes. Do not
+    // let a pre-refresh image refill a cache we just invalidated.
+    fn cancel_cover_prefetch_under(&self, root: &Path) {
+        if let Some(job) = self
+            .cover_prefetch
+            .as_ref()
+            .filter(|job| job.path.starts_with(root))
+        {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn invalidate_decoded_pack_group(&mut self, group: &str) {
         let mut docs_roots = HashSet::new();
         for root in self.roots_of_group(group) {
@@ -8750,9 +8785,12 @@ impl App {
             }
         }
         for root in &artwork_roots {
+            self.cancel_cover_prefetch_under(root);
             self.covers.invalidate_under(root);
             self.gallery_covers.invalidate_under(root);
             self.saver_covers.invalidate_under(root);
+            self.saver_row_images
+                .retain(|(picture, _)| !picture.starts_with(root));
         }
         self.saver_pool.retain(|picture| {
             !artwork_roots
@@ -13306,6 +13344,7 @@ impl App {
             self.effective_logo(),
             self.effective_logo_opacity(),
         );
+        self.saver_row_images.clear();
         self.covers = self.fresh_cover_cache();
         self.group_covers = self.fresh_group_cover_cache();
         self.gallery_covers = self.fresh_gallery_cover_cache();
@@ -17310,6 +17349,7 @@ impl App {
     fn refresh_category_image(&mut self) {
         self.category_image_choices.clear();
         self.category_image_target = None;
+        self.saver_row_images.clear();
         self.covers = self.fresh_cover_cache();
         self.group_covers = self.fresh_group_cover_cache();
         self.reroll_category_art();
@@ -19211,6 +19251,7 @@ impl App {
         self.invalidate_artwork_provider_group(group);
         self.store_source_providers(providers);
         self.source_recovery_suppressed.remove(group);
+        self.saver_row_images.clear();
         self.covers = self.fresh_cover_cache();
         self.group_covers = self.fresh_group_cover_cache();
         self.gallery_covers = self.fresh_gallery_cover_cache();
@@ -20800,9 +20841,12 @@ impl App {
                         {
                             name = Some(system.name().to_string());
                             for path in &system.paths {
+                                self.cancel_cover_prefetch_under(path);
                                 self.covers.invalidate_under(path);
                                 self.gallery_covers.invalidate_under(path);
                                 self.saver_covers.invalidate_under(path);
+                                self.saver_row_images
+                                    .retain(|(picture, _)| !picture.starts_with(path));
                             }
                             if self.open_system.as_deref() == Some(id.as_str()) {
                                 self.opened_config = Some(system.to_config());
@@ -22427,10 +22471,90 @@ impl App {
         false
     }
 
+    /// Prepare at most two pictures beyond the current strip. Share the
+    /// browsing worker slot so only one speculative decode can run at a time.
+    fn poll_saver_cover_prefetch(&mut self, now: Instant) {
+        let active =
+            self.screen == Screen::Screensaver && !low_line_output(self.width, self.height);
+        let smoothing = self.image_smoothing();
+        let needed = (self.width as f32 / self.saver_cell()).ceil() as usize + 2;
+        if let Some(job) = self.cover_prefetch.as_ref() {
+            let relevant = active
+                && job.saver_smoothing == Some(smoothing)
+                && self
+                    .saver_pool
+                    .iter()
+                    .take(needed + 2)
+                    .any(|p| p.path == job.path);
+            if !relevant {
+                job.cancel.store(true, Ordering::Relaxed);
+            }
+            match job.result.try_recv() {
+                Ok(prepared) => {
+                    let job = self.cover_prefetch.take().expect("saver prefetch finished");
+                    if relevant && !job.cancel.load(Ordering::Relaxed) {
+                        let cache = if smoothing {
+                            &mut self.saver_covers
+                        } else {
+                            &mut self.covers
+                        };
+                        // Keep the current strip recent before adding a future image.
+                        for picture in self.saver_pool.iter().take(needed) {
+                            cache.touch(&picture.path);
+                        }
+                        cache.accept_prepared(job.path, job.spec, prepared);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.cover_prefetch = None,
+                Err(mpsc::TryRecvError::Empty) => return,
+            }
+        }
+        if !active || now < self.prefetch_next_at {
+            return;
+        }
+        let cache = if smoothing {
+            &mut self.saver_covers
+        } else {
+            self.covers.set_ground([0, 0, 0]);
+            &mut self.covers
+        };
+        let lookahead = cache.capacity().saturating_sub(needed).min(2);
+        let Some(path) = self
+            .saver_pool
+            .iter()
+            .skip(needed)
+            .take(lookahead)
+            .find(|picture| !cache.knows(&picture.path))
+            .map(|picture| picture.path.clone())
+        else {
+            return;
+        };
+        let spec = cache.spec();
+        match CoverPrefetchJob::start(path, String::new(), false, 1, spec, None) {
+            Ok(mut job) => {
+                job.saver_smoothing = Some(smoothing);
+                self.cover_prefetch = Some(job);
+            }
+            Err(error) => {
+                crate::note(&format!("saver art prefetch could not start: {error}"));
+                self.prefetch_next_at = now + Duration::from_secs(1);
+            }
+        }
+    }
+
     /// Use idle time to prepare nearby pictures on both sides, or cache hits
     /// while moving to prepare in the direction of travel. Never decode on
     /// the browsing frame.
     fn poll_cover_prefetch(&mut self, now: Instant) {
+        if self
+            .cover_prefetch
+            .as_ref()
+            .is_some_and(|job| job.saver_smoothing.is_some())
+            || (self.cover_prefetch.is_none() && self.screen == Screen::Screensaver)
+        {
+            self.poll_saver_cover_prefetch(now);
+            return;
+        }
         let moving = self.prefetch_scrolling
             && self.settled_since.is_some_and(|since| {
                 now.saturating_duration_since(since) < Duration::from_millis(250)
@@ -22730,6 +22854,9 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        if self.screen != Screen::Screensaver {
+            self.saver_row_images.clear();
+        }
         self.apply_start_folder_if_ready();
         self.show_deferred_art_placeholder();
         let (range, selected_in_window) = if self.screen == Screen::Context {
@@ -22795,15 +22922,35 @@ impl App {
                     let first = travelled as usize % count;
                     let sub = self.saver_offset - travelled * cell;
                     let needed = (self.width as f32 / cell).ceil() as usize + 2;
+                    let smoothing = self.image_smoothing();
+                    if self.saver_row_smoothing != Some(smoothing) {
+                        self.saver_row_images.clear();
+                        self.saver_row_smoothing = Some(smoothing);
+                    }
+                    let previous_images = std::mem::take(&mut self.saver_row_images);
+                    let mut next_images = Vec::with_capacity(needed);
                     for step in 0..needed {
                         let picture = self.saver_pool[(first + step) % count].clone();
-                        let image = if self.image_smoothing() {
+                        let image = if let Some((_, image)) = previous_images
+                            .iter()
+                            .find(|(path, _)| path == &picture.path)
+                        {
+                            if smoothing {
+                                self.saver_covers.touch(&picture.path);
+                            } else {
+                                self.covers.touch(&picture.path);
+                            }
+                            Some(image.clone())
+                        } else if smoothing {
                             self.saver_covers.get(&picture.path).map(to_image)
                         } else {
                             self.cover_for(&picture.path, None, false)
                         };
                         let (cover, has_cover) = match image {
-                            Some(image) => (image, true),
+                            Some(image) => {
+                                next_images.push((picture.path.clone(), image.clone()));
+                                (image, true)
+                            }
                             None => (slint::Image::default(), false),
                         };
                         rows.push(Row {
@@ -22815,6 +22962,8 @@ impl App {
                             value: SharedString::new(),
                         });
                     }
+                    self.saver_row_images = next_images;
+                    drop(previous_images);
                     if self.active_attract_mode() {
                         let center = ((self.width as f32 / 2.0 + sub) / cell).floor() as usize;
                         self.ui.set_saver_launchable(
@@ -22824,6 +22973,8 @@ impl App {
                     }
                     self.ui.set_saver_cell(cell);
                     self.ui.set_saver_offset(sub);
+                } else {
+                    self.saver_row_images.clear();
                 }
             }
             Screen::Browse => {
@@ -24723,6 +24874,7 @@ impl App {
         frames: u32,
     ) -> Result<BenchReport> {
         self.active_list_mut().go_first();
+        self.saver_row_images.clear();
         self.covers = self.fresh_cover_cache();
         self.group_covers = self.fresh_group_cover_cache();
         self.gallery_covers = self.fresh_gallery_cover_cache();

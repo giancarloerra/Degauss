@@ -177,6 +177,18 @@ pub(crate) fn same_core_identity(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
+/// The December 2026 overclocked build dropped the underscore. Neither
+/// alias includes a date: a pinned MGL still refers to that exact build.
+pub(crate) fn mac_ppc_oc(reference: &str) -> bool {
+    reference.eq_ignore_ascii_case("_Computer/MacPPC7300_OC")
+        || reference.eq_ignore_ascii_case("_Computer/MacPPC7300OC")
+}
+
+/// The undated 70 MHz reference can also match the old _OC build in Main.
+pub(crate) fn mac_ppc_regular(reference: &str) -> bool {
+    reference.eq_ignore_ascii_case("_Computer/MacPPC7300")
+}
+
 const ACORN_MEDIA_CORES: [(&str, &str); 2] = [
     ("AcornAtom", "AcornAtom_DualSDRAM"),
     ("AcornElectron", "AcornElectron_DualSDRAM"),
@@ -656,7 +668,7 @@ fn recognized_family(
             same_core_identity(configured, actual)
         });
     let generated_dated_media_core = rbf.follows_media_build
-        && undated_media_core(configured_stem)
+        && (undated_media_core(configured_stem) || mac_ppc_regular(&system.rbf))
         && Path::new(&rbf.value)
             .file_name()
             .and_then(|name| name.to_str())
@@ -666,6 +678,7 @@ fn recognized_family(
             })
         && Path::new(&rbf.value).parent() == Path::new(&system.rbf).parent();
     let standard_match = (rbf.value.eq_ignore_ascii_case(&system.rbf)
+        || (mac_ppc_oc(&system.rbf) && mac_ppc_oc(&rbf.value))
         || generated_dated_media_core
         || rule_match
         || crate::core_choices::is_unstable_reference(system, &rbf.value))

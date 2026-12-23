@@ -243,6 +243,23 @@ fn native_rbf_winner(directory: &Path, prefix: &[u8]) -> Result<Option<Vec<u8>>>
     Ok(winner)
 }
 
+/// An existing 7300 MGL may deliberately name the older 100 MHz build.
+/// Only use the renamed spelling if Main can no longer open the original.
+pub(crate) fn preserve_mac_ppc_mgl(
+    root: &Path,
+    reference: &str,
+    core: &mut EffectiveCore,
+) -> Result<()> {
+    if core_variants::mac_ppc_oc(&core.rbf)
+        && core_variants::mac_ppc_oc(reference)
+        && !core.rbf.eq_ignore_ascii_case(reference)
+        && native_rbf_winner(&root.join("_Computer"), core_stem(reference).as_bytes())?.is_some()
+    {
+        reference.clone_into(&mut core.rbf);
+    }
+    Ok(())
+}
+
 /// N64 and Neo Geo Turbo can share their regular core's loose Main prefix.
 /// Sharp MZ, TK2000 and VideoBrain also need the installed build date for media support.
 /// Resolve these references without changing other families or pinned filenames.
@@ -267,11 +284,15 @@ pub(crate) fn standard_reference_after(
     minimum: Option<&str>,
 ) -> Result<Option<String>> {
     let path = Path::new(reference);
+    let mac_oc = minimum.is_none() && core_variants::mac_ppc_oc(reference);
+    let mac_regular = minimum.is_none() && core_variants::mac_ppc_regular(reference);
     let Some(wanted) = path
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| {
             minimum.is_some()
+                || mac_oc
+                || mac_regular
                 || ["N64", "NeoGeo", "SharpMZ", "TK2000"]
                     .iter()
                     .any(|core| name.eq_ignore_ascii_case(core))
@@ -284,6 +305,7 @@ pub(crate) fn standard_reference_after(
     let entries = std::fs::read_dir(&directory)
         .map_err(|error| DegaussError::io("standard core directory", &directory, error))?;
     let mut latest: Option<PathBuf> = None;
+    let mut renamed_oc: Option<PathBuf> = None;
     let mut neogeo_turbo_collision = false;
     for entry in entries {
         let entry =
@@ -317,18 +339,27 @@ pub(crate) fn standard_reference_after(
             neogeo_turbo_collision |= metadata.is_file();
             continue;
         }
+        // Main matches a literal prefix. Prefer the renamed OC family on
+        // upgraded cards even though the legacy underscore sorts last.
+        let candidate = if mac_oc
+            && crate::systems::undated_core_stem(stem).eq_ignore_ascii_case("MacPPC7300OC")
+        {
+            &mut renamed_oc
+        } else {
+            &mut latest
+        };
         if metadata.is_file()
-            && latest
+            && candidate
                 .as_ref()
                 .is_none_or(|current| current.file_name() < actual.file_name())
         {
-            latest = Some(actual);
+            *candidate = Some(actual);
         }
     }
     if minimum.is_none() && wanted.eq_ignore_ascii_case("NeoGeo") && !neogeo_turbo_collision {
         return Ok(Some(reference.to_string()));
     }
-    let Some(actual) = latest else {
+    let Some(actual) = renamed_oc.or(latest) else {
         return Ok(None);
     };
     validate_native_choice(&actual)?;
@@ -336,7 +367,14 @@ pub(crate) fn standard_reference_after(
         actual.strip_prefix(root).unwrap().to_str().ok_or_else(|| {
             DegaussError::unsupported("standard core", "filename is not valid UTF-8")
         })?;
-    Ok(Some(selected[..selected.len() - 4].to_string()))
+    let selected = &selected[..selected.len() - 4];
+    if mac_oc || mac_regular {
+        let base = crate::systems::undated_core_stem(selected);
+        if native_reference_selects(root, base, selected)? {
+            return Ok(Some(base.to_string()));
+        }
+    }
+    Ok(Some(selected.to_string()))
 }
 
 fn first_installed_family(system: &SystemConfig, root: &Path) -> Result<SystemConfig> {

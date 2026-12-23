@@ -79,10 +79,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('DEGAUSS_NATIVE_SCRIPT_EXIT = 42', patch)
         self.assertIn('809893ddb8e3f7f40797579e0ed8178b03d558f8', build)
 
-    def test_ra_backend_pins_1180_source_and_checks_both_cd_io_hooks(self):
+    def test_ra_backend_pins_1190_source_and_checks_both_cd_io_hooks(self):
         build = (ROOT / 'scripts/build-ra-main.sh').read_text()
-        self.assertIn('source_pin=ecb68b761d0da9bd628a4b98b99ef3d6470c96c6\n', build)
-        self.assertIn('archive_sha=842924dc1c0f5662e5cb9f68327223ee26b6ea359e7b475865601c694a734c06\n', build)
+        self.assertIn('source_pin=c6c000836b2dfae02786e15a02b8a2839ec86d89\n', build)
+        self.assertIn('archive_sha=cb516396a60c5f8e550f0a0392b8befcd6dc1eef7432a490935ff1f44ae223d6\n', build)
         self.assertIn(' T __wrap_rc_evaluate_trigger$', build)
         self.assertIn(' T __wrap_rc_evaluate_lboard$', build)
         self.assertIn('cacert-2026-11-05.pem', build)

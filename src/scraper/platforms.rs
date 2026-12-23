@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+pub(super) const MAME: u32 = 75;
+
 /// Resolve an explicit user override first, then the reviewed built-in map.
 pub fn id_for(system: &str, overrides: &BTreeMap<String, u32>) -> Option<u32> {
     overrides
@@ -28,7 +30,7 @@ fn built_in(system: &str) -> Option<u32> {
         // ScreenScraper calls the shared Tandy MC-10 / Matra Alice family
         // "Alice" and lists Degauss's .c10 format for it.
         "AliceMC10" => 311,
-        "Arcade" => 75,
+        "Arcade" => MAME,
         "Arcadia" => 94,
         "Arduboy" => 263,
         "Atari2600" => 26,

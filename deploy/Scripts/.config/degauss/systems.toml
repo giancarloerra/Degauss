@@ -3523,6 +3523,11 @@ folders = ["MacPPC7300"]
 rbf = "_Computer/MacPPC7300_OC"
 extensions = ["hda", "vhd", "iso", "toast", "cue", "chd", "bin", "dsk", "img", "ima", "mgl"]
 
+[[systems.compatible_cores]]
+id = "macppc7300-70"
+label = "MacPPC7300 (70 MHz)"
+rbf = "_Computer/MacPPC7300"
+
 [[systems.launch]]
 extensions = ["hda", "vhd"]
 type = "s"
