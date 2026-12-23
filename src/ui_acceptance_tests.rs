@@ -9903,6 +9903,27 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
     );
     assert!(app.provider_job.is_none());
 
+    // A pack refresh can leave the same pathname in the next strip.
+    // The previous read still belongs to the invalidated artwork.
+    let path = artwork.join("Known.jpg");
+    let mut read = CoverPrefetchJob::start(
+        path.clone(),
+        String::new(),
+        false,
+        1,
+        app.saver_covers.spec(),
+        None,
+    )
+    .unwrap();
+    read.saver_smoothing = Some(true);
+    let cancelled = read.cancel.clone();
+    app.cover_prefetch = Some(read);
+    app.invalidate_decoded_pack_group(crate::artwork_pack::source_group("NES").unwrap());
+    assert!(app.saver_pool.is_empty());
+    app.refill_saver();
+    assert!(app.saver_pool.iter().any(|picture| picture.path == path));
+    assert!(cancelled.load(Ordering::Relaxed), "stale pack artwork read");
+
     // 10. A new process, the Artwork directory unlistable and a ROM gone:
     // opened on the state alone, with its Pack data.
     app.ui.hide().unwrap();

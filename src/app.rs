@@ -8740,6 +8740,18 @@ impl App {
         }
     }
 
+    // The same path may be selected again before a read finishes. Do not
+    // let a pre-refresh image refill a cache we just invalidated.
+    fn cancel_cover_prefetch_under(&self, root: &Path) {
+        if let Some(job) = self
+            .cover_prefetch
+            .as_ref()
+            .filter(|job| job.path.starts_with(root))
+        {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn invalidate_decoded_pack_group(&mut self, group: &str) {
         let mut docs_roots = HashSet::new();
         for root in self.roots_of_group(group) {
@@ -8773,6 +8785,7 @@ impl App {
             }
         }
         for root in &artwork_roots {
+            self.cancel_cover_prefetch_under(root);
             self.covers.invalidate_under(root);
             self.gallery_covers.invalidate_under(root);
             self.saver_covers.invalidate_under(root);
@@ -20828,15 +20841,7 @@ impl App {
                         {
                             name = Some(system.name().to_string());
                             for path in &system.paths {
-                                // A read begun before the scrape must not put
-                                // the old image back after invalidation.
-                                if let Some(job) = self
-                                    .cover_prefetch
-                                    .as_ref()
-                                    .filter(|job| job.path.starts_with(path))
-                                {
-                                    job.cancel.store(true, Ordering::Relaxed);
-                                }
+                                self.cancel_cover_prefetch_under(path);
                                 self.covers.invalidate_under(path);
                                 self.gallery_covers.invalidate_under(path);
                                 self.saver_covers.invalidate_under(path);

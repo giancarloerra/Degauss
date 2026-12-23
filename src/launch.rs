@@ -2366,7 +2366,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), text);
         assert!(resolve(&pinned).mgl.is_empty());
         std::fs::rename(cores.join(replacement), cores.join(regular)).unwrap();
+        // Rolling back the renamed 100 MHz core must not strand a Degauss
+        // favourite or rewrite its shared MGL behind the user's back.
+        let automatic =
+            favorite_mgl_with_selections(&system, &disk, &root, false, Some("standard"), None)
+                .unwrap()
+                .unwrap();
+        assert!(automatic.contains(">_Computer/MacPPC7300OC</rbf>"));
+        std::fs::write(&saved, &automatic).unwrap();
         std::fs::remove_file(cores.join(current)).unwrap();
+        assert!(resolve(&saved)
+            .mgl
+            .contains(">_Computer/MacPPC7300_OC</rbf>"));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), automatic);
         check(&system, None, legacy);
         check(&system, Some("macppc7300-70"), regular);
         std::fs::remove_file(cores.join(legacy)).unwrap();

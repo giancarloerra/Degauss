@@ -1157,9 +1157,10 @@ for game folders, supported media and required firmware.
 installed, including the older `MacPPC7300_OC` build. To use the 70 MHz core,
 choose **MacPPC7300 (70 MHz)** under **System Launch Core**.
 The [core author recommends 70 MHz if unsure](https://github.com/MiSTer-devel/MacPPC7300_MiSTer/blob/cf287a9306a616cee53ea24ac24bb4d499ad8f47/README.md#L69-L77).
-Degauss follows 70 MHz core updates for favourites it creates. If you add
-the old `MacPPC7300_OC` build or replace a dated 70 MHz build while both are
-installed, the stock MiSTer menu may need you to re-add the favourite.
+The stock MiSTer menu uses the core name saved in a favourite. If you switch
+between the old and new 100 MHz builds, or update the 70 MHz build alongside
+the old `MacPPC7300_OC`, re-add the favourite if the stock menu no longer
+opens the intended core.
 
 **Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
 `.sms`), tapes (`.wav`, `.bit`) and disks (`.sf7`) in `games/SC3000/`.
