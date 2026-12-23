@@ -1645,10 +1645,12 @@ pub fn plan_with_selections(
         let (core, family) = match fixed {
             Some(core) => (core, source_family.clone()),
             None => {
-                // Preserve the descriptor's slots and FM-8 machine identity
+                // Preserve the descriptor's slots, FM-8 identity and 70 MHz Mac
                 // unless another family or incompatible version was requested.
                 let family = if selected_family.is_none()
-                    && (source_family.launch != system.launch || uses_fm8_profile(&source_family))
+                    && (source_family.launch != system.launch
+                        || uses_fm8_profile(&source_family)
+                        || crate::core_variants::mac_ppc_regular(&source_family.rbf))
                     && match selected_version {
                         None | Some("standard") => true,
                         Some("ra") => {
@@ -1793,7 +1795,8 @@ pub fn favorite_mgl_with_selections(
     let build_sensitive = Path::new(&family.rbf)
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(crate::core_variants::undated_media_core);
+        .is_some_and(crate::core_variants::undated_media_core)
+        || crate::core_variants::mac_ppc_regular(&family.rbf);
     // Prefer an undated reference so a durable favourite survives core
     // updates. For build-gated media, only drop the date if native Main
     // would select the same build used to validate the media.
@@ -2254,6 +2257,120 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             }
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn macppc7300_uses_the_installed_spelling_for_launches_and_favourites() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-macppc-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let games = root.join("games/MacPPC7300");
+        let cores = root.join("_Computer");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::create_dir(&cores).unwrap();
+        let disk = games.join("Disk.hda");
+        std::fs::write(&disk, b"disk fixture").unwrap();
+        let system = shipped_system("MacPPC7300", vec![games.clone()]);
+        let handoff = root.join("handoff.mgl");
+        let legacy = "MacPPC7300_OC_20261113.rbf";
+        let regular = "MacPPC7300_20261220.rbf";
+        let current = "MacPPC7300OC_20261220.rbf";
+        let check = |source: &SystemConfig, family, expected: &str| {
+            let selected =
+                plan_with_selections(source, &disk, &handoff, &root, false, None, family).unwrap();
+            let favourite =
+                favorite_mgl_with_selections(source, &disk, &root, false, Some("standard"), family)
+                    .unwrap()
+                    .unwrap();
+            for xml in [selected.mgl, favourite] {
+                let doc = roxmltree::Document::parse(&xml).unwrap();
+                let reference = doc
+                    .descendants()
+                    .find(|n| n.has_tag_name("rbf"))
+                    .unwrap()
+                    .text()
+                    .unwrap();
+                let installed = format!("_Computer/{}", expected.strip_suffix(".rbf").unwrap());
+                assert!(
+                    crate::core_choices::native_reference_selects(&root, reference, &installed)
+                        .unwrap(),
+                    "{reference} must select {installed}"
+                );
+            }
+        };
+        std::fs::write(cores.join(current), b"100 MHz").unwrap();
+        check(&system, None, current);
+        let mut previous = system.clone();
+        previous.rbf = "_Computer/MacPPC7300_OC".into();
+        previous.compatible_cores.clear();
+        check(&previous, None, current);
+        std::fs::write(cores.join(regular), b"70 MHz").unwrap();
+        // Existing second-drive shortcuts keep their chosen hardware and
+        // drive. Only the obsolete OC spelling needs a new handoff.
+        let explicit = games.join("Second.mgl");
+        for (rbf, expected) in [
+            ("MacPPC7300", "MacPPC7300"),
+            ("MacPPC7300_OC", "MacPPC7300OC"),
+        ] {
+            let original = format!(
+                r#"<mistergamedescription><rbf>_Computer/{rbf}</rbf><file delay="1" type="s" index="1" path="{}"/></mistergamedescription>"#,
+                disk.display()
+            );
+            std::fs::write(&explicit, &original).unwrap();
+            let plan = plan_with_selections(&system, &explicit, &handoff, &root, false, None, None)
+                .unwrap();
+            let xml = if plan.mgl.is_empty() {
+                &original
+            } else {
+                &plan.mgl
+            };
+            assert!(
+                xml.contains(&format!("<rbf>_Computer/{expected}</rbf>")),
+                "{xml}"
+            );
+            assert!(xml.contains(r#"index="1""#));
+            assert_eq!(std::fs::read_to_string(&explicit).unwrap(), original);
+        }
+        std::fs::write(cores.join(legacy), b"previous 100 MHz").unwrap();
+        check(&system, None, current);
+        check(&system, Some("macppc7300-70"), regular);
+        // With the old _OC present Main needs the exact 70 MHz filename.
+        // Only generated favourites should follow its next dated build.
+        let saved = games.join("Saved.mgl");
+        let pinned = games.join("Pinned.mgl");
+        let text = favorite_mgl_with_selections(
+            &system,
+            &disk,
+            &root,
+            false,
+            Some("standard"),
+            Some("macppc7300-70"),
+        )
+        .unwrap()
+        .unwrap();
+        std::fs::write(&saved, &text).unwrap();
+        std::fs::write(&pinned, text.replace(r#" degauss-follow-core="1""#, "")).unwrap();
+        let replacement = "MacPPC7300_20261221.rbf";
+        std::fs::rename(cores.join(regular), cores.join(replacement)).unwrap();
+        let resolve = |path: &Path| {
+            plan_with_selections(&system, path, &handoff, &root, false, None, None).unwrap()
+        };
+        let updated = resolve(&saved);
+        assert!(
+            updated.mgl.contains(">_Computer/MacPPC7300_20261221</rbf>"),
+            "generated 70 MHz favourite must follow the replacement: {updated:?}"
+        );
+        assert!(updated.mgl.contains(r#"type="s" index="0""#));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), text);
+        assert!(resolve(&pinned).mgl.is_empty());
+        std::fs::rename(cores.join(replacement), cores.join(regular)).unwrap();
+        std::fs::remove_file(cores.join(current)).unwrap();
+        check(&system, None, legacy);
+        check(&system, Some("macppc7300-70"), regular);
+        std::fs::remove_file(cores.join(legacy)).unwrap();
+        check(&system, None, regular);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -1153,6 +1153,11 @@ IBM RS/6000 7248 and Power Macintosh 7300. On 1.3.2, [update the system catalogu
 to add these libraries. See the [system tracker](https://github.com/giancarloerra/Degauss/issues/204)
 for game folders, supported media and required firmware.
 
+**Power Macintosh 7300:** In 1.3.6, Automatic keeps the 100 MHz core when
+installed, including the older `MacPPC7300_OC` build. To use the 70 MHz core,
+choose **MacPPC7300 (70 MHz)** under **System Launch Core**.
+The [core author recommends 70 MHz if unsure](https://github.com/MiSTer-devel/MacPPC7300_MiSTer/blob/cf287a9306a616cee53ea24ac24bb4d499ad8f47/README.md#L69-L77).
+
 **Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
 `.sms`), tapes (`.wav`, `.bit`) and disks (`.sf7`) in `games/SC3000/`.
 Use the SC-3000 core from Update All. To open a tape, put your BASIC cartridge
@@ -1541,8 +1546,10 @@ Degauss releases include a separate RA Main that retains Frontend and the saved
 shortcut without being overwritten by the upstream RA updater. Select it in the
 RA Main profile as described in the [RA Main installation instructions](support/ra-main/README.md#installation-and-updates).
 If you already use `MiSTer_RA_Degauss`, update Degauss itself to get the new RA Main.
-Degauss 1.3.5 includes [RA Main 1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0),
-which lets CD reads continue during longer achievement checks.
+Degauss 1.3.6 includes [RA Main 1.19.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.19.0).
+For **Hardcore mode on Saturn, Sega 32X and Mega CD**, update the matching
+RetroAchievements cores too. Select the RA version of the core and set
+`hardcore=1` in `/media/fat/retroachievements.cfg`.
 It uses the same saved Frontend shortcut as normal Degauss Main. Unstable cores
 running under Degauss Main already have the Frontend menu and shortcut.
 
@@ -1738,6 +1745,10 @@ Mode on Home** adds an immediate launcher to the main browser, even when the idl
 screensaver and automatic Attract Mode are off.
 **Options → Shortcuts** can instead assign **Start Attract Mode** to a one-second
 button hold without enabling the Home entry.
+
+In 1.3.6 the screensaver and Attract Mode reuse pictures already on screen
+and preload upcoming artwork on higher-resolution displays. No settings need
+to change. CRT and HDMI Image Smoothing still control how artwork is scaled.
 
 ## Settings
 
@@ -2550,6 +2561,8 @@ is available only for an individual game, not folder, system or all-system jobs.
 With **ScreenScraper**, you can also replace the search title with `id:`
 and the game's ScreenScraper number. For example, enter `id:114416` for
 **M.U.L.E.** on Commodore 64. The game must match the selected system.
+In Arcade, this includes games ScreenScraper groups under MAME, such as
+**Batman** (Atari Classics, `id:40160`).
 Preview and confirm it as usual. This also works in Web Access.
 
 Use Search Manually when an automatic match was wrong. To correct existing

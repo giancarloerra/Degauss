@@ -8,8 +8,8 @@ if [[ $# -ne 1 || -e "$1" ]]; then
 fi
 mkdir -p "$1"
 build_root="$(cd "$1" && pwd)"
-source_pin=ecb68b761d0da9bd628a4b98b99ef3d6470c96c6
-archive_sha=842924dc1c0f5662e5cb9f68327223ee26b6ea359e7b475865601c694a734c06
+source_pin=c6c000836b2dfae02786e15a02b8a2839ec86d89
+archive_sha=cb516396a60c5f8e550f0a0392b8befcd6dc1eef7432a490935ff1f44ae223d6
 curl --fail --location --silent --show-error \
     "https://codeload.github.com/odelot/Main_MiSTer/tar.gz/${source_pin}" \
     -o "$build_root/upstream.tar.gz"

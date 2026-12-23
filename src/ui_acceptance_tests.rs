@@ -10954,6 +10954,96 @@ fn wait_for_attract_job(app: &mut App) {
     );
 }
 
+fn run_saver_art_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    fn finish_worker(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.cover_prefetch.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            app.poll_cover_prefetch(Instant::now());
+        }
+        assert!(app.cover_prefetch.is_none());
+    }
+    let root = root.join("saver-art");
+    std::fs::create_dir_all(&root).unwrap();
+    let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/logos/NES.png");
+    let pictures: Vec<_> = (0..7)
+        .map(|n| {
+            let path = root.join(format!("{n}.png"));
+            std::fs::copy(&original, &path).unwrap();
+            SaverPicture {
+                path,
+                caption: n.to_string(),
+                target: None,
+            }
+        })
+        .collect();
+    let mut app = unopened_fixture_app(&root, window, Settings::default());
+    app.leave_splash();
+    for (width, height, smooth) in [(352, 240, true), (640, 360, false), (640, 360, true)] {
+        app.screen = Screen::Screensaver;
+        app.saver_return = Screen::Browse;
+        app.width = width;
+        app.height = height;
+        app.settings.hdmi_smoothing = Some(smooth);
+        app.saver_pool = pictures.clone();
+        app.apply_geometry();
+        app.saver_offset = 2.4;
+        app.refresh();
+        app.prefetch_next_at = Instant::now();
+        app.poll_cover_prefetch(Instant::now());
+        assert_eq!(app.ui.get_saver_offset(), 2.4, "keep fractional motion");
+        assert_eq!(app.saver_covers.area_box().unwrap().fit, AreaFit::Cover);
+        if height == 240 {
+            assert!(
+                app.cover_prefetch.is_none(),
+                "low-line mode must not start another decode"
+            );
+            app.leave_screensaver();
+            continue;
+        }
+        assert_eq!(app.cover_prefetch.as_ref().unwrap().path, pictures[4].path);
+        finish_worker(&mut app);
+        let cache = if smooth {
+            &app.saver_covers
+        } else {
+            &app.covers
+        };
+        assert!(cache.knows(&pictures[4].path) && cache.knows(&pictures[5].path));
+        assert!(!cache.knows(&pictures[6].path), "limit lookahead to two");
+        let decoded = cache.stats.decoded;
+        let before = app.rows.row_data(1).unwrap().cover.to_rgb8().unwrap();
+        // Attract Mode refreshes its centre-game hint before a picture leaves.
+        app.refresh();
+        app.saver_pool.rotate_left(1);
+        app.refresh();
+        let after = app.rows.row_data(0).unwrap().cover.to_rgb8().unwrap();
+        assert_eq!(
+            before.as_bytes().as_ptr(),
+            after.as_bytes().as_ptr(),
+            "an image remaining on the strip must not be copied"
+        );
+        let cache = if smooth {
+            &app.saver_covers
+        } else {
+            &app.covers
+        };
+        assert_eq!(
+            cache.stats.decoded, decoded,
+            "incoming image already prepared"
+        );
+        app.poll_cover_prefetch(Instant::now());
+        assert_eq!(app.cover_prefetch.as_ref().unwrap().path, pictures[6].path);
+        app.leave_screensaver();
+        app.poll_cover_prefetch(Instant::now());
+        finish_worker(&mut app);
+        assert!(
+            !app.covers.knows(&pictures[6].path) && !app.saver_covers.knows(&pictures[6].path),
+            "a cancelled read must not be installed after exit"
+        );
+        assert!(app.saver_row_images.is_empty());
+    }
+}
+
 fn run_attract_mode_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     let root = root.join("attract-mode");
     let valid_image = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/logos/NES.png");
@@ -11206,6 +11296,28 @@ fn run_attract_mode_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
         };
         SAVER_POOL_MAX
     ];
+    // Moving an unchanged strip must not rebuild every Slint image.
+    // On the crossing frame, though, the strip must take its next title.
+    app.screen = Screen::Screensaver;
+    app.settings.screensaver_speed = None;
+    app.saver_offset = 0.0;
+    let elapsed = Duration::from_millis(100);
+    app.refresh();
+    assert!(!app.dirty);
+    let start = app.saver_stepped;
+    app.advance_saver(start + elapsed);
+    assert!(!app.dirty);
+    assert!((app.ui.get_saver_offset() - 2.4).abs() < 0.01);
+    app.dirty = true;
+    app.advance_saver(start + 2 * elapsed);
+    assert!(app.dirty, "motion must not clear another redraw");
+    app.refresh();
+    app.saver_offset = app.saver_cell() - 1.0;
+    app.advance_saver(start + 3 * elapsed);
+    assert!(app.dirty, "a strip change must rebuild the rows");
+    app.refresh();
+    app.screen = Screen::Browse;
+
     let now = Instant::now();
     app.settings.screensaver_speed = None;
     app.saver_offset = 0.0;
@@ -15877,6 +15989,7 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     run_metadata_filter_flow(&root, window.clone());
     run_last_played_flow(&root, window.clone());
     run_kiosk_flow(&root, window.clone());
+    run_saver_art_flow(&root, window.clone());
     run_attract_mode_flow(&root, window.clone());
     let mut app = fixture_app(&root, window.clone(), Settings::default());
     run_selected_controls_flow(&mut app);

@@ -43,12 +43,12 @@ the pinned backend and validate it before shipping another Degauss release.
 
 ## Sources and compatibility
 
-- [RA Main v1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0):
-  [`ecb68b761d0da9bd628a4b98b99ef3d6470c96c6`](https://github.com/odelot/Main_MiSTer/tree/ecb68b761d0da9bd628a4b98b99ef3d6470c96c6).
-  Long achievement checks now yield to CD reads on PSX, Saturn, Mega CD,
-  PC Engine CD and Neo Geo CD.
+- [RA Main v1.19.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.19.0):
+  [`c6c000836b2dfae02786e15a02b8a2839ec86d89`](https://github.com/odelot/Main_MiSTer/tree/c6c000836b2dfae02786e15a02b8a2839ec86d89).
+  Hardcore mode on Saturn, Sega 32X and Mega CD requires the matching
+  RetroAchievements cores. Update those cores as well as Degauss.
 - Source archive SHA-256:
-  `842924dc1c0f5662e5cb9f68327223ee26b6ea359e7b475865601c694a734c06`.
+  `cb516396a60c5f8e550f0a0392b8befcd6dc1eef7432a490935ff1f44ae223d6`.
 - Degauss integration base: commit `809893ddb8e3f7f40797579e0ed8178b03d558f8`
   from https://github.com/giancarloerra/Degauss-Main.
   The patch omits its unrelated input.cpp blank-line removal.

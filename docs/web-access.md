@@ -290,7 +290,9 @@ Commands reject unknown fields.
   Only already captured controllers can be edited; hardware capture stays native.
 - **Manual search:** send a title as the `term` in `scraper-search`. With
   ScreenScraper, `id:114416` looks up M.U.L.E. for Commodore 64 directly.
-  The result must belong to the selected game's system. Preview and save
+  The result must belong to the selected game's system. For Arcade this
+  includes MAME child systems, such as Atari Classics (`id:40160` for Batman).
+  Preview and save
   the match as for a title search. Libretro still uses titles.
 - **Scraper settings:** edit the typed `values` returned by `scraper-settings`.
   Credentials are never returned. A new ScreenScraper password requires explicit

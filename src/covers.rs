@@ -452,6 +452,88 @@ fn scale_to_box_area_fit(
             ((source.height as f64 * scale).ceil() as u32).max(max_height),
         ),
     };
+    scale_area_exact(source, width, height)
+}
+
+/// The same area filter, with caller-selected integer output dimensions.
+/// A 32-bit accumulator covers ordinary artwork, including the rounding
+/// offset. Keep the wide implementation for exceptionally large sources.
+fn scale_area_exact(source: &RgbImage, width: u32, height: u32) -> RgbImage {
+    let denominator = u64::from(source.width) * u64::from(source.height);
+    if denominator == 0
+        || denominator > u64::from(u32::MAX / 256)
+        || width > source.width
+        || height > source.height
+    {
+        return scale_area_exact_wide(source, width, height);
+    }
+    let denominator = denominator as u32;
+    let reciprocal = (1u64 << 32) / u64::from(denominator);
+    let columns: Vec<AreaSpan> = (0..width)
+        .map(|x| AreaSpan::new(x, source.width, width))
+        .collect();
+    let mut horizontal = vec![[0u32; 3]; width as usize];
+    let mut sums = vec![[0u32; 3]; width as usize];
+    let mut rgb = vec![0u8; width as usize * height as usize * 3];
+    let mut last_source_row = None;
+    let stride = source.width as usize * 3;
+
+    for y in 0..height {
+        let row = AreaSpan::new(y, source.height, height);
+        sums.fill([0; 3]);
+        for sy in row.first..=row.last {
+            // Adjacent destination rows can share their boundary source
+            // row. Filter it horizontally just once, without rounding.
+            if last_source_row != Some(sy) {
+                let pixels = &source.rgb[sy as usize * stride..(sy as usize + 1) * stride];
+                for (column, sum) in columns.iter().zip(horizontal.iter_mut()) {
+                    let first = column.first as usize * 3;
+                    let last = column.last as usize * 3;
+                    let mut r = u32::from(pixels[first]) * column.first_weight;
+                    let mut g = u32::from(pixels[first + 1]) * column.first_weight;
+                    let mut b = u32::from(pixels[first + 2]) * column.first_weight;
+                    if first != last {
+                        r += u32::from(pixels[last]) * column.last_weight;
+                        g += u32::from(pixels[last + 1]) * column.last_weight;
+                        b += u32::from(pixels[last + 2]) * column.last_weight;
+                        let interior = &pixels[first + 3..last];
+                        let mut middle = [0u32; 3];
+                        for pixel in interior.as_chunks::<3>().0 {
+                            middle[0] += u32::from(pixel[0]);
+                            middle[1] += u32::from(pixel[1]);
+                            middle[2] += u32::from(pixel[2]);
+                        }
+                        r += middle[0] * column.middle_weight;
+                        g += middle[1] * column.middle_weight;
+                        b += middle[2] * column.middle_weight;
+                    }
+                    *sum = [r, g, b];
+                }
+                last_source_row = Some(sy);
+            }
+            let weight = row.weight(sy) as u32;
+            for (sum, filtered) in sums.iter_mut().zip(horizontal.iter()) {
+                sum[0] += filtered[0] * weight;
+                sum[1] += filtered[1] * weight;
+                sum[2] += filtered[2] * weight;
+            }
+        }
+        let start = y as usize * width as usize * 3;
+        let dest = &mut rgb[start..start + width as usize * 3];
+        for (pixel, sum) in dest.as_chunks_mut::<3>().0.iter_mut().zip(&sums) {
+            for channel in 0..3 {
+                let rounded = sum[channel] + denominator / 2;
+                // ARMv7 has no cheap integer divide. The reciprocal is
+                // rounded down, so the estimate can be at most one low.
+                let q = ((u64::from(rounded) * reciprocal) >> 32) as u32;
+                pixel[channel] = (q + u32::from(rounded - q * denominator >= denominator)) as u8;
+            }
+        }
+    }
+    RgbImage { width, height, rgb }
+}
+
+fn scale_area_exact_wide(source: &RgbImage, width: u32, height: u32) -> RgbImage {
     let mut out = vec![0u8; (width * height * 3) as usize];
     let denominator = u64::from(source.width) * u64::from(source.height);
     let columns: Vec<AreaSpan> = (0..width)
@@ -1288,6 +1370,30 @@ mod tests {
         let original = scale_to_fit(&source, 320);
         assert_eq!((original.width, original.height), (320, 320));
         assert_eq!(source.width, 640);
+    }
+
+    #[test]
+    fn fast_area_scaling_matches_wide_accumulators() {
+        for (sw, sh, dw, dh) in [
+            (1, 1, 1, 1),
+            (3, 5, 2, 3),
+            (17, 7, 1, 1),
+            (17, 7, 16, 6),
+            (19, 13, 19, 7),
+            (19, 13, 7, 13),
+            (257, 191, 97, 71),
+            (1280, 960, 960, 720),
+        ] {
+            let rgb = (0..sw * sh * 3)
+                .map(|i| (i * 13 + i / 7 * 19) as u8)
+                .collect();
+            let source = RgbImage::new(sw, sh, rgb).unwrap();
+            assert_eq!(
+                scale_area_exact(&source, dw, dh),
+                scale_area_exact_wide(&source, dw, dh),
+                "{sw}x{sh} -> {dw}x{dh}"
+            );
+        }
     }
 
     #[test]

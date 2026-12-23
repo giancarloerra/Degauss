@@ -1514,6 +1514,7 @@ struct Parsed {
 struct RawGame {
     id: String,
     system_id: Option<u32>,
+    system_parent_id: Option<u32>,
     not_game: bool,
     names: Vec<(String, String)>,
     descriptions: Vec<(String, String)>,
@@ -1641,6 +1642,8 @@ fn parse_response(
                     if let Some(raw) = game.as_mut() {
                         raw.system_id =
                             attribute_value(&attributes, "id").and_then(|id| id.parse().ok());
+                        raw.system_parent_id =
+                            attribute_value(&attributes, "parentid").and_then(|id| id.parse().ok());
                     }
                 }
                 let wanted = if parent == Some("ssuser") {
@@ -1783,7 +1786,12 @@ fn parse_response(
                             if game.id.parse::<u32>() != Ok(id) || game.system_id.is_none() {
                                 return Err(Error::new(ErrorKind::MalformedResponse, "ScreenScraper did not confirm the requested game and system IDs"));
                             }
-                            if game.system_id != Some(system) {
+                            // Arcade titles may be catalogued under a manufacturer
+                            // such as Atari Classics, with MAME as its parent.
+                            let arcade_child = system == super::platforms::MAME
+                                && game.system_parent_id == Some(system)
+                                && game.system_id != Some(0);
+                            if game.system_id != Some(system) && !arcade_child {
                                 return Err(Error::new(
                                     ErrorKind::NotFound,
                                     "That game ID belongs to another system",
@@ -3095,6 +3103,57 @@ mod tests {
         let automatic = client.by_name(3, "Adventure").unwrap();
         assert_eq!(automatic.lookup, Lookup::NotFound);
         assert_eq!(automatic.alternatives.len(), 2);
+    }
+
+    #[test]
+    fn manual_arcade_id_accepts_only_the_game_or_its_declared_mame_child() {
+        let lookup = |system, id, element: &str| {
+            let body = format!("<Data><jeu id='40160'>{element}<noms><nom region='wor'>Batman</nom></noms></jeu></Data>");
+            client(HttpResponse {
+                status: 200,
+                content_type: Some("application/xml".into()),
+                body: body.into_bytes(),
+            })
+            .search(system, SearchTerm::Id(id))
+        };
+        let atari = "<systeme id='160' parentid='75'>Atari Classics</systeme>";
+        assert_eq!(
+            lookup(75, 40160, atari).unwrap().alternatives[0].name,
+            "Batman"
+        );
+        assert_eq!(lookup(160, 40160, atari).unwrap().alternatives.len(), 1);
+        assert_eq!(
+            lookup(75, 40160, "<systeme id='75'/>")
+                .unwrap()
+                .alternatives
+                .len(),
+            1
+        );
+        assert_eq!(
+            lookup(75, 40161, atari).unwrap_err().kind,
+            ErrorKind::MalformedResponse
+        );
+        for (system, element) in [
+            (75, "<systeme id='160'/>"),
+            (75, "<systeme id='160' parentid='3'/>"),
+            (75, "<systeme id='0' parentid='75'/>"),
+            (
+                75,
+                "<systeme id='3'/><rom><systeme id='160' parentid='75'/></rom>",
+            ),
+            (66, "<systeme id='160' parentid='66'/>"),
+        ] {
+            assert_eq!(
+                lookup(system, 40160, element).unwrap_err().kind,
+                ErrorKind::NotFound
+            );
+        }
+        assert_eq!(
+            lookup(75, 40160, "<systeme parentid='75'/>")
+                .unwrap_err()
+                .kind,
+            ErrorKind::MalformedResponse
+        );
     }
 
     #[test]
