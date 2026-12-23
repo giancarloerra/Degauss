@@ -6266,6 +6266,23 @@ fn run_scraper_cache_refresh_flow(root: &Path, window: Rc<MinimalSoftwareWindow>
     finish(&mut app);
     assert_eq!(app.scraper_progress.system_errors, 0, "refresh is reusable");
 
+    // Web Access can start Attract Mode while a different system refreshes.
+    // A read of the replaced artwork must not refill the just-cleared cache.
+    let opened = app.open_system.take();
+    for (path, stale) in [(image.clone(), true), (assets.join("NES.png"), false)] {
+        begin(&mut app);
+        let mut read =
+            CoverPrefetchJob::start(path, String::new(), false, 1, app.saver_covers.spec(), None)
+                .unwrap();
+        read.saver_smoothing = Some(true);
+        let cancelled = read.cancel.clone();
+        app.cover_prefetch = Some(read);
+        finish(&mut app);
+        assert_eq!(app.scraper_progress.system_errors, 0);
+        assert_eq!(cancelled.load(Ordering::Relaxed), stale, "refresh scope");
+    }
+    app.open_system = opened;
+
     // A member the refresh leaves out is the scrape's last problem, named
     // by the system, the archive and the reason the way a rebuild names
     // it, and written to the log. The list was replaced, so it is not a

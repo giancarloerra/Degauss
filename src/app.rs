@@ -20828,6 +20828,15 @@ impl App {
                         {
                             name = Some(system.name().to_string());
                             for path in &system.paths {
+                                // A read begun before the scrape must not put
+                                // the old image back after invalidation.
+                                if let Some(job) = self
+                                    .cover_prefetch
+                                    .as_ref()
+                                    .filter(|job| job.path.starts_with(path))
+                                {
+                                    job.cancel.store(true, Ordering::Relaxed);
+                                }
                                 self.covers.invalidate_under(path);
                                 self.gallery_covers.invalidate_under(path);
                                 self.saver_covers.invalidate_under(path);
