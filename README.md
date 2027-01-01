@@ -1394,7 +1394,7 @@ Existing MGL launchers are passed through unchanged.
 Existing gamelists provide artwork and metadata normally. These new system IDs
 do not yet have built-in ScreenScraper platform mappings.
 
-SE/30, IIcx and NeXT Color `.img` files, and Apple III `.po`/`.2mg` files, can
+IIcx and NeXT Color `.img` files, and Apple III `.po`/`.2mg` files, can
 represent different kinds of disk. Use an existing MGL with the correct mount
 slot for these images; Degauss does not list them directly or guess the slot.
 The MGL remains usable from Degauss, Favourites and Last Played.

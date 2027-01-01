@@ -766,7 +766,7 @@ index ddb0aa3..1e62304 100644
  	return &mgl;
  }
 diff --git a/support/saturn/saturn.cpp b/support/saturn/saturn.cpp
-index 9b3853a..32688d3 100644
+index 9b3853a..d98937a 100644
 --- a/support/saturn/saturn.cpp
 +++ b/support/saturn/saturn.cpp
 @@ -10,6 +10,7 @@
@@ -777,7 +777,7 @@ index 9b3853a..32688d3 100644
  
  static int need_reset = 0;
  uint32_t saturn_frame_cnt = 0;
-@@ -153,6 +154,44 @@ static int saturn_load_rom(const char *basename, const char *name, int sub_index
+@@ -153,6 +154,50 @@ static int saturn_load_rom(const char *basename, const char *name, int sub_index
  	return 0;
  }
  
@@ -799,15 +799,21 @@ index 9b3853a..32688d3 100644
 +			if (!FileExists(path, 0)) continue;
 +		}
 +
-+		fileTextReader reader = {};
-+		if (!FileOpenTextReader(&reader, path))
++		// A partial override must not select the standard cartridge instead.
++		fileTYPE db;
++		fileTextReader reader;
++		if (FileOpen(&db, path) && db.size >= 0 && db.size <= INT32_MAX)
 +		{
-+			// Main's text reader also returns false for a zero-byte file.
-+			fileTYPE overrides;
-+			if (database == databases[0] && FileOpen(&overrides, path) && !overrides.size) continue;
++			if (!db.size && database == databases[0]) continue;
++			reader.size = db.size;
++			reader.buffer = (char *)calloc(reader.size + 1, 1);
++		}
++		if (!reader.buffer || !db.size || FileReadAdv(&db, reader.buffer, (int)db.size) != db.size)
++		{
 +			printf("Saturn: RAM cart database could not be read: %s\n", path);
 +			return SATURN_RAM_CART_NONE;
 +		}
++		reader.pos = reader.buffer;
 +		uint32_t type;
 +		while (const char *line = FileReadLine(&reader))
 +		{
@@ -822,7 +828,7 @@ index 9b3853a..32688d3 100644
  void saturn_set_image(int num, const char *filename)
  {
  	static char last_dir[1024] = {};
-@@ -192,6 +231,8 @@ void saturn_set_image(int num, const char *filename)
+@@ -192,6 +237,8 @@ void saturn_set_image(int num, const char *filename)
  
  	satcdd.wwf_hack = false;
  	satcdd.roadrash_hack = false;
@@ -831,7 +837,7 @@ index 9b3853a..32688d3 100644
  	if (strlen(filename))
  	{
  		if (satcdd.Load(filename) > 0)
-@@ -205,11 +246,10 @@ void saturn_set_image(int num, const char *filename)
+@@ -205,11 +252,10 @@ void saturn_set_image(int num, const char *filename)
  				//cheats_init(filename, 0);
  			}
  
@@ -846,7 +852,7 @@ index 9b3853a..32688d3 100644
  				if (!strncmp(id,"T-8126H",7) ||
  					!strncmp(id, "T-8120G", 7) ||
  					!strncmp(id, "T-8112H", 7) ||
-@@ -232,6 +272,14 @@ void saturn_set_image(int num, const char *filename)
+@@ -232,6 +278,14 @@ void saturn_set_image(int num, const char *filename)
  		}
  	}
  
@@ -1164,10 +1170,10 @@ index 4116bc9..d770730 100644
 +    subprocess.run([binary],cwd=folder,check=True)
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..928869c
+index 0000000..166182b
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,623 @@
 +#!/usr/bin/env python3
 +"""Check IIgs, PC/AT, Laserdisc and Saturn media routing in the bundled RA Main."""
 +
@@ -1251,8 +1257,10 @@ index 0000000..928869c
 +    return 1;
 +}
 +static bool fail_read;
++static bool short_read;
 +int FileReadAdv(fileTYPE *f,void *b,int len,int) {
 +    if (fail_read) { fail_read=false; return 0; }
++    if (short_read) { short_read=false; len=8; }
 +    return fread(b,1,len,f->filp);
 +}
 +TEXT_READER
@@ -1309,6 +1317,8 @@ index 0000000..928869c
 +    check("games/Saturn/G.chd","T-3105G",2);
 +    fail_read=true;
 +    check("games/Saturn/Unreadable.chd","T-3105G",0);
++    short_read=true;
++    check("games/Saturn/Truncated.chd","T-3111G",0);
 +    sends=0; saturn_set_image(0,"");
 +    assert(sends==1 && addr==0x100 && size==2 && !sent[0] && sent[1]==0xA1);
 +}
