@@ -79,6 +79,9 @@ a different slot number continue to work without edits or a library rebuild.
 
 The `media.patch` brings PC/AT 286 disk handling, the additional Apple IIGS
 drives and the shadow mask whitespace check into line with Standard Main.
+For Laserdisc Games only, RA Main also queues the MRA's named `.dlv` file
+once on S0. Use the filename specified by the MRA in `games/LaserdiscGames/`,
+for example `DragonsLair.dlv` for Dragon's Lair.
 
 The `crt-only.patch` implements the same `degauss_crt_only` option as Standard
 Main, while leaving RetroAchievements Main's normal HDMI reconnect and
@@ -119,6 +122,19 @@ under `[Menu]`, using a progressive custom modeline independently of HDMI's
 Unstable cores using Degauss Main already use that integration. This build is
 needed for an RA Main executable selected through an RA profile. It does not
 modify any FPGA core.
+
+### Saturn RAM cartridges
+
+On a Saturn core with **Cartridge → Auto**, RA Main uses the product ID
+from the CUE or CHD disc header. A matching line in
+`games/Saturn/saturn_ramcart_user.txt` takes priority. The standard list is
+`games/Saturn/saturn_ramcart.txt` or, when that file is absent, the
+[Distribution copy](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/eee283904369c3fd3cbbbcb59a618cd736cd52d3/docs/Saturn/saturn_ramcart.txt)
+in `docs/Saturn`. A user entry such as `T-3105G 1M` selects 1 MiB.
+Use `4M` for 4 MiB or `NONE` for no automatic RAM cartridge.
+The disc still mounts on S0. Updating RA Main does not change the FPGA core:
+[RA Saturn v1.0](https://github.com/odelot/Saturn_MiSTer/blob/v1.0/Saturn.sv#L295)
+still requires manual cartridge selection.
 
 ## Build and validation
 

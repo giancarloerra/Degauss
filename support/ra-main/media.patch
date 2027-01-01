@@ -681,6 +681,299 @@ index 53ab2a1..9bec115 100644
  int  a2_nib_to_dsk(uint8_t *dsk, const uint8_t *nib);   // 1 if all tracks parsed
  
  // ---- 5.25" "easy WOZ" (DOS-order DSK <-> WOZ2) ----
+diff --git a/support/arcade/mra_loader.cpp b/support/arcade/mra_loader.cpp
+index ddb0aa3..1e62304 100644
+--- a/support/arcade/mra_loader.cpp
++++ b/support/arcade/mra_loader.cpp
+@@ -1330,7 +1330,8 @@ static mgl_struct mgl = {};
+ 
+ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const int n, SAX_Data* sd)
+ {
+-	(void)sd;
++	const bool disc = *static_cast<const bool *>(sd->user);
++	const char *description = disc ? "misterromdescription" : "mistergamedescription";
+ 
+ 	static int inside_mgl = 0;
+ 	switch (evt)
+@@ -1340,9 +1341,11 @@ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const in
+ 		break;
+ 
+ 	case XML_EVENT_START_NODE:
+-		if (!strcasecmp(node->tag, "mistergamedescription")) inside_mgl = 1;
++		if (!strcasecmp(node->tag, description)) inside_mgl = 1;
+ 		else if (inside_mgl && mgl.count < (int)(sizeof(mgl.item) / sizeof(mgl.item[0])))
+ 		{
++			// Laserdisc Games must mount its disc only once, through the normal S0 path.
++			if (disc && mgl.count) break;
+ 			if (!strcasecmp(node->tag, "file"))
+ 			{
+ 				mgl.item[mgl.count].action = MGL_ACTION_LOAD;
+@@ -1361,7 +1364,7 @@ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const in
+ 							mgl.item[mgl.count].type = 'S';
+ 							mgl.item[mgl.count].valid |= 0x2;
+ 						}
+-						else if (!strcasecmp(node->attributes[i].value, "f"))
++						else if (!disc && !strcasecmp(node->attributes[i].value, "f"))
+ 						{
+ 							mgl.item[mgl.count].type = 'F';
+ 							mgl.item[mgl.count].valid |= 0x2;
+@@ -1369,11 +1372,19 @@ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const in
+ 					}
+ 					else if (!strcasecmp(node->attributes[i].name, "index"))
+ 					{
++						if (disc && strcmp(node->attributes[i].value, "0")) continue;
+ 						mgl.item[mgl.count].index = strtoul(node->attributes[i].value, NULL, 0);
+ 						mgl.item[mgl.count].valid |= 0x4;
+ 					}
+ 					else if (!strcasecmp(node->attributes[i].name, "path"))
+ 					{
++						if (disc)
++						{
++							const char *name = node->attributes[i].value;
++							size_t len = strlen(name);
++							if (len <= 4 || len >= sizeof(mgl.item[0].path) || strpbrk(name, "/\\") ||
++								strcasecmp(name + len - 4, ".dlv")) continue;
++						}
+ 						snprintf(mgl.item[mgl.count].path, sizeof(mgl.item[mgl.count].path), "%s", node->attributes[i].value);
+ 						mgl.item[mgl.count].valid |= 0x8;
+ 					}
+@@ -1391,7 +1402,7 @@ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const in
+ 					mgl.item[mgl.count].valid = 0;
+ 				}
+ 			}
+-			else if (!strcasecmp(node->tag, "reset"))
++			else if (!disc && !strcasecmp(node->tag, "reset"))
+ 			{
+ 				mgl.item[mgl.count].action = MGL_ACTION_RESET;
+ 
+@@ -1418,7 +1429,7 @@ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const in
+ 		break;
+ 
+ 	case XML_EVENT_END_NODE:
+-		if (!strcasecmp(node->tag, "mistergamedescription")) inside_mgl = 0;
++		if (!strcasecmp(node->tag, description)) inside_mgl = 0;
+ 		break;
+ 
+ 	case XML_EVENT_ERROR:
+@@ -1440,7 +1451,8 @@ mgl_struct* mgl_parse(const char *xml)
+ 	SAX_Callbacks sax;
+ 	SAX_Callbacks_init(&sax);
+ 	sax.all_event = scan_mgl;
+-	XMLDoc_parse_file_SAX(xml, &sax, 0);
++	bool disc = isXmlName(xml) == 1;
++	XMLDoc_parse_file_SAX(xml, &sax, &disc);
+ 
+ 	return &mgl;
+ }
+diff --git a/support/saturn/saturn.cpp b/support/saturn/saturn.cpp
+index 9b3853a..32688d3 100644
+--- a/support/saturn/saturn.cpp
++++ b/support/saturn/saturn.cpp
+@@ -10,6 +10,7 @@
+ #include "../../menu.h"
+ #include "../../cheats.h"
+ #include "saturn.h"
++#include "saturn_ramcart.h"
+ 
+ static int need_reset = 0;
+ uint32_t saturn_frame_cnt = 0;
+@@ -153,6 +154,44 @@ static int saturn_load_rom(const char *basename, const char *name, int sub_index
+ 	return 0;
+ }
+ 
++static uint32_t saturn_boot_cart(const uint8_t *header)
++{
++	char uuid[32];
++	if (!saturn_ramcart_make_uuid(header, uuid, sizeof(uuid))) return SATURN_RAM_CART_NONE;
++
++	const char *databases[] = { SATURN_RAM_CART_USER_DB_PATH, SATURN_RAM_CART_DB_PATH };
++	for (const char *database : databases)
++	{
++		const char *path = user_io_make_filepath(HomeDir(), database);
++		if (!FileExists(path, 0))
++		{
++			// Distribution ships the standard database in docs/Saturn.
++			char dir[1024] = "Saturn";
++			if (strcmp(database, SATURN_RAM_CART_DB_PATH) || !findDocsDir(dir, sizeof(dir))) continue;
++			path = user_io_make_filepath(dir, database);
++			if (!FileExists(path, 0)) continue;
++		}
++
++		fileTextReader reader = {};
++		if (!FileOpenTextReader(&reader, path))
++		{
++			// Main's text reader also returns false for a zero-byte file.
++			fileTYPE overrides;
++			if (database == databases[0] && FileOpen(&overrides, path) && !overrides.size) continue;
++			printf("Saturn: RAM cart database could not be read: %s\n", path);
++			return SATURN_RAM_CART_NONE;
++		}
++		uint32_t type;
++		while (const char *line = FileReadLine(&reader))
++		{
++			if (!saturn_ramcart_parse_db_line(line, uuid, &type)) continue;
++			printf("Saturn: RAM cart lookup %s -> %s (%s)\n", uuid, saturn_ramcart_type_name(type), path);
++			return type;
++		}
++	}
++	return SATURN_RAM_CART_NONE;
++}
++
+ void saturn_set_image(int num, const char *filename)
+ {
+ 	static char last_dir[1024] = {};
+@@ -192,6 +231,8 @@ void saturn_set_image(int num, const char *filename)
+ 
+ 	satcdd.wwf_hack = false;
+ 	satcdd.roadrash_hack = false;
++	uint8_t boot[SATURN_RAM_CART_BOOT_OFFSET + 2] = {};
++	bool have_header = false;
+ 	if (strlen(filename))
+ 	{
+ 		if (satcdd.Load(filename) > 0)
+@@ -205,11 +246,10 @@ void saturn_set_image(int num, const char *filename)
+ 				//cheats_init(filename, 0);
+ 			}
+ 
+-			if (satcdd.GetBootHeader((uint8_t*)buf) > 0)
++			if (satcdd.GetBootHeader(boot) > 0)
+ 			{
+-				saturn_send_data((uint8_t*)buf, 256, BOOT_IO_INDEX);
+-
+-				char *id = buf + 0x20;
++				have_header = true;
++				const char *id = reinterpret_cast<const char *>(boot) + 0x20;
+ 				if (!strncmp(id,"T-8126H",7) ||
+ 					!strncmp(id, "T-8120G", 7) ||
+ 					!strncmp(id, "T-8112H", 7) ||
+@@ -232,6 +272,14 @@ void saturn_set_image(int num, const char *filename)
+ 		}
+ 	}
+ 
++	// Keep the CD header intact. On eject clear only the pending Auto cart.
++	boot[SATURN_RAM_CART_BOOT_OFFSET] = have_header ? saturn_boot_cart(boot) : SATURN_RAM_CART_NONE;
++	boot[SATURN_RAM_CART_BOOT_OFFSET + 1] = SATURN_RAM_CART_BOOT_TAG;
++	const int offset = have_header ? 0 : SATURN_RAM_CART_BOOT_OFFSET;
++	user_io_set_index(BOOT_IO_INDEX);
++	user_io_set_download(1, offset);
++	user_io_file_tx_data(boot + offset, sizeof(boot) - offset);
++	user_io_set_download(0);
+ 	user_io_status_set("[0]", 0);
+ }
+ 
+diff --git a/support/saturn/saturn_ramcart.cpp b/support/saturn/saturn_ramcart.cpp
+new file mode 100644
+index 0000000..2724cb8
+--- /dev/null
++++ b/support/saturn/saturn_ramcart.cpp
+@@ -0,0 +1,81 @@
++#include <ctype.h>
++#include <stdio.h>
++#include <string.h>
++#include <strings.h>
++
++#include "saturn_ramcart.h"
++
++bool saturn_ramcart_make_uuid(const uint8_t *boot_header, char *uuid, size_t uuid_size)
++{
++	if (!boot_header || !uuid || !uuid_size) return false;
++
++	uuid[0] = 0;
++	if (memcmp(boot_header, "SEGA SEGASATURN ", 16)) return false;
++
++	size_t len = 10;
++	while (len && (boot_header[0x20 + len - 1] == ' ' || !boot_header[0x20 + len - 1])) len--;
++	if (!len || len + 1 > uuid_size) return false;
++
++	for (size_t i = 0; i < len; i++)
++	{
++		unsigned char c = boot_header[0x20 + i];
++		if (isspace(c) || !c) return false;
++		uuid[i] = toupper(c);
++	}
++
++	uuid[len] = 0;
++	return true;
++}
++
++bool saturn_ramcart_parse_db_line(const char *line, const char *uuid, uint32_t *cart_type)
++{
++	if (!line || !uuid || !cart_type) return false;
++
++	char db_uuid[32];
++	char db_cart[16];
++
++	const char *s = line;
++	if (!strncmp(s, "\xEF\xBB\xBF", 3)) s += 3;
++	while (*s && isspace((unsigned char)*s)) s++;
++	if (!*s || *s == '#' || *s == ';') return false;
++
++	int end;
++	if (sscanf(s, "%31s %15[^ \t\r\n\v\f#;]%n", db_uuid, db_cart, &end) != 2) return false;
++	s += end;
++	while (*s && isspace((unsigned char)*s)) s++;
++	if (*s && *s != '#' && *s != ';') return false;
++	if (strcasecmp(db_uuid, uuid)) return false;
++
++	if (!strcasecmp(db_cart, "NONE"))
++	{
++		*cart_type = SATURN_RAM_CART_NONE;
++		return true;
++	}
++
++	if (!strcasecmp(db_cart, "1M"))
++	{
++		*cart_type = SATURN_RAM_CART_1M;
++		return true;
++	}
++
++	if (!strcasecmp(db_cart, "4M"))
++	{
++		*cart_type = SATURN_RAM_CART_4M;
++		return true;
++	}
++
++	return false;
++}
++
++const char *saturn_ramcart_type_name(uint32_t cart_type)
++{
++	switch (cart_type)
++	{
++	case SATURN_RAM_CART_1M:
++		return "DRAM 1M";
++	case SATURN_RAM_CART_4M:
++		return "DRAM 4M";
++	default:
++		return "None";
++	}
++}
+diff --git a/support/saturn/saturn_ramcart.h b/support/saturn/saturn_ramcart.h
+new file mode 100644
+index 0000000..a6bf347
+--- /dev/null
++++ b/support/saturn/saturn_ramcart.h
+@@ -0,0 +1,20 @@
++#ifndef SATURN_RAMCART_H
++#define SATURN_RAMCART_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#define SATURN_RAM_CART_NONE 0
++#define SATURN_RAM_CART_1M   2
++#define SATURN_RAM_CART_4M   3
++
++#define SATURN_RAM_CART_BOOT_OFFSET 0x100
++#define SATURN_RAM_CART_BOOT_TAG    0xA1
++#define SATURN_RAM_CART_DB_PATH "saturn_ramcart.txt"
++#define SATURN_RAM_CART_USER_DB_PATH "saturn_ramcart_user.txt"
++
++bool saturn_ramcart_make_uuid(const uint8_t *boot_header, char *uuid, size_t uuid_size);
++bool saturn_ramcart_parse_db_line(const char *line, const char *uuid, uint32_t *cart_type);
++const char *saturn_ramcart_type_name(uint32_t cart_type);
++
++#endif
 diff --git a/support/x86/x86.cpp b/support/x86/x86.cpp
 index 85621ce..89e8530 100644
 --- a/support/x86/x86.cpp
@@ -738,7 +1031,7 @@ index 85621ce..89e8530 100644
  
  static uint8_t bin2bcd(unsigned val)
 diff --git a/tests/run-degauss-mgl-page-tests.py b/tests/run-degauss-mgl-page-tests.py
-index 4116bc9..3311f17 100644
+index 4116bc9..d770730 100644
 --- a/tests/run-degauss-mgl-page-tests.py
 +++ b/tests/run-degauss-mgl-page-tests.py
 @@ -30,6 +30,8 @@ image_index = source[source.index('store_name = 0;', image_at):source.index('sub
@@ -758,10 +1051,15 @@ index 4116bc9..3311f17 100644
  static bool game_docs_manual_available() { return false; }
  static uint32_t manual_submenu = -1, dip_submenu = -1, ra_submenu = -1;
  static bool select, ordinary_menu_command;
-@@ -142,6 +145,28 @@ REJECTION
+@@ -142,6 +145,33 @@ REJECTION
      return continued;
  }
  int main() {
++    rows = {"LaserdiscGames", "", "S0,DLV,Load Disc;"};
++    description = {false, 0, {{'S', 0, 0}, {'S', 0, 0}}};
++    render_mgl_page();
++    bind_mgl_slot(rows[2], 0, 0);
++    transfer_is('S', 0);
 +    // Only the PC/AT floppy and VHD rows must not gain a CD extension.
 +    for(bool at : {true, false}) {
 +        rows = {at ? "PCAT-286" : "ao486"};
@@ -787,7 +1085,7 @@ index 4116bc9..3311f17 100644
      // Real PCXT layout: cartridge slots are on page 1 and only visible for PCjr.
      rows = {"PCXT", "", "S0,IMG,Floppy;", "hEP1FC5,JRC,Cartridge 1;",
          "hEP1FC6,JRC,Cartridge 2;", "hEP1,System & BIOS;", "S2,VHD,Hard disk;"};
-@@ -332,6 +357,7 @@ for marker, snippet in (
+@@ -332,6 +362,7 @@ for marker, snippet in (
      ('MENU_ACTIONS', menu_actions), ('LOOKUP', lookup),
      ('FILE_INDEX', file_index), ('IMAGE_INDEX', image_index),
      ('REJECTION', rejection),
@@ -795,7 +1093,7 @@ index 4116bc9..3311f17 100644
  ):
      test = test.replace(marker, snippet)
  with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
-@@ -341,3 +367,68 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
+@@ -341,3 +372,68 @@ with tempfile.TemporaryDirectory(prefix='degauss-mgl-pages-') as tmp:
      subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)], check=True)
      subprocess.run([str(binary)], check=True)
  print('MGL page resolver: passed')
@@ -866,12 +1164,12 @@ index 4116bc9..3311f17 100644
 +    subprocess.run([binary],cwd=folder,check=True)
 diff --git a/tests/run-degauss-media-tests.py b/tests/run-degauss-media-tests.py
 new file mode 100644
-index 0000000..e13e9f6
+index 0000000..928869c
 --- /dev/null
 +++ b/tests/run-degauss-media-tests.py
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,619 @@
 +#!/usr/bin/env python3
-+"""Check IIgs disk slots and PC/AT routing in the bundled RA Main."""
++"""Check IIgs, PC/AT, Laserdisc and Saturn media routing in the bundled RA Main."""
 +
 +from pathlib import Path
 +import subprocess
@@ -880,6 +1178,155 @@ index 0000000..e13e9f6
 +root = Path(__file__).resolve().parents[1]
 +disk = (root / "support/a2/iigs_disk.cpp").read_text()
 +io = (root / "user_io.cpp").read_text()
++# Exercise the startup decision and the real SAX loader, including one-shot
++# Laserdisc mounts. The menu tests cover resolution of the resulting S0 slot.
++loader = (root / "support/arcade/mra_loader.cpp").read_text()
++files = (root / "file_io.cpp").read_text()
++xml_name = files.index("int isXmlName(")
++hook = io.index("user_io_send_buttons(1);", io.index("load_volume();\n\n\tuser_io_send_buttons(1);"))
++hook += len("user_io_send_buttons(1);")
++mra_test = r"""
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include "sxmlc.h"
++#include "support/arcade/mra_loader.h"
++XML_NAME
++LOADER
++static void start(const char *xml, const char *orig_name) {
++    (void)orig_name;
++    mgl = {};
++    STARTUP
++}
++int main(int argc, char **argv) {
++    assert(argc == 5);
++    start(argv[1], "OtherArcade");
++    assert(!mgl.count);
++    start(argv[1], "LaserdiscGames");
++    assert(mgl.count == 1);
++    const auto &file = mgl.item[0];
++    assert(file.valid && file.action == MGL_ACTION_LOAD && file.delay == 1);
++    assert(file.type == 'S' && !file.index && !strcmp(file.path, argv[2]));
++    start(argv[3], "LaserdiscGames");
++    assert(!mgl.count);
++    start(argv[4], "NES");
++    assert(mgl.count == 2 && mgl.item[0].type == 'F' && mgl.item[0].index == 1);
++    assert(mgl.item[1].action == MGL_ACTION_RESET);
++}
++""".replace("XML_NAME", files[xml_name:files.index("\n}", xml_name)+2]).replace(
++    "LOADER", loader[loader.index("static mgl_struct mgl"):loader.index("mgl_struct* mgl_get()")]
++).replace("STARTUP", io[hook:io.index("switch (core_type)", hook)])
++with tempfile.TemporaryDirectory() as folder:
++    path = Path(folder)
++    subprocess.run(["cc", "-c", root / "sxmlc.c", "-o", "sxmlc.o"], cwd=path, check=True)
++    subprocess.run(["c++", "-std=gnu++14", "-Wall", "-Wextra", "-Werror", "-I", root,
++                    "sxmlc.o", "-x", "c++", "-", "-o", "mount"], input=mra_test,
++                   cwd=path, text=True, check=True)
++    mra = "<misterromdescription>{}</misterromdescription>"
++    disc = '<file type="s" index="0" path="{}" delay="1"/>'
++    reset = '<reset delay="1"/>'
++    (path / "bad.mra").write_text(mra.format(reset + disc.format("../wrong.dlv")
++        + disc.format("wrong.zip") + disc.format("wrong.dlv").replace('index="0"', 'index="1"')
++        + disc.format("wrong.dlv").replace('type="s"', 'type="f"')))
++    (path / "game.mgl").write_text('<mistergamedescription><file type="f" index="1" '
++                                   'path="game.nes" delay="2"/>' + reset + '</mistergamedescription>')
++    for name in ("DragonsLair.dlv", "SpaceAce.dlv"):
++        (path / "game.mra").write_text(mra.format(disc.format(name) + disc.format(name)))
++        subprocess.run(["./mount", "game.mra", name, "bad.mra", "game.mgl"], cwd=path, check=True)
++
++# Exercise Saturn's actual disc insertion and boot transfer. Stand in for the
++# CD drive and FPGA; read the database from real files with Main's text reader.
++saturn_test = r"""
++#include <cassert>
++#include <sys/stat.h>
++#include "support/saturn/saturn.cpp"
++fileTYPE::fileTYPE() : filp(nullptr) {}
++fileTYPE::~fileTYPE() { if (filp) fclose(filp); }
++int FileOpen(fileTYPE *f,const char *name,char) {
++    f->filp = fopen(name,"rb");
++    if (!f->filp) return 0;
++    fseek(f->filp,0,SEEK_END); f->size=ftell(f->filp); rewind(f->filp);
++    return 1;
++}
++static bool fail_read;
++int FileReadAdv(fileTYPE *f,void *b,int len,int) {
++    if (fail_read) { fail_read=false; return 0; }
++    return fread(b,1,len,f->filp);
++}
++TEXT_READER
++int FileExists(const char *path,int) {return !access(path,F_OK);}
++int findDocsDir(char *dir,size_t) {
++    assert(!strcmp(dir,"Saturn"));
++    strcpy(dir,"docs/Saturn");
++    return !access(dir,F_OK);
++}
++char *user_io_get_core_path(const char *,int) {static char home[]="games/Saturn"; return home;}
++char *user_io_make_filepath(const char *dir,const char *name) {
++    static char path[1024]; snprintf(path,sizeof(path),"%s/%s",dir,name); return path;
++}
++satcdd_t satcdd;
++satcdd_t::satcdd_t() {}
++static uint8_t disc[256], sent[258];
++static int dest, addr, size, sends;
++void satcdd_t::Unload() {}
++void satcdd_t::Reset() {}
++int satcdd_t::Load(const char *) {return 1;}
++int satcdd_t::GetBootHeader(uint8_t *out) {memcpy(out,disc,sizeof(disc));return 1;}
++void user_io_set_index(unsigned char index) {dest=index;}
++void user_io_set_download(unsigned char on,int offset) {if(on) addr=offset;}
++void user_io_file_tx_data(const uint8_t *bytes,uint32_t count) {
++    assert(dest==BOOT_IO_INDEX && count<=sizeof(sent));
++    memcpy(sent,bytes,count);size=count;sends++;
++}
++uint32_t user_io_status_get(const char *,int) {return 0;}
++void user_io_status_set(const char *,uint32_t,int) {}
++int user_io_file_tx(const char *,unsigned char,char,char,char,uint32_t) {return 1;}
++int user_io_file_mount(const char *,unsigned char,char,int) {return 1;}
++void FileGenerateSavePath(const char *,char *path,int) {strcpy(path,"save.sav");}
++void Info(const char *,int,int,int,int) {assert(false);}
++static void check(const char *name,const char *id,int type) {
++    memset(disc,' ',sizeof(disc));memcpy(disc,"SEGA SEGASATURN ",16);
++    memcpy(disc+0x20,id,strlen(id));
++    sends=0; saturn_set_image(0,name);
++    fprintf(stderr,"Saturn %s: %d transfer(s), offset %d, length %d, cart %d\n",
++            name,sends,addr,size,size==258?sent[256]:-1);
++    assert(sends==1 && !addr && size==258 && !memcmp(disc,sent,256));
++    assert(sent[256]==type && sent[257]==0xA1);
++}
++int main() {
++    check("games/Saturn/A.cue","T-3105G",2);
++    check("games/Saturn/B.chd","t-3111g",3);
++    check("games/Saturn/C.chd","UNKNOWN",0);
++    check("games/Saturn/D.chd","",0);
++    assert(!rename("empty.txt","games/Saturn/saturn_ramcart_user.txt"));
++    check("games/Saturn/Empty.chd","T-3111G",3);
++    assert(!rename("local.txt","games/Saturn/saturn_ramcart.txt"));
++    check("games/Saturn/E.chd","T-3111G",2);
++    assert(!rename("user.txt","games/Saturn/saturn_ramcart_user.txt"));
++    check("games/Saturn/F.chd","T-3111G",0);
++    check("games/Saturn/G.chd","T-3105G",2);
++    fail_read=true;
++    check("games/Saturn/Unreadable.chd","T-3105G",0);
++    sends=0; saturn_set_image(0,"");
++    assert(sends==1 && addr==0x100 && size==2 && !sent[0] && sent[1]==0xA1);
++}
++""".replace("TEXT_READER", files[files.index("fileTextReader::fileTextReader()"):files.index("static int validAsset(")])
++with tempfile.TemporaryDirectory() as folder:
++    path = Path(folder)
++    for subdir in ("docs/Saturn", "games/Saturn"):
++        (path / subdir).mkdir(parents=True)
++    (path / "docs/Saturn/saturn_ramcart.txt").write_text("T-3105G 1M # 1 MB only\nT-3111G 4M\n")
++    (path / "local.txt").write_text("T-3111G 1M\nT-3105G 1M\n")
++    (path / "user.txt").write_text("T-3111G NONE\n")
++    (path / "empty.txt").touch()
++    subprocess.run(["c++", "-std=gnu++14", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
++                    "-Wl,--gc-sections", "-I", root, "-I", root / "lib/libchdr/include",
++                    root / "support/saturn/saturn_ramcart.cpp", "-x", "c++", "-", "-o", "cart"],
++                   cwd=path, input=saturn_test, text=True, check=True)
++    subprocess.run(["./cart"], cwd=path, check=True)
++
 +kind = disk.index("static int slot_kind(")
 +notify = io.index("// IIgs uses bit 7", io.index("int user_io_file_mount("))
 +menu = (root / "menu.cpp").read_text()
@@ -1393,7 +1840,7 @@ index 0000000..da41e4e
 +                    "-", "-o", binary], input=source, text=True, check=True)
 +    subprocess.run([binary], check=True)
 diff --git a/user_io.cpp b/user_io.cpp
-index dbff7ad..712ca51 100644
+index dbff7ad..faadacf 100644
 --- a/user_io.cpp
 +++ b/user_io.cpp
 @@ -303,6 +303,14 @@ char is_archie()
@@ -1437,7 +1884,20 @@ index dbff7ad..712ca51 100644
  }
  
  int GetUARTMode()
-@@ -1585,7 +1594,7 @@ void user_io_init(const char *path, const char *xml)
+@@ -1523,7 +1532,11 @@ void user_io_init(const char *path, const char *xml)
+ 	load_volume();
+ 
+ 	user_io_send_buttons(1);
+-	if (xml && isXmlName(xml) == 2) mgl_parse(xml);
++	if (xml)
++	{
++		const int kind = isXmlName(xml);
++		if (kind == 2 || (kind == 1 && !strcasecmp(orig_name, "LaserdiscGames"))) mgl_parse(xml);
++	}
+ 
+ 	switch (core_type)
+ 	{
+@@ -1585,7 +1598,7 @@ void user_io_init(const char *path, const char *xml)
  					BootInit();
  					a2065_start();
  				}
@@ -1446,7 +1906,7 @@ index dbff7ad..712ca51 100644
  				{
  					x86_config_load();
  					x86_init();
-@@ -2125,6 +2134,7 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+@@ -2125,6 +2138,7 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
  	int img_type = 0; // disk image type (for C128 core): bit 0=dual sided, 1=raw GCR supported, 2=raw MFM supported, 3=high density
  
  	sd_image_cangrow[index] = (pre != 0);
@@ -1454,7 +1914,7 @@ index dbff7ad..712ca51 100644
  	sd_type[index] = SD_TYPE_DEFAULT ;
  	if (len)
  	{
-@@ -2195,8 +2205,12 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+@@ -2195,8 +2209,12 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
  				{
  					int iigs_w = writable;
  					int r = iigs_mount(index, name, &sd_image[index], &iigs_w);
@@ -1467,7 +1927,7 @@ index dbff7ad..712ca51 100644
  						FileClose(&sd_image[index]);
  						ret = 0;
  					}
-@@ -2275,7 +2289,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
+@@ -2275,7 +2293,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
  	DisableIO();
  
  	// notify core of possible sd image change
@@ -1480,7 +1940,7 @@ index dbff7ad..712ca51 100644
  	return ret ? 1 : 0;
  }
  
-@@ -3077,7 +3095,7 @@ void user_io_send_buttons(char force)
+@@ -3077,7 +3099,7 @@ void user_io_send_buttons(char force)
  			if (is_neogeo_cd()) neocd_reset();
  			if (is_pce()) pcecd_reset();
  			if (is_saturn()) saturn_reset();
@@ -1489,7 +1949,7 @@ index dbff7ad..712ca51 100644
  			if (is_uneon()) x86_ide_set();
  			if (is_st()) tos_reset(0);
  			if (is_3do()) p3do_reset();
-@@ -3254,7 +3272,7 @@ static void user_io_sd_poll()
+@@ -3254,7 +3276,7 @@ static void user_io_sd_poll()
  		else if ( sd_type[disk] == SD_TYPE_IIGS)
  		{
  			if (op == 2) iigs_write(disk, &sd_image[disk], lba, ack);
@@ -1498,7 +1958,7 @@ index dbff7ad..712ca51 100644
  			else break;
  		}
  		else if ((blks == G64_BLOCK_COUNT_1541+1 || blks == G64_BLOCK_COUNT_1571+1) && sd_type[disk]==SD_TYPE_C64)
-@@ -3481,7 +3499,7 @@ void user_io_cd_service()
+@@ -3481,7 +3503,7 @@ void user_io_cd_service()
  {
  	static int busy = 0;
  	if (busy) return;
@@ -1507,7 +1967,7 @@ index dbff7ad..712ca51 100644
  	busy = 1;
  	user_io_sd_poll();
  	if (is_megacd()) mcd_poll();
-@@ -3551,7 +3569,7 @@ void user_io_poll()
+@@ -3551,7 +3573,7 @@ void user_io_poll()
  	}
  
  	// sd card emulation

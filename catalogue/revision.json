@@ -1,8 +1,8 @@
 {
-  "revision": 2026122101,
+  "revision": 2027010102,
   "format": 1,
-  "min_app": "1.3.6",
-  "bytes": 61192,
-  "sha256": "b2ffe098aa06d4a62bb631a833b12dbd7c6368af20f04e20f4863719c46507ef",
-  "summary": "Power Macintosh 7300: support the 70 MHz core and the renamed 100 MHz core"
+  "min_app": "1.3.7",
+  "bytes": 61213,
+  "sha256": "45ff8da1d6241e1df04b30426e5273dceaf80a8741221cfb8e4e8ed228237c94",
+  "summary": "Macintosh SE/30: recognise IMG floppies and hard disks"
 }

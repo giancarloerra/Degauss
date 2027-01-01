@@ -1247,9 +1247,10 @@ mounts a tape. **Philips VG5000µ** (`games/VG5000`) accepts K7/WAV tapes.
 **Toshiba Pasopia 7** (`games/Pasopia7`) mounts D88 disks, CAS/WAV tapes and
 BIN RAM packs; the supplied blank RAM-pack template is not a game.
 
-**Macintosh IIci** (`games/MACIICI`) mounts DSK floppies, VHD disks and
-ISO/TOAST CDs. IMG is shared by floppies and hard disks; use an explicit
-MGL if you need a particular slot. **Fujitsu FM-8** is a compatible-core
+**Macintosh IIci** (`games/MACIICI`) and **Macintosh SE/30** (`games/MACSE30`)
+mount DSK floppies, VHD disks and ISO/TOAST CDs. Degauss checks each IMG
+at launch to select the floppy drive (S0) or the SCSI hard disk (S2).
+An explicit MGL keeps its chosen slot. **Fujitsu FM-8** is a compatible-core
 choice for FM-7 tapes with builds from 20261123. Its machine settings are
 separate from FM-7 settings.
 
@@ -1553,7 +1554,13 @@ Degauss releases include a separate RA Main that retains Frontend and the saved
 shortcut without being overwritten by the upstream RA updater. Select it in the
 RA Main profile as described in the [RA Main installation instructions](support/ra-main/README.md#installation-and-updates).
 If you already use `MiSTer_RA_Degauss`, update Degauss itself to get the new RA Main.
-Degauss 1.3.6 includes [RA Main 1.19.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.19.0).
+Degauss 1.3.7 includes [RA Main 1.19.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.19.0).
+With the [Saturn core that supports Auto](https://github.com/MiSTer-devel/Saturn_MiSTer/blob/5ac6876e0df827c497c474f0bdd63fd0451ae1ab/Saturn.sv#L135-L145),
+set **Cartridge → Auto** for 1 MiB or 4 MiB RAM selection. Degauss RA Main
+reads the [Saturn cartridge database](support/ra-main/README.md#saturn-ram-cartridges)
+supplied in `docs/Saturn` if it is not in `games/Saturn`.
+The separate [RetroAchievements Saturn core v1.0](https://github.com/odelot/Saturn_MiSTer/blob/v1.0/Saturn.sv#L295)
+has manual cartridge selection only.
 For **Hardcore mode on Saturn, Sega 32X and Mega CD**, update the matching
 RetroAchievements cores too. Select the RA version of the core and set
 `hardcore=1` in `/media/fat/retroachievements.cfg`.
@@ -2359,8 +2366,9 @@ previous mapping and is remembered for that change, so it is not asked about
 again until the pack, the language or the system's own list changes once
 more. When the system's own list changed,
 after **Rebuild All System Lists**, the previous mapping is applied to the
-new list: games it knows keep their pack data, games added since have none
-until the pack is prepared again. When the prepared list itself is gone,
+new list: games it knows keep their pack data. If only the game list changed,
+you can use **Artwork Pack Match** for a new game without preparing the
+whole pack again. When the prepared list itself is gone,
 there is no previous result to keep, and **Keep Current** opens the system
 with its ordinary data. The system's prepared data is never written again
 without one of these answers. An image added or removed is not a change to

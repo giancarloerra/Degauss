@@ -766,11 +766,13 @@ pub fn favorite_mgl(system: &SystemConfig, game: &Path) -> Result<Option<String>
 /// file no rule covers, since Main hands whatever fills the Neo Geo file
 /// slot to its ROM-set loader. In every other system a file without a
 /// rule is refused rather than guessed at.
-fn mac_iici_img_roles<'a>(
+fn mac_img_roles<'a>(
     system: &'a SystemConfig,
     game: &Path,
 ) -> Option<(&'a LaunchRule, &'a LaunchRule)> {
-    if crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/MacIIci")
+    let core = crate::systems::undated_core_stem(&system.rbf);
+    if (core.eq_ignore_ascii_case("_Computer/MacIIci")
+        || core.eq_ignore_ascii_case("_Computer/MacSE30"))
         && game
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
@@ -790,8 +792,8 @@ fn mac_iici_img_roles<'a>(
     None
 }
 fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule> {
-    if let Some((floppy, scsi)) = mac_iici_img_roles(system, game) {
-        return Ok(if mac_iici_floppy_image(game)? {
+    if let Some((floppy, scsi)) = mac_img_roles(system, game) {
+        return Ok(if mac_floppy_image(game)? {
             floppy
         } else {
             scsi
@@ -1067,14 +1069,14 @@ fn disk_header<const N: usize>(path: &Path) -> Result<(u64, [u8; N])> {
     Ok((size, h))
 }
 
-fn mac_iici_floppy_image(path: &Path) -> Result<bool> {
+fn mac_floppy_image(path: &Path) -> Result<bool> {
     // se30_flp_loader supports four raw sizes and an 84-byte DiskCopy 4.2
     // header. Plain hard-disk images may share the .img extension.
     const RAW: [u64; 4] = [409600, 819200, 737280, 1474560];
     let (size, h) = disk_header::<84>(path)?;
     if size < 84 {
         return Err(DegaussError::unsupported(
-            "Mac IIci image",
+            "Macintosh disk image",
             "too short for a floppy or hard disk",
         ));
     }
@@ -1289,9 +1291,7 @@ fn favorite_profile_slots(
                 }
                 let resolved;
                 let input = if !input.is_absolute()
-                    && (detect_source
-                        || mac_iici_img_roles(target, input).is_some()
-                        || detect_target)
+                    && (detect_source || mac_img_roles(target, input).is_some() || detect_target)
                 {
                     resolved = crate::favorites::resolve_mgl_file(
                         &file,
@@ -3363,10 +3363,19 @@ mod tests {
 
     #[test]
     fn mac_iici_img_role_uses_native_floppy_geometry_and_scsi_signature() {
+        check_mac_img_roles("MACIICI");
+    }
+
+    #[test]
+    fn mac_se30_img_role_uses_native_floppy_geometry_and_scsi_signature() {
+        check_mac_img_roles("MACSE30");
+    }
+
+    fn check_mac_img_roles(id: &str) {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("degauss-iici-img-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("degauss-{id}-img-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let sys = shipped_system("MACIICI", vec![dir.clone()]);
+        let sys = shipped_system(id, vec![dir.clone()]);
         let file = dir.join("Disk.img");
         let set = |len: u64, header: &[u8]| {
             let mut f = std::fs::File::create(&file).unwrap();
@@ -3376,6 +3385,10 @@ mod tests {
         for n in [409600, 819200, 737280, 1474560] {
             set(n, &[]);
             assert_eq!(rule_for(&sys, &file).unwrap().index, 0);
+            assert!(favorite_mgl(&sys, &file)
+                .unwrap()
+                .unwrap()
+                .contains("index=\"0\""));
         }
         let mut dc = [0u8; 84];
         dc[0] = 4;
@@ -3446,6 +3459,10 @@ mod tests {
         ));
         set(12 * 1024 * 1024, b"ER");
         assert_eq!(rule_for(&sys, &file).unwrap().index, 2);
+        assert!(favorite_mgl(&sys, &file)
+            .unwrap()
+            .unwrap()
+            .contains("index=\"2\""));
         set(2, b"ER");
         assert!(rule_for(&sys, &file).is_err());
         std::fs::remove_dir_all(dir).unwrap();
