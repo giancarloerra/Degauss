@@ -2797,7 +2797,7 @@ extensions = ["md", "bin"]
             std::fs::write(&game, b"game fixture").unwrap();
             let image = folder.join("media/covers/game.jpg");
             std::fs::write(&image, b"cover path fixture").unwrap();
-            if matches!(id, "MACSE30" | "MACIICX") {
+            if id == "MACIICX" {
                 std::fs::write(folder.join("Ambiguous.img"), b"ambiguous media fixture").unwrap();
             }
             for filename in [

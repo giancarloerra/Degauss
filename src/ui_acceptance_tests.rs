@@ -1637,6 +1637,7 @@ fn run_additional_systems_mgl_flow(root: &Path, window: Rc<MinimalSoftwareWindow
     .unwrap();
     for (id, extension, slot) in [
         ("Apple-III", "2mg", 4),
+        ("MACSE30", "img", 0),
         ("MACSE30", "img", 2),
         ("MACIICX", "img", 2),
         ("MACIICX", "img", 3),
@@ -1650,7 +1651,16 @@ fn run_additional_systems_mgl_flow(root: &Path, window: Rc<MinimalSoftwareWindow
         let folder = root.join("games").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         let image = folder.join(format!("Disk.{extension}"));
-        std::fs::write(&image, b"media fixture").unwrap();
+        if id == "MACSE30" {
+            // Force a different explicit slot from the one the raw disk would use.
+            let size = if slot == 0 { 12 * 1024 * 1024 } else { 819200 };
+            std::fs::File::create(&image)
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        } else {
+            std::fs::write(&image, b"media fixture").unwrap();
+        }
         let launcher = folder.join("Disk Launcher.mgl");
         let def = table.iter().find(|system| system.id == id).unwrap();
         let core = root.join(format!("{}.rbf", def.rbf));
@@ -1689,7 +1699,17 @@ fn run_additional_systems_mgl_flow(root: &Path, window: Rc<MinimalSoftwareWindow
             app.here[app.game_list.selected()].details.desc,
             "Existing explicit media launcher"
         );
-        if matches!(id, "Apple-III" | "MACSE30" | "MACIICX" | "NeXT-Color") {
+        if id == "MACSE30" {
+            let config = app.opened_config.as_ref().unwrap();
+            assert!(app
+                .here
+                .iter()
+                .any(|r| r.kind == browse::Kind::Play(browse::Launch::File(image.clone()))));
+            let raw = crate::launch::plan(config, &image, &root.join("launch.mgl")).unwrap();
+            assert!(raw
+                .mgl
+                .contains(&format!("type=\"s\" index=\"{}\"", 2 - slot)));
+        } else if matches!(id, "Apple-III" | "MACIICX" | "NeXT-Color") {
             assert!(!app.opened_config.as_ref().unwrap().accepts(&image));
             assert!(
                 !app.here
@@ -10333,6 +10353,77 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
     assert!(app.source_job.is_none() && app.provider_job.is_none());
     assert_pack_rows(&app);
     assert!(log_since(logged_from).contains("artwork pack NES: state reused"));
+    // Keep Current accepts these exact rebuilt rows for manual matching too.
+    select_row_named(&mut app, "Third.nes");
+    let target = app.here[app.game_list.selected()].clone();
+    assert!(target.cover.is_none());
+    app.reopen_context_for(ARTWORK_PACK_MATCH);
+    app.handle(Action::Accept);
+    app.finish_background_work_for_headless();
+    assert_eq!(app.screen, Screen::ArtworkPackMatch, "{:?}", app.message);
+    app.handle(Action::Context);
+    app.name_keyboard_draft = "Known".into();
+    app.handle(Action::Quit);
+    app.finish_background_work_for_headless();
+    assert_eq!(app.menu_list.selected(), 2);
+    let choice = app.pack_match_choices[0].reference.clone();
+    let launch = browse::Launch::File(games.join("Third.nes"));
+    let key = crate::game_launch_cores::key(&launch);
+    app.handle(Action::Accept);
+    app.finish_background_work_for_headless();
+    assert_eq!(app.screen, Screen::Browse, "{:?}", app.message);
+    assert_eq!(app.settings.artwork_pack_matches["NES"][&key], choice);
+    assert_eq!(
+        app.here[app.game_list.selected()].cover,
+        Some(artwork.join("Known.jpg"))
+    );
+    app.reopen_context_for(ARTWORK_PACK_MATCH);
+    app.handle(Action::Accept);
+    app.finish_background_work_for_headless();
+    app.menu_list.select(0);
+    app.handle(Action::Accept);
+    app.finish_background_work_for_headless();
+    assert_eq!(app.screen, Screen::Browse, "{:?}", app.message);
+    assert!(app.settings.artwork_pack_matches.is_empty());
+    // Web Access reopens the provider for the save rather than keeping the preview.
+    let game = app.web_register(
+        crate::home::Target::Game {
+            system: "NES".into(),
+            launch,
+        },
+        Some(target),
+    );
+    let query = web_acceptance_tests::command(
+        &mut app,
+        json!({"action":"pack-matches","game":game,"search":"Known"}),
+    );
+    let results = web_acceptance_tests::completed(&mut app, query);
+    let selected = results["items"][0]["id"].as_str().unwrap();
+    for id in [Some(selected), None] {
+        let revision = app.web_revision();
+        let save = web_acceptance_tests::command(
+            &mut app,
+            json!({"action":"pack-match-save","game":game,"revision":revision,"choice":id}),
+        );
+        assert_eq!(
+            web_acceptance_tests::completed(&mut app, save)["saved"],
+            true
+        );
+        let settings = crate::settings::Settings::load(&app.settings_path).unwrap();
+        assert_eq!(
+            settings
+                .artwork_pack_matches
+                .get("NES")
+                .and_then(|m| m.get(&key)),
+            id.map(|_| &choice)
+        );
+    }
+    assert_eq!(
+        crate::cache::load_pack_source_state(&app.cache_dir, "NES").unwrap(),
+        Some(state)
+    );
+    select_row_named(&mut app, "Pack First");
+    app.touch_selection();
     app.rebuild_open_system();
     assert!(app.source_job.is_some(), "{:?}", app.message);
     assert!(app.pending.is_none());

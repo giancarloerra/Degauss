@@ -437,10 +437,20 @@ fn run_matching(
                 "The system cache is missing. Rebuild this system list first.",
             )
         })?;
-    if marker != accepted.cache_marker {
+    // Rebuild All replaces the game list without preparing the pack. Keep
+    // Current acknowledges just those rows, not a different pack or later list.
+    if marker != accepted.cache_marker
+        && !state.declined.as_ref().is_some_and(|kept| {
+            kept.cache_marker == Some(marker)
+                && kept.docs_root == accepted.docs_root
+                && kept.language == accepted.language
+                && kept.signature.is_some()
+                && kept.signature == accepted.signature
+        })
+    {
         return Err(DegaussError::unsupported(
             "Artwork Pack match",
-            "The system list changed. Reopen the system before matching.",
+            "The system list changed. Rebuild this system list before matching.",
         ));
     }
     let mut map = crate::cache::load_pack_prepared_map(cache_dir, &id)?.ok_or_else(|| {
@@ -1417,6 +1427,31 @@ mod tests {
         assert!(matches!(terminal(&mut job), Event::Failed { .. }));
         assert_eq!(std::fs::read(&prepared).unwrap(), b"broken prepared data");
         std::fs::write(&prepared, bytes).unwrap();
+        // A remembered Keep Current must not authorise a later list.
+        let state = crate::cache::load_pack_source_state(&cache_dir, "Arcade")
+            .unwrap()
+            .unwrap();
+        let mut stale = state.clone();
+        let accepted = stale.accepted.as_mut().unwrap();
+        let marker = accepted.cache_marker;
+        accepted.cache_marker = marker.wrapping_add(1);
+        stale.declined = Some(crate::cache::DeclinedSource {
+            docs_root: accepted.docs_root.clone(),
+            language: accepted.language.clone(),
+            signature: accepted.signature.clone(),
+            cache_marker: Some(marker.wrapping_add(2)),
+        });
+        crate::cache::save_pack_source_state(&cache_dir, "Arcade", &stale).unwrap();
+        let mut job = start(vec![request()]).unwrap();
+        let Event::Failed { error, .. } = terminal(&mut job) else {
+            panic!("a newer list was accepted without confirmation");
+        };
+        assert!(
+            error.to_string().contains("The system list changed"),
+            "{error}"
+        );
+        assert!(!root.join("settings.toml").exists());
+        crate::cache::save_pack_source_state(&cache_dir, "Arcade", &state).unwrap();
         std::fs::write(docs.join("Arcade/Artwork/gameinfo.tsv"), "#key\tname\tyear\tgenre\tdeveloper\tplayers\nhealthy\tChanged Title\t1990\tShooter\tStudio\t2\n").unwrap();
         let mut job = start(vec![request()]).unwrap();
         let Event::Failed { error, .. } = terminal(&mut job) else {

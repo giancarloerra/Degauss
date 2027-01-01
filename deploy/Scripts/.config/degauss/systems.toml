@@ -3146,14 +3146,14 @@ name = "Macintosh SE/30"
 id = "MACSE30"
 folders = ["MACSE30"]
 rbf = "_Computer/MacSE30"
-extensions = ["dsk", "vhd", "iso", "toast", "mgl"]
+extensions = ["dsk", "vhd", "iso", "toast", "mgl", "img"]
 [[systems.launch]]
-extensions = ["dsk"]
+extensions = ["dsk", "img"]
 type = "s"
 index = 0
 delay = 1
 [[systems.launch]]
-extensions = ["vhd"]
+extensions = ["vhd", "img"]
 type = "s"
 index = 2
 delay = 1
